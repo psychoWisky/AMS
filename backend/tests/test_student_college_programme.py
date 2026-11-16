@@ -30,6 +30,7 @@ from app.main import app
 from app.api.v1.endpoints import orientation as orientation_module
 from app.core.security import create_access_token
 from app.models.user import User, UserRole, RefreshToken, UserRoleAssignment, Department, Program, College, CollegeProgram
+from app.models.orientation import RollNumberConfig, RollNumberSequence
 from app.models.orientation import OrientationCandidate
 
 _TAG = uuid.uuid4().hex[:6]
@@ -128,6 +129,8 @@ async def _teardown() -> None:
         await db.execute(delete(OrientationCandidate).where(OrientationCandidate.personal_email.like(f"{_PFX}%")))
         await db.execute(delete(RefreshToken).where(RefreshToken.device_info == "ZZTEST-student-college-programme"))
         await db.execute(delete(User).where(User.email.like(f"{_PFX}%")))
+        await db.execute(delete(RollNumberConfig).where(RollNumberConfig.college_id.in_(select(College.id).where(College.code.like(f"{_CODE_PFX}%")))))
+        await db.execute(delete(RollNumberSequence).where(RollNumberSequence.code == f"ZZSCP{_TAG.upper()}"))
         await db.execute(delete(College).where(College.code.like(f"{_CODE_PFX}%")))
         await db.commit()
 
@@ -262,6 +265,11 @@ async def t_orientation_copies_college_to_the_account():
     orig = orientation_module.send_email
     orientation_module.send_email = lambda to, subject, body: (SENT.append((to, subject, body)) or True)
     try:
+        # Selecting a candidate now needs an active Roll Number Configuration for its
+        # College + Programme (configurable roll numbers) — a synthetic one, removed in teardown.
+        async with AsyncSessionLocal() as db:
+            db.add(RollNumberConfig(college_id=S["CA"], program_id=S["P1"].id, code=f"ZZSCP{_TAG.upper()}", is_active=True))
+            await db.commit()
         personal, avfu = f"{_PFX}orient_{_TAG}@example.com", f"{_PFX}orient_{_TAG}@avfu.ac.in"
         r = await _call("POST", "/orientation/candidates", S["super"], json={
             "first_name": "ZZTEST", "last_name": "Orient", "personal_email": personal, "mobile": "9876543210", "avfu_email": avfu,

@@ -11,7 +11,7 @@ link back to an orientation candidate without a later schema surprise.
 """
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import String, Float, DateTime, ForeignKey, UniqueConstraint
+from sqlalchemy import String, Float, Integer, Boolean, DateTime, ForeignKey, Index, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID
 from app.db.base import Base
@@ -80,6 +80,16 @@ class OrientationCandidate(Base):
     credential_status: Mapped[str] = mapped_column(String(20), default="not_generated")
 
     roll_no: Mapped[str | None] = mapped_column(String(50), unique=True)
+    # Configurable-roll-number task — the Academic Year (calendar) the candidate
+    # was entered under, set when the Orientation dropdown submits a calendar.
+    # NULL for legacy candidates and bulk-uploaded ones (never guessed). The
+    # existing `academic_year` string stays the compatibility field and is what
+    # the roll-number YEAR is derived from.
+    academic_calendar_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_academic_calendars.id"), index=True)
+    # The roll-number configuration that issued `roll_no` (NULL for every roll
+    # issued before configurable roll numbers existed). Lets the admin screen
+    # show whether a configuration has issued numbers.
+    roll_config_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_roll_number_configs.id"), index=True)
     student_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id"), unique=True)
     admission_application_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_admission_applications.id"))
 
@@ -95,6 +105,40 @@ class OrientationCandidate(Base):
     college: Mapped["College | None"] = relationship("College", foreign_keys=[college_id])  # type: ignore[name-defined]
     student: Mapped["User | None"] = relationship("User", foreign_keys=[student_user_id])  # type: ignore[name-defined]
     creator: Mapped["User | None"] = relationship("User", foreign_keys=[created_by])  # type: ignore[name-defined]
+
+
+class RollNumberConfig(Base):
+    """Super Admin-managed College + Programme -> roll-number CODE mapping.
+    Never hard-deleted (history is kept by deactivation). Several College +
+    Programme pairs may share one code; at most ONE ACTIVE row per pair
+    (partial unique index). Editing/recoding/deactivating a row never touches
+    any stored roll number."""
+    __tablename__ = "ams_roll_number_configs"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_colleges.id"), nullable=False, index=True)
+    program_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_programs.id"), nullable=False, index=True)
+    code: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("uq_roll_config_active_pair", "college_id", "program_id", unique=True, postgresql_where=text("is_active")),
+    )
+
+    college: Mapped["College"] = relationship("College", foreign_keys=[college_id])  # type: ignore[name-defined]
+    program: Mapped["Program"] = relationship("Program", foreign_keys=[program_id])  # type: ignore[name-defined]
+
+
+class RollNumberSequence(Base):
+    """Counter shared by YEAR + CODE (NOT by configuration or College +
+    Programme). `last_value` is the last number issued for that pair."""
+    __tablename__ = "ams_roll_number_sequences"
+    year: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    code: Mapped[str] = mapped_column(String(20), primary_key=True)
+    last_value: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 from app.models.user import User, Program, Department, College  # noqa: E402

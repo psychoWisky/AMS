@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { toast } from "sonner";
-import { ShieldCheck, Plus, Pencil, Loader2, Building2, GraduationCap, School, Lock, BadgeCheck, Trash2, Info } from "lucide-react";
+import { ShieldCheck, Plus, Pencil, Loader2, Building2, GraduationCap, School, Lock, BadgeCheck, Trash2, Info, Hash } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { levelLabel } from "@/lib/utils";
 
@@ -25,14 +25,20 @@ interface ProgramCollegeLink { association_id: string; college_id: string; colle
 interface DepartmentCollegeLink { association_id: string; college_id: string; college_name: string; college_code: string; }
 interface CollegeDepartmentLink { association_id: string; department_id: string; department_name: string; department_code: string; }
 interface DesignationRow { id: string; name: string; is_active: boolean; created_at: string; }
+// Roll Number Configuration (configurable roll-number generation task) — College + Programme -> code.
+interface RollConfigRow {
+  id: string; college_id: string; college_name: string; college_code: string;
+  program_id: string; program_name: string; program_code: string;
+  code: string; is_active: boolean; has_issued: boolean; issued_count: number;
+}
 interface RoleRow { id: string; code: string; name: string; is_system: boolean; is_active: boolean; user_count: number; }
 
-const TABS = ["departments", "programmes", "colleges", "designations", "roles"] as const;
+const TABS = ["departments", "programmes", "colleges", "designations", "roles", "rollnumbers"] as const;
 type Tab = (typeof TABS)[number];
 // College -> College/Outstation display-label task (this revision) — label
 // only: the tab key, route, model/table/API field names all remain "college"
 // unchanged (see College model docstring, backend/app/models/user.py).
-const TAB_LABEL: Record<Tab, string> = { departments: "Departments", programmes: "Programmes", colleges: "College/Outstation", designations: "Designations", roles: "Roles" };
+const TAB_LABEL: Record<Tab, string> = { departments: "Departments", programmes: "Programmes", colleges: "College/Outstation", designations: "Designations", roles: "Roles", rollnumbers: "Roll Number Configuration" };
 
 export default function AdminPage() {
   const qc = useQueryClient();
@@ -212,7 +218,7 @@ export default function AdminPage() {
   const { data: colleges = [], isLoading: collegeLoading } = useQuery<CollegeRow[]>({
     queryKey: ["ams-admin-colleges"],
     queryFn: async () => (await api.get("/admin/colleges", { params: { include_inactive: true } })).data,
-    enabled: tab === "colleges" || !!collegeAssocFor || !!deptCollegeAssocFor,
+    enabled: tab === "colleges" || tab === "rollnumbers" || !!collegeAssocFor || !!deptCollegeAssocFor,
   });
 
   const saveCollege = useMutation({
@@ -265,6 +271,40 @@ export default function AdminPage() {
 
   function closeCollegeForm() { setShowCollegeForm(false); setEditCollege(null); setCollegeForm({ name: "", code: "" }); }
   function openEditCollege(c: CollegeRow) { setEditCollege(c); setCollegeForm({ name: c.name, code: c.code }); setShowCollegeForm(true); }
+
+  // ── Roll Number Configuration ────────────────────────────────────────────
+  // College + Programme -> code used in YEAR-CODE-SEQUENCE roll numbers. Editing,
+  // recoding or deactivating a configuration never changes any issued roll number.
+  const [showRollForm, setShowRollForm] = useState(false);
+  const [editRoll, setEditRoll] = useState<RollConfigRow | null>(null);
+  const [rollForm, setRollForm] = useState({ college_id: "", program_id: "", code: "" });
+
+  const { data: rollConfigs = [], isLoading: rollLoading, isError: rollError, refetch: refetchRoll } = useQuery<RollConfigRow[]>({
+    queryKey: ["ams-admin-roll-configs"],
+    queryFn: async () => (await api.get("/admin/roll-number-configs")).data,
+    enabled: tab === "rollnumbers",
+  });
+  // Only Programmes actually offered by the chosen College (ams_college_programs) can be configured.
+  const { data: rollPrograms = [], isLoading: rollProgramsLoading } = useQuery<CollegeProgramLink[]>({
+    queryKey: ["ams-admin-college-programs-for-roll", rollForm.college_id],
+    queryFn: async () => (await api.get(`/admin/colleges/${rollForm.college_id}/programs`)).data,
+    enabled: showRollForm && !editRoll && !!rollForm.college_id,
+  });
+  const rollErr = (e: unknown) => toast.error((e as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? "Failed.");
+  const saveRoll = useMutation({
+    mutationFn: async () => editRoll
+      ? api.put(`/admin/roll-number-configs/${editRoll.id}`, { code: rollForm.code })
+      : api.post("/admin/roll-number-configs", rollForm),
+    onSuccess: () => { toast.success(editRoll ? "Configuration updated." : "Configuration created."); qc.invalidateQueries({ queryKey: ["ams-admin-roll-configs"] }); closeRollForm(); },
+    onError: rollErr,
+  });
+  const toggleRoll = useMutation({
+    mutationFn: (v: { id: string; is_active: boolean }) => api.put(`/admin/roll-number-configs/${v.id}`, { is_active: v.is_active }),
+    onSuccess: (_d, v) => { toast.success(v.is_active ? "Configuration activated." : "Configuration deactivated."); qc.invalidateQueries({ queryKey: ["ams-admin-roll-configs"] }); },
+    onError: rollErr,
+  });
+  function closeRollForm() { setShowRollForm(false); setEditRoll(null); setRollForm({ college_id: "", program_id: "", code: "" }); }
+  function openEditRoll(r: RollConfigRow) { setEditRoll(r); setRollForm({ college_id: r.college_id, program_id: r.program_id, code: r.code }); setShowRollForm(true); }
 
   // ── Designations ─────────────────────────────────────────────────────────
   const [showDesigForm, setShowDesigForm] = useState(false);
@@ -579,6 +619,54 @@ export default function AdminPage() {
         </>
       )}
 
+      {/* ── Roll Number Configuration tab ───────────────────────────────── */}
+      {tab === "rollnumbers" && (
+        <>
+          <div className="flex items-start justify-between gap-4 mb-3">
+            <p className="text-sm text-gray-600 max-w-3xl">
+              Roll numbers are issued as <span className="font-mono">YEAR-CODE-SEQUENCE</span> (e.g. <span className="font-mono">2026-VMK-001</span>).
+              The sequence is shared by year and code, so College/Programme pairs using the same code continue one sequence.
+              A configuration's code is locked once it has issued a roll number. Deactivating a configuration never changes roll numbers already issued.
+            </p>
+            <button onClick={() => setShowRollForm(true)} className="flex items-center gap-2 px-4 py-2.5 bg-[#0D6E6E] text-white rounded-xl font-semibold text-sm hover:bg-[#178F8F] shrink-0"><Plus size={15} /> Add Configuration</button>
+          </div>
+          <div className="bg-white rounded-2xl border border-gray-200 overflow-auto max-h-[65vh]">
+            {rollLoading ? <div className="flex justify-center py-12"><Loader2 className="animate-spin text-gray-600" /></div> : rollError ? (
+              <div className="text-center py-16 text-red-600"><p>Could not load roll number configurations.</p><button onClick={() => refetchRoll()} className="underline font-semibold mt-1">Retry</button></div>
+            ) : rollConfigs.length === 0 ? (
+              <div className="text-center py-16 text-gray-600"><Hash size={40} className="mx-auto mb-3 opacity-30" /><p>No roll number configurations yet. Candidates cannot be selected until a College + Programme is configured.</p></div>
+            ) : (
+              <table className="w-full text-sm">
+                <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10"><tr>{["College/Outstation", "Programme", "Code", "Status", "Roll Numbers Issued", "Action"].map((h) => <th key={h} className="text-left px-4 py-3 font-semibold text-gray-700">{h}</th>)}</tr></thead>
+                <tbody>
+                  {rollConfigs.map((r, i) => (
+                    <tr key={r.id} className={i % 2 === 0 ? "bg-white" : "bg-gray-50/50"}>
+                      <td className="px-4 py-3 font-medium">{r.college_name} <span className="text-gray-400">({r.college_code})</span></td>
+                      <td className="px-4 py-3">{r.program_name} <span className="text-gray-400">({r.program_code})</span></td>
+                      <td className="px-4 py-3 font-mono text-[#0D6E6E]">{r.code}</td>
+                      <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${r.is_active ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-600"}`}>{r.is_active ? "Active" : "Inactive"}</span></td>
+                      <td className="px-4 py-3">{r.has_issued ? <span className="text-gray-800">Yes ({r.issued_count})</span> : <span className="text-gray-400">No</span>}</td>
+                      <td className="px-4 py-3">
+                        <div className="flex gap-1.5">
+                          <button onClick={() => openEditRoll(r)} className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg" title={r.has_issued ? "View (code locked — roll numbers issued)" : "Edit code"}><Pencil size={15} /></button>
+                          {r.is_active ? (
+                            <button onClick={() => setConfirm({ action: () => toggleRoll.mutate({ id: r.id, is_active: false }), title: "Deactivate Configuration", message: `Deactivate ${r.code} for ${r.college_name} + ${r.program_name}? Candidates of this College and Programme cannot be selected until it is active again. Existing roll numbers are not changed.` })}
+                              className="text-xs font-semibold px-2 py-1 rounded-lg text-red-600 hover:bg-red-50">Deactivate</button>
+                          ) : (
+                            <button onClick={() => toggleRoll.mutate({ id: r.id, is_active: true })}
+                              className="text-xs font-semibold px-2 py-1 rounded-lg text-green-700 hover:bg-green-50">Activate</button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </>
+      )}
+
       {/* ── Designations tab ────────────────────────────────────────────── */}
       {tab === "designations" && (
         <>
@@ -716,6 +804,43 @@ export default function AdminPage() {
             <div className="flex gap-3 mt-5">
               <button onClick={closeCollegeForm} className="flex-1 py-2.5 border border-gray-200 rounded-xl text-base font-medium hover:bg-gray-50">Cancel</button>
               <button onClick={() => { if (!collegeForm.name || !collegeForm.code) { toast.error("Name and Code are required."); return; } saveCollege.mutate(); }} disabled={saveCollege.isPending} className="flex-1 py-2.5 bg-[#0D6E6E] text-white rounded-xl text-base font-bold hover:bg-[#178F8F] disabled:opacity-60">{saveCollege.isPending ? "Saving…" : editCollege ? "Save Changes" : "Create"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Roll Number Configuration form modal */}
+      {showRollForm && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6">
+            <h3 className="text-xl font-bold mb-4">{editRoll ? (editRoll.has_issued ? "Roll Number Configuration" : "Edit Roll Number Code") : "Add Roll Number Configuration"}</h3>
+            <div className="space-y-3">
+              <div><label className="block text-base font-semibold text-gray-700 mb-1">College/Outstation *</label>
+                <select value={rollForm.college_id} disabled={!!editRoll} onChange={(e) => setRollForm((f) => ({ ...f, college_id: e.target.value, program_id: "" }))}
+                  className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E] disabled:bg-gray-50">
+                  <option value="">Select…</option>
+                  {(editRoll ? [{ id: editRoll.college_id, name: editRoll.college_name, code: editRoll.college_code, is_active: true }] : colleges.filter((c) => c.is_active)).map((c) => <option key={c.id} value={c.id}>{c.name} ({c.code})</option>)}
+                </select></div>
+              <div><label className="block text-base font-semibold text-gray-700 mb-1">Programme *</label>
+                <select value={rollForm.program_id} disabled={!!editRoll || !rollForm.college_id} onChange={(e) => setRollForm((f) => ({ ...f, program_id: e.target.value }))}
+                  className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E] disabled:bg-gray-50">
+                  <option value="">{!rollForm.college_id ? "Select a College first" : rollProgramsLoading ? "Loading…" : "Select…"}</option>
+                  {editRoll ? <option value={editRoll.program_id}>{editRoll.program_name} ({editRoll.program_code})</option>
+                    : rollPrograms.map((p) => <option key={p.program_id} value={p.program_id}>{p.program_name} ({p.program_code})</option>)}
+                </select>
+                {!editRoll && rollForm.college_id && !rollProgramsLoading && rollPrograms.length === 0 && (
+                  <p className="text-xs text-amber-600 mt-1">This College has no associated Programmes. Add one under College/Outstation → Programmes first.</p>
+                )}</div>
+              <div><label className="block text-base font-semibold text-gray-700 mb-1">Code *</label>
+                <input value={rollForm.code} onChange={(e) => setRollForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))} maxLength={20} placeholder="e.g. VMK"
+                  disabled={!!editRoll?.has_issued} data-testid="roll-code-input"
+                  className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base font-mono focus:outline-none focus:ring-2 focus:ring-[#0D6E6E] disabled:bg-gray-50" />
+                <p className="text-xs text-gray-400 mt-1">Letters and digits only. Several College/Programme pairs may share a code (they then share one sequence per year).</p></div>
+              {editRoll?.has_issued && <p className="text-xs text-amber-600">Roll numbers have already been issued under this configuration, so its code can no longer be changed. To use a different code, deactivate this configuration and create a new one.</p>}
+            </div>
+            <div className="flex gap-3 mt-5">
+              <button onClick={closeRollForm} className="flex-1 py-2.5 border border-gray-200 rounded-xl text-base font-medium hover:bg-gray-50">Cancel</button>
+              <button onClick={() => { if (!rollForm.college_id || !rollForm.program_id || !rollForm.code.trim()) { toast.error("College, Programme and Code are required."); return; } saveRoll.mutate(); }} disabled={saveRoll.isPending} className="flex-1 py-2.5 bg-[#0D6E6E] text-white rounded-xl text-base font-bold hover:bg-[#178F8F] disabled:opacity-60">{saveRoll.isPending ? "Saving…" : editRoll ? "Save Changes" : "Create"}</button>
             </div>
           </div>
         </div>

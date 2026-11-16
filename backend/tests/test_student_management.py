@@ -30,7 +30,8 @@ from app.models.user import User, UserRole, RefreshToken, UserRoleAssignment, De
 from app.models.academic import AcademicCalendar, Semester
 from app.models.course import CourseOffering
 from app.models.enrollment import CourseRegistration, StudentEnrollment
-from app.models.orientation import OrientationCandidate
+from app.models.orientation import OrientationCandidate, RollNumberSequence
+from app.models.audit import AuditLog
 
 _TAG = uuid.uuid4().hex[:6]
 _PFX = "zztest_student_management_"
@@ -182,6 +183,8 @@ async def _setup() -> None:
 async def _teardown() -> None:
     async with AsyncSessionLocal() as db:
         ids = list(U.values())
+        await db.execute(delete(AuditLog).where(AuditLog.entity_id.in_([str(i) for i in ids] or ["-"]), AuditLog.action == "student_roll_manual_change"))
+        await db.execute(delete(RollNumberSequence).where(RollNumberSequence.code == f"ZZSM{_TAG.upper()}"))
         await db.execute(delete(StudentEnrollment).where(StudentEnrollment.student_id.in_(ids)))
         await db.execute(delete(CourseRegistration).where(CourseRegistration.student_id.in_(ids)))
         await db.execute(delete(OrientationCandidate).where(OrientationCandidate.personal_email.like(f"{_PFX}%")))
@@ -307,8 +310,9 @@ async def t_student_detail_and_staff_are_not_students():
 # ── 4. Editing a student ────────────────────────────────────────────────────
 
 async def t_edit_every_field_and_roll_sync():
-    new_roll = f"ZZTEST-SM-1-EDITED-{_TAG}"
+    new_roll = f"2099-ZZSM{_TAG.upper()}-001"          # roll changes must be canonical YEAR-CODE-NNN and carry a reason
     body = {
+        "student_roll_reason": "ZZTEST roll correction",
         "email": f"{_PFX}s1_edited_{_TAG}@avfu.ac.in", "first_name": "Edited", "middle_name": "Mid", "last_name": "Student",
         "student_roll": new_roll, "mobile": "+91 98765-43210", "date_of_birth": "1999-05-17", "gender": "female", "blood_group": "ab-",
         "father_name": "Edited Father", "address": "Edited address\nline 2", "admission_year": 2025,
@@ -316,7 +320,7 @@ async def t_edit_every_field_and_roll_sync():
     }
     r = await _call("PATCH", f"/students/{U['S1']}", S["super"], json=body); assert r.status_code == 200, r.text
     d = (await _call("GET", f"/students/{U['S1']}", S["super"])).json()
-    expect = {**body, "gender": "Female", "blood_group": "AB-", "email": body["email"].lower()}
+    expect = {**{k: v for k, v in body.items() if k != "student_roll_reason"}, "gender": "Female", "blood_group": "AB-", "email": body["email"].lower()}
     for k, v in expect.items():
         assert d[k] == v, f"{k}: {d[k]!r} != {v!r}"
     # ABC ID is not part of this endpoint at all anymore (student-only, student-viewable-only).
@@ -351,7 +355,9 @@ async def t_edit_validation_rejects_bad_input_and_changes_nothing():
         ({"program_id": ghost}, 400, "unknown programme"), ({"department_id": ghost}, 400, "unknown department"), ({"college_id": ghost}, 400, "unknown college"),
         ({"program_id": str(S["P_BAD"].id)}, 400, "programme not associated with the student's department"),
         ({"program_id": str(S["P_BAD"].id), "department_id": str(S["D1"].id)}, 400, "invalid programme/department pair"),
-        ({"student_roll": f"ZZTEST-SM-3-{_TAG}"}, 409, "duplicate roll number"),
+        ({"student_roll": f"ZZTEST-SM-3-{_TAG}", "student_roll_reason": "format check"}, 422, "non-canonical roll number"),
+        ({"student_roll": f"2099-ZZSM{_TAG.upper()}-002"}, 422, "roll change without a reason"),
+        ({"student_roll": f"2099-ZZSM{_TAG.upper()}-001", "student_roll_reason": "duplicate check"}, 409, "duplicate roll number (held by S1 after the edit test)"),
         ({"email": f"{_PFX}s3_{_TAG}@avfu.ac.in"}, 409, "duplicate email"),
         ({"first_name": "  "}, 422, "blank first name"), ({"last_name": None}, 422, "null last name"), ({"email": None}, 422, "null email"),
         ({"email": "not-an-email"}, 422, "bad email"), ({"student_roll": ""}, 422, "blank roll"), ({"student_roll": "x" * 51}, 422, "roll too long"),

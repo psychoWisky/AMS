@@ -748,3 +748,149 @@ async def delete_role(
 
     await db.delete(r)
     await db.commit()
+
+
+# ── Roll Number Configuration (configurable roll-number generation task) ─────
+# Super Admin maps a College + Programme to the CODE used in
+# `YEAR-CODE-SEQUENCE` roll numbers. Rows are never hard-deleted (deactivate
+# instead); several College + Programme pairs may share a code; only one ACTIVE
+# row per pair (also enforced by a partial unique index). Nothing here reads or
+# writes any stored roll number — editing, recoding or deactivating a
+# configuration affects only numbers issued afterwards.
+
+_ROLL_CONFIG_MANAGE_ROLES = (UserRole.SUPER_ADMIN,)
+
+
+class RollConfigIn(BaseModel):
+    college_id: UUID
+    program_id: UUID
+    code: str
+
+
+class RollConfigUpdate(BaseModel):
+    code: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+async def _roll_config_rows(db: AsyncSession, config_id: Optional[UUID] = None) -> list:
+    from app.models.orientation import OrientationCandidate, RollNumberConfig
+    issued = (select(OrientationCandidate.roll_config_id.label("cid"), func.count().label("n"))
+              .where(OrientationCandidate.roll_config_id.is_not(None)).group_by(OrientationCandidate.roll_config_id).subquery())
+    q = (select(RollNumberConfig, College, Program, func.coalesce(issued.c.n, 0))
+         .join(College, College.id == RollNumberConfig.college_id)
+         .join(Program, Program.id == RollNumberConfig.program_id)
+         .outerjoin(issued, issued.c.cid == RollNumberConfig.id)
+         .order_by(College.name, Program.name, RollNumberConfig.created_at))
+    if config_id:
+        q = q.where(RollNumberConfig.id == config_id)
+    return [
+        {
+            "id": str(cfg.id), "college_id": str(col.id), "college_name": col.name, "college_code": col.code,
+            "program_id": str(prog.id), "program_name": prog.name, "program_code": prog.code,
+            "code": cfg.code, "is_active": cfg.is_active,
+            # True once at least one candidate's roll number was issued under this configuration.
+            "has_issued": n > 0, "issued_count": n,
+            "created_at": cfg.created_at.isoformat() if cfg.created_at else None,
+            "updated_at": cfg.updated_at.isoformat() if cfg.updated_at else None,
+        }
+        for cfg, col, prog, n in (await db.execute(q)).all()
+    ]
+
+
+async def _assert_pair_configurable(db: AsyncSession, college_id: UUID, program_id: UUID) -> None:
+    college = await db.get(College, college_id)
+    if not college:
+        raise HTTPException(404, "College not found.")
+    program = await db.get(Program, program_id)
+    if not program:
+        raise HTTPException(404, "Programme not found.")
+    if not college.is_active or not program.is_active:
+        raise HTTPException(400, "The College and Programme must both be active.")
+    linked = (await db.execute(select(CollegeProgram.id).where(
+        CollegeProgram.college_id == college_id, CollegeProgram.program_id == program_id))).scalar_one_or_none()
+    if not linked:
+        raise HTTPException(400, "This Programme is not offered by this College (no College-Programme association exists).")
+
+
+async def _assert_no_active_duplicate(db: AsyncSession, college_id: UUID, program_id: UUID, exclude_id: Optional[UUID] = None) -> None:
+    from app.models.orientation import RollNumberConfig
+    q = select(RollNumberConfig.id).where(
+        RollNumberConfig.college_id == college_id, RollNumberConfig.program_id == program_id, RollNumberConfig.is_active.is_(True))
+    if exclude_id:
+        q = q.where(RollNumberConfig.id != exclude_id)
+    if (await db.execute(q)).first():
+        raise HTTPException(409, "An active Roll Number Configuration already exists for this College and Programme.")
+
+
+@admin_router.get("/roll-number-configs")
+async def list_roll_number_configs(
+    db: AsyncSession = Depends(get_db), _: User = Depends(require_roles(*_ROLL_CONFIG_MANAGE_ROLES)),
+):
+    return await _roll_config_rows(db)
+
+
+@admin_router.post("/roll-number-configs", status_code=201)
+async def create_roll_number_config(
+    body: RollConfigIn, db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_roles(*_ROLL_CONFIG_MANAGE_ROLES)),
+):
+    from app.core.roll_number import RollNumberError, normalize_code
+    from app.models.orientation import RollNumberConfig
+    try:
+        code = normalize_code(body.code)
+    except RollNumberError as e:
+        raise HTTPException(e.status_code, e.message)
+    await _assert_pair_configurable(db, body.college_id, body.program_id)
+    await _assert_no_active_duplicate(db, body.college_id, body.program_id)
+    cfg = RollNumberConfig(college_id=body.college_id, program_id=body.program_id, code=code, is_active=True,
+                           created_by=user.id, updated_by=user.id)
+    db.add(cfg)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "An active Roll Number Configuration already exists for this College and Programme.")
+    return (await _roll_config_rows(db, cfg.id))[0]
+
+
+@admin_router.put("/roll-number-configs/{config_id}")
+async def update_roll_number_config(
+    config_id: UUID, body: RollConfigUpdate, db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_roles(*_ROLL_CONFIG_MANAGE_ROLES)),
+):
+    """Change the code (only while the configuration has issued no roll number)
+    and/or activate/deactivate. The College + Programme pair is fixed once created
+    (add a new configuration for a different pair). Never alters any stored roll
+    number."""
+    from app.core.roll_number import RollNumberError, normalize_code
+    from app.models.orientation import OrientationCandidate, RollNumberConfig
+    cfg = await db.get(RollNumberConfig, config_id)
+    if not cfg:
+        raise HTTPException(404, "Roll Number Configuration not found.")
+    if body.code is not None:
+        try:
+            new_code = normalize_code(body.code)
+        except RollNumberError as e:
+            raise HTTPException(e.status_code, e.message)
+        if new_code != cfg.code:
+            # Once a configuration has issued a roll number its code is part of its
+            # history: it cannot be changed. Create a new configuration instead.
+            issued = (await db.execute(select(func.count()).select_from(OrientationCandidate).where(
+                OrientationCandidate.roll_config_id == cfg.id))).scalar_one()
+            if issued:
+                raise HTTPException(409, "This configuration has already issued roll numbers, so its code cannot be changed. "
+                                         "Deactivate it and create a new configuration with the new code.")
+            cfg.code = new_code
+    if body.is_active is True and not cfg.is_active:
+        await _assert_pair_configurable(db, cfg.college_id, cfg.program_id)
+        await _assert_no_active_duplicate(db, cfg.college_id, cfg.program_id, exclude_id=cfg.id)
+        cfg.is_active = True
+    elif body.is_active is False:
+        cfg.is_active = False
+    cfg.updated_by = user.id
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "An active Roll Number Configuration already exists for this College and Programme.")
+    return (await _roll_config_rows(db, cfg.id))[0]

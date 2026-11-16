@@ -151,8 +151,10 @@ export default function StudentsPage() {
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   const openEdit = (s: Student) => { const f = toForm(s); setForm(f); setInitial(f); setEditing(s); };
-  const closeEdit = () => { setEditing(null); setForm(EMPTY_FORM); setInitial(EMPTY_FORM); };
+  const closeEdit = () => { setEditing(null); setForm(EMPTY_FORM); setInitial(EMPTY_FORM); setRollReason(""); };
 
+  const [rollReason, setRollReason] = useState("");
+  const rollChanged = !!editing && form.student_roll.trim() !== (initial.student_roll ?? "");
   const save = useMutation({
     mutationFn: () => {
       // Only fields the admin changed are sent; a blank optional field clears it (null).
@@ -162,6 +164,8 @@ export default function StudentsPage() {
         const v = form[k];
         body[k] = typeof v === "boolean" ? v : k === "admission_year" ? (v ? Number(v) : null) : (v === "" ? null : v);
       });
+      // Changing a roll number is an explicit, audited correction: the server requires a reason.
+      if (rollChanged) body.student_roll_reason = rollReason.trim();
       return api.patch(`/students/${editing?.id}`, body);
     },
     onSuccess: () => {
@@ -176,6 +180,7 @@ export default function StudentsPage() {
     const missing = REQUIRED.filter((k) => !String(form[k]).trim());
     if (missing.length) { toast.error(`Required: ${missing.map((k) => k.replace(/_/g, " ")).join(", ")}.`); return; }
     if (JSON.stringify(form) === JSON.stringify(initial)) { closeEdit(); return; }
+    if (rollChanged && rollReason.trim().length < 5) { toast.error("Enter a reason (at least 5 characters) for changing the roll number."); return; }
     if (relationChanged && pairNotMapped) { toast.error("This programme is not offered by the selected college. Choose a mapped combination."); return; }
     save.mutate();
   }
@@ -286,6 +291,15 @@ export default function StudentsPage() {
               {input("Middle Name", "middle_name")}
               {input("Last Name", "last_name", "text", true)}
               {input("Roll Number", "student_roll", "text", true)}
+              {rollChanged && (
+                <div className="md:col-span-2">
+                  <label className="block text-base font-semibold text-gray-700 mb-1">Reason for changing the roll number *</label>
+                  <input value={rollReason} onChange={(e) => setRollReason(e.target.value)} data-testid="roll-change-reason"
+                    placeholder="Required — recorded in the audit trail with the old and new roll number"
+                    className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
+                  <p className="text-xs text-gray-500 mt-1">New roll numbers must be in the format YEAR-CODE-NNN (for example 2026-VMK-001).</p>
+                </div>
+              )}
               {input("Email", "email", "email", true)}
             </div>
 

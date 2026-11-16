@@ -44,6 +44,8 @@ from app.models.academic import AcademicCalendar, Semester
 from app.models.course import CourseOffering
 from app.models.enrollment import CourseRegistration, StudentEnrollment
 from app.models.orientation import OrientationCandidate
+from app.models.audit import AuditLog
+from app.core.roll_number import canonical_roll_error, find_numeric_equivalent, register_manual_roll
 from app.models.user import College, CollegeProgram, Department, Program, User, UserRole
 from app.core.profile_fields import blank_to_none, is_blank
 
@@ -66,6 +68,9 @@ class StudentUpdate(BaseModel):
     middle_name: Optional[str] = Field(None, max_length=100)
     last_name: Optional[str] = Field(None, max_length=100)
     student_roll: Optional[str] = Field(None, max_length=50)
+    # Required (server-side) whenever `student_roll` actually changes: why a roll number is
+    # being corrected. Not a User column — it goes only into the audit trail.
+    student_roll_reason: Optional[str] = Field(None, max_length=500)
     mobile: Optional[str] = None
     date_of_birth: Optional[date] = None
     gender: Optional[str] = None
@@ -302,7 +307,7 @@ async def get_student(
 @router.patch("/{student_id}")
 async def update_student(
     student_id: UUID, body: StudentUpdate, db: AsyncSession = Depends(get_db),
-    _: User = Depends(require_roles(*_MANAGE_ROLES)),
+    actor: User = Depends(require_roles(*_MANAGE_ROLES)),
 ):
     """Edit any student profile field. Foreign keys are verified to exist, the
     resulting Programme/Department pair must satisfy the existing Programme<->
@@ -321,6 +326,7 @@ async def update_student(
     and are not rewritten."""
     student = await _get_student(db, student_id)
     updates = body.model_dump(exclude_unset=True)
+    roll_reason = (updates.pop("student_roll_reason", None) or "").strip()
 
     if updates.get("program_id") and not await db.get(Program, updates["program_id"]):
         raise HTTPException(400, "The specified programme does not exist.")
@@ -348,24 +354,49 @@ async def update_student(
                 raise HTTPException(409, "Email already registered.")
     old_roll = student.student_roll
     if "student_roll" in updates and updates["student_roll"] != old_roll:
+        # Explicit Super Admin correction of a roll number (incl. legacy ones): it must be a
+        # canonical YEAR-CODE-NNN value and carry a reason; nothing is converted automatically.
+        fmt_error = canonical_roll_error(updates["student_roll"])
+        if fmt_error:
+            raise HTTPException(422, fmt_error)
+        if len(roll_reason) < 5:
+            raise HTTPException(422, "A reason (at least 5 characters) is required when changing a roll number.")
         taken = await db.execute(select(User.id).where(User.student_roll == updates["student_roll"], User.id != student.id))
         if taken.scalar_one_or_none():
             raise HTTPException(409, "Roll number already in use.")
+        # Configurable roll numbers: `…-7` and `…-007` are the same number.
+        if await find_numeric_equivalent(db, updates["student_roll"], exclude_user_id=student.id):
+            raise HTTPException(409, "Roll number already in use (an existing roll number has the same year, code and sequence number).")
 
+    roll_changed = "student_roll" in updates and updates["student_roll"] != old_roll
     for field, value in updates.items():
         setattr(student, field, value)
-    # Orientation keeps a unique COPY of the roll number issued at selection;
-    # keep it consistent with the canonical User.student_roll.
-    if "student_roll" in updates and updates["student_roll"] != old_roll:
-        candidate = (await db.execute(
-            select(OrientationCandidate).where(OrientationCandidate.student_user_id == student.id)
-        )).scalar_one_or_none()
-        if candidate:
-            candidate.roll_no = updates["student_roll"]
+    # The application-level checks above cannot see a concurrent, not-yet-committed request. The
+    # database is the final arbiter: the unique indexes on ams_users.student_roll (exact) and
+    # uq_ams_users_student_roll_equivalent (`…-7` == `…-007`) reject the loser. Every statement that
+    # can flush the UPDATE (the candidate lookup, the counter upsert) therefore sits inside this
+    # try, so a lost race is a clean 409 — never a 500 — and nothing is half-applied.
     try:
+        # Orientation keeps a unique COPY of the roll number issued at selection;
+        # keep it consistent with the canonical User.student_roll.
+        if roll_changed:
+            candidate = (await db.execute(
+                select(OrientationCandidate).where(OrientationCandidate.student_user_id == student.id)
+            )).scalar_one_or_none()
+            if candidate:
+                candidate.roll_no = updates["student_roll"]
+            # Manual roll change: audit trail (old/new/actor/time) and keep the
+            # generator's counter at or above a manually assigned new-format number.
+            db.add(AuditLog(
+                user_id=actor.id, action="student_roll_manual_change", entity_type="student", entity_id=str(student.id),
+                old_value={"student_roll": old_roll}, new_value={"student_roll": updates["student_roll"]},
+                metadata_={"source": "PATCH /students/{id}", "reason": roll_reason, "candidate_roll_synced": candidate is not None},
+            ))
+            await register_manual_roll(db, updates["student_roll"])
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        raise HTTPException(409, "Could not update student: the email or roll number conflicts with an existing record.")
+        raise HTTPException(409, "Could not update student: the email or roll number conflicts with an existing record "
+                                 "(a roll number with the same year, code and sequence number may have just been assigned).")
 
     return await _render(db, student_id)

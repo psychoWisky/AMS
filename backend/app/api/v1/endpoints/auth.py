@@ -25,6 +25,8 @@ from app.core.config import settings
 from app.core.email import enqueue_email
 from app.core.bulk_upload import bulk_cell_to_str, parse_bulk_upload_file
 from app.models.user import User, UserRole, RefreshToken, UserRoleAssignment, Designation, Department, College
+from app.models.audit import AuditLog
+from app.core.roll_number import canonical_roll_error, find_numeric_equivalent, register_manual_roll
 # Programme<->Department many-to-many redesign — shared validation, whenever
 # both fields are supplied together they must form a real association.
 # Neither field becomes mandatory by importing this (Faculty/HOD keep working
@@ -614,6 +616,17 @@ async def create_user(
                        f"{f' ({holder.email})' if holder else ''}. Remove that assignment first.",
             )
 
+    if body.student_roll:
+        # A roll number supplied at creation follows the same rules as a manual correction:
+        # canonical YEAR-CODE-NNN, globally unique (exact and numerically equivalent). The
+        # database indexes remain the final guard against a concurrent request.
+        fmt_error = canonical_roll_error(body.student_roll)
+        if fmt_error:
+            raise HTTPException(status_code=422, detail=fmt_error)
+        if (await db.execute(select(User.id).where(User.student_roll == body.student_roll))).scalar_one_or_none() \
+                or await find_numeric_equivalent(db, body.student_roll):
+            raise HTTPException(status_code=409, detail="Roll number already in use.")
+
     user = User(
         email=body.email.lower(),
         hashed_password=hash_password(body.password),
@@ -633,7 +646,13 @@ async def create_user(
         is_verified=True,
     )
     db.add(user)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        # Lost a race on the email or roll-number unique index (the pre-checks above cannot see an
+        # uncommitted concurrent request) — report it cleanly instead of a 500.
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Could not create user: the email or roll number is already in use.")
     # Multi-role/role-switching task — every user must have at least one
     # UserRoleAssignment row from the moment they exist (Section 6/41's
     # "every existing user has at least one assigned role" invariant applies
@@ -647,7 +666,17 @@ async def create_user(
         department_id=body.department_id if user.role in (UserRole.HOD, UserRole.FACULTY) else None,
         assigned_by=admin.id,
     ))
+    if body.student_roll:
+        # Manual roll assignment at user creation: audit it and keep the
+        # generator's counter (if one exists for its year/code) above it.
+        db.add(AuditLog(
+            user_id=admin.id, action="student_roll_manual_change", entity_type="student", entity_id=str(user.id),
+            old_value={"student_roll": None}, new_value={"student_roll": body.student_roll},
+            metadata_={"source": "POST /auth/users"},
+        ))
     try:
+        if body.student_roll:
+            await register_manual_roll(db, body.student_roll)
         await db.commit()
     except IntegrityError:
         await db.rollback()

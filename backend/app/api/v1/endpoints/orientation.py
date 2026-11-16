@@ -32,6 +32,8 @@ from app.core.security import hash_password, generate_temp_password
 from app.core.email import send_email
 from app.models.user import User, UserRole, Program, Department, College
 from app.models.orientation import OrientationCandidate
+from app.models.academic import AcademicCalendar
+from app.core.roll_number import RollNumberError, allocate_next, extract_year, find_active_config, format_roll
 # Programme<->Department many-to-many redesign — shared pair validation.
 from app.api.v1.endpoints.departments import validate_program_department_pair
 
@@ -87,6 +89,11 @@ class CandidateIn(BaseModel):
     # every new/updated candidate; validated as an AVFU address below.
     avfu_email: EmailStr
     academic_year: str
+    # Configurable-roll-number task — the Academic Year (calendar) chosen in the
+    # Add/Edit dropdown. Optional: the `academic_year` label above stays the
+    # compatibility field; when supplied, the calendar must exist and its label
+    # must equal `academic_year`. Omitted for legacy/bulk-uploaded candidates.
+    academic_calendar_id: Optional[UUID] = None
     # College (this task's confirmed requirement) — reuses the existing
     # ams_colleges master-data table (app.models.user.College), not a new
     # concept.
@@ -149,6 +156,7 @@ def _candidate_dict(c: OrientationCandidate) -> dict:
         "mobile": c.mobile,
         "avfu_email": c.avfu_email,
         "academic_year": c.academic_year,
+        "academic_calendar_id": str(c.academic_calendar_id) if c.academic_calendar_id else None,
         "college_id": str(c.college_id) if c.college_id else None,
         "college_name": c.college.name if c.college else None,
         "program_id": str(c.program_id),
@@ -186,6 +194,18 @@ async def _validate_college_and_avfu_email(
         raise HTTPException(409, "This AVFU Email is already registered to an existing AMS user.")
 
 
+async def _validate_calendar_ref(body: "CandidateIn", db: AsyncSession) -> None:
+    """A supplied calendar must exist and match the submitted label — the label
+    stays authoritative for the roll-number year, so they must never disagree."""
+    if body.academic_calendar_id is None:
+        return
+    cal = await db.get(AcademicCalendar, body.academic_calendar_id)
+    if not cal:
+        raise HTTPException(404, "Academic Year not found.")
+    if cal.academic_year != body.academic_year:
+        raise HTTPException(400, "The selected Academic Year does not match the submitted Academic Year label.")
+
+
 @router.post("/candidates", status_code=201)
 async def create_candidate(
     body: CandidateIn, db: AsyncSession = Depends(get_db),
@@ -197,6 +217,7 @@ async def create_candidate(
         raise HTTPException(404, "Department not found.")
     await validate_program_department_pair(body.program_id, body.department_id, db)
     await _validate_college_and_avfu_email(body, db)
+    await _validate_calendar_ref(body, db)
 
     existing = await db.execute(select(OrientationCandidate).where(
         OrientationCandidate.personal_email == body.personal_email.lower(),
@@ -209,7 +230,7 @@ async def create_candidate(
     c = OrientationCandidate(
         first_name=body.first_name, middle_name=body.middle_name, last_name=body.last_name,
         personal_email=body.personal_email.lower(), mobile=body.mobile, avfu_email=body.avfu_email,
-        academic_year=body.academic_year, college_id=body.college_id,
+        academic_year=body.academic_year, academic_calendar_id=body.academic_calendar_id, college_id=body.college_id,
         program_id=body.program_id, department_id=body.department_id,
         created_by=user.id,
     )
@@ -255,9 +276,17 @@ async def update_candidate(
         raise HTTPException(404, "Department not found.")
     await validate_program_department_pair(body.program_id, body.department_id, db)
     await _validate_college_and_avfu_email(body, db, exclude_candidate_id=candidate_id)
+    await _validate_calendar_ref(body, db)
 
     c.first_name = body.first_name; c.middle_name = body.middle_name; c.last_name = body.last_name
     c.personal_email = body.personal_email.lower(); c.mobile = body.mobile; c.avfu_email = body.avfu_email
+    # Calendar ref: a supplied id replaces it; if the label changed with no id the
+    # old ref no longer describes it, so clear it; otherwise leave it as stored.
+    # Editing a pending candidate never touches roll_no (rolls exist only after selection).
+    if body.academic_calendar_id is not None:
+        c.academic_calendar_id = body.academic_calendar_id
+    elif body.academic_year != c.academic_year:
+        c.academic_calendar_id = None
     c.academic_year = body.academic_year; c.college_id = body.college_id
     c.program_id = body.program_id; c.department_id = body.department_id
     try:
@@ -282,26 +311,6 @@ async def mark_attendance(
     c.attendance_status = status
     await db.commit()
     return {"message": f"Attendance marked {status}."}
-
-
-async def _next_roll_no(academic_year: str, program_code: str, db: AsyncSession) -> str:
-    """`{academic_year}-{program.code}-{N}` with N = the highest numeric suffix
-    already used for this exact prefix, plus one (1 when none). Deliberately NOT
-    a row count: a Super Admin may edit a roll number, which lowers the count and
-    would make a count-based generator re-issue a number that is still taken.
-    Only the text AFTER the known prefix is parsed (the academic-year label may
-    itself contain '-', digits, spaces or brackets), and a suffix that is not
-    purely ASCII digits (a hand-edited roll) is ignored."""
-    prefix = f"{academic_year}-{program_code}-"
-    rolls = (await db.execute(
-        select(User.student_roll).where(User.student_roll.startswith(prefix, autoescape=True))
-    )).scalars().all()
-    highest = 0
-    for roll in rolls:
-        suffix = roll[len(prefix):]
-        if suffix.isascii() and suffix.isdigit():
-            highest = max(highest, int(suffix))
-    return f"{prefix}{highest + 1}"
 
 
 @router.patch("/candidates/{candidate_id}/selection")
@@ -362,12 +371,22 @@ async def decide_selection(
     # AVFU Email is fixed, externally-supplied input now — unlike the old
     # system-generated email, it is never mutated/suffixed on retry; only the
     # roll number is retried.
-    program = c.program
+    # Configurable roll numbers (`YEAR-CODE-SEQUENCE`): resolve the active
+    # College + Programme configuration and the year from the Academic Year
+    # label BEFORE anything is written — any missing prerequisite is a clear
+    # 4xx and the candidate stays pending (nothing partial to roll back).
+    try:
+        roll_config = await find_active_config(db, c.college_id, c.program_id)
+        roll_year = extract_year(c.academic_year)
+    except RollNumberError as e:
+        raise HTTPException(e.status_code, e.message)
     temp_password = generate_temp_password()
     student = None
     _MAX_ROLL_NO_ATTEMPTS = 20
     for _ in range(_MAX_ROLL_NO_ATTEMPTS):
-        roll_no = await _next_roll_no(c.academic_year, program.code, db)
+        # Atomic per-(year, code) counter; the unique index on student_roll is
+        # the final backstop (an IntegrityError just allocates the next number).
+        roll_no = format_roll(roll_year, roll_config.code, await allocate_next(db, roll_year, roll_config.code))
         try:
             async with db.begin_nested():
                 student = User(
@@ -404,6 +423,7 @@ async def decide_selection(
 
     c.selection_status = "selected"
     c.roll_no = student.student_roll
+    c.roll_config_id = roll_config.id
     c.student_user_id = student.id
     c.credential_status = "generated"
     await db.commit()

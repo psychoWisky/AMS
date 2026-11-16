@@ -12,7 +12,9 @@ import {
 interface Program { id: string; name: string; code: string; }
 interface DepartmentOpt { id: string; name: string; code: string; }
 interface CollegeOpt { id: string; name: string; code: string; }
-interface CalendarOpt { id: string; academic_year: string; }
+interface CalendarOpt { id: string; name: string; academic_year: string; status: string; start_date: string; end_date: string; }
+// Sentinel <option> value for a legacy candidate's stored year label that has no calendar reference.
+const LEGACY_YEAR = "__legacy__";
 interface Candidate {
   id: string; name: string;
   first_name: string | null; middle_name: string | null; last_name: string | null;
@@ -21,6 +23,7 @@ interface Candidate {
   // Orientation; becomes the created student's AMS login email.
   avfu_email: string | null;
   academic_year: string;
+  academic_calendar_id: string | null;
   college_id: string | null; college_name: string | null;
   program_id: string; program_name: string | null; program_code: string | null;
   // Programme<->Department many-to-many redesign — a candidate's academic
@@ -54,6 +57,8 @@ const EMPTY_FORM = {
   // No default intake year: a new candidate requires an explicit Academic Year
   // selection from the existing Academic Year (calendar) records.
   academic_year: "",
+  // The selected AcademicCalendar (by id — labels are not unique). Empty for a legacy candidate.
+  academic_calendar_id: "",
   college_id: "", program_id: "", department_id: "",
 };
 
@@ -91,18 +96,31 @@ export default function OrientationPage() {
 
   // Academic Year options for the Add/Edit modal — the existing Academic Year
   // (calendar) records, same query/key as the Students page. All statuses
-  // (draft/active/closed) are listed; the submitted value is the calendar's
-  // `academic_year` label string (the backend contract), never its id.
+  // (draft/active/closed) are listed. The option is identified by the calendar's
+  // ID (labels are not unique); both that id and its `academic_year` label are
+  // submitted (the label stays the backend's compatibility field).
   const calendarsQuery = useQuery<CalendarOpt[]>({
     queryKey: ["ams-calendars"],
     queryFn: async () => (await api.get("/academic/calendars")).data,
   });
   const calendars = calendarsQuery.data ?? [];
-  const calendarLabels = Array.from(new Set(calendars.map((c) => c.academic_year)));
-  // Edit only: keep a legacy value (e.g. a plain "2026" intake year that has no
-  // matching calendar) selectable so the form never silently loses it.
-  const legacyYear = editing && form.academic_year && !calendarLabels.includes(form.academic_year) ? form.academic_year : null;
-  const calendarsReady = calendarsQuery.isSuccess && calendarLabels.length > 0;
+  const calendarsReady = calendarsQuery.isSuccess && calendars.length > 0;
+  // Labels shared by several calendars are disambiguated with name, status and dates.
+  const labelCount = new Map<string, number>();
+  calendars.forEach((c) => labelCount.set(c.academic_year, (labelCount.get(c.academic_year) ?? 0) + 1));
+  const calendarOptionLabel = (c: CalendarOpt) =>
+    (labelCount.get(c.academic_year) ?? 0) > 1 ? `${c.academic_year} — ${c.name} (${c.status}, ${c.start_date} to ${c.end_date})` : c.academic_year;
+  // Edit only: a legacy candidate (year label with no calendar reference) keeps that
+  // value selectable — never auto-matched to a calendar by label.
+  const legacyYear = editing && !editing.academic_calendar_id && editing.academic_year ? editing.academic_year : null;
+  // A stored calendar reference that is not in the loaded list stays selectable too.
+  const missingCalendar = !!form.academic_calendar_id && calendarsQuery.isSuccess && !calendars.some((c) => c.id === form.academic_calendar_id);
+  const yearSelectValue = form.academic_calendar_id || (legacyYear && form.academic_year === legacyYear ? LEGACY_YEAR : "");
+  function chooseYear(v: string) {
+    if (v === LEGACY_YEAR && legacyYear) { setForm((f) => ({ ...f, academic_year: legacyYear, academic_calendar_id: "" })); return; }
+    const cal = calendars.find((c) => c.id === v);
+    setForm((f) => ({ ...f, academic_calendar_id: cal ? cal.id : (v && missingCalendar ? v : ""), academic_year: cal ? cal.academic_year : (v && missingCalendar ? f.academic_year : "") }));
+  }
 
   // Programme<->Department many-to-many redesign — Department options are
   // filtered to whatever is associated with the selected Programme in the
@@ -143,6 +161,9 @@ export default function OrientationPage() {
         personal_email: form.personal_email, mobile: form.mobile, avfu_email: form.avfu_email,
         academic_year: form.academic_year, college_id: form.college_id,
         program_id: form.program_id, department_id: form.department_id,
+        // The string label stays the contract; the selected calendar's id is sent
+        // alongside it (omitted for a legacy candidate, never guessed by label).
+        ...(form.academic_calendar_id ? { academic_calendar_id: form.academic_calendar_id } : {}),
       };
       return editing ? api.put(`/orientation/candidates/${editing.id}`, body) : api.post("/orientation/candidates", body);
     },
@@ -255,7 +276,7 @@ export default function OrientationPage() {
     setForm({
       first_name: c.first_name ?? "", middle_name: c.middle_name ?? "", last_name: c.last_name ?? "",
       personal_email: c.personal_email, mobile: c.mobile ?? "", avfu_email: c.avfu_email ?? "",
-      academic_year: c.academic_year, college_id: c.college_id ?? "",
+      academic_year: c.academic_year, academic_calendar_id: c.academic_calendar_id ?? "", college_id: c.college_id ?? "",
       program_id: c.program_id, department_id: c.department_id ?? "",
     });
     setModalOpen(true);
@@ -449,12 +470,13 @@ export default function OrientationPage() {
               </div>
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-1">Academic Year *</label>
-                <select value={form.academic_year} onChange={(e) => setForm((f) => ({ ...f, academic_year: e.target.value }))}
+                <select value={yearSelectValue} onChange={(e) => chooseYear(e.target.value)} data-testid="candidate-academic-year"
                   disabled={calendarsQuery.isLoading || calendarsQuery.isError}
                   className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E] disabled:bg-gray-50">
                   <option value="">{calendarsQuery.isLoading ? "Loading academic years…" : "Select…"}</option>
-                  {calendarLabels.map((y) => <option key={y} value={y}>{y}</option>)}
-                  {legacyYear && <option value={legacyYear}>{legacyYear}</option>}
+                  {calendars.map((c) => <option key={c.id} value={c.id}>{calendarOptionLabel(c)}</option>)}
+                  {missingCalendar && <option value={form.academic_calendar_id}>{form.academic_year}</option>}
+                  {legacyYear && <option value={LEGACY_YEAR}>{legacyYear} (legacy — no academic year record)</option>}
                 </select>
                 {calendarsQuery.isError && (
                   <p className="text-xs text-red-600 mt-1">
@@ -462,7 +484,7 @@ export default function OrientationPage() {
                     <button type="button" onClick={() => calendarsQuery.refetch()} className="underline font-semibold">Retry</button>
                   </p>
                 )}
-                {calendarsQuery.isSuccess && calendarLabels.length === 0 && (
+                {calendarsQuery.isSuccess && calendars.length === 0 && (
                   <p className="text-xs text-amber-600 mt-1">No academic years available. Please create an academic year first.</p>
                 )}
               </div>
