@@ -132,6 +132,13 @@ class UserRole(str, Enum):
     EXTERNAL_EXAMINER      = "external_examiner"
     LIBRARIAN              = "librarian"
     CONTROLLER_OF_EXAMINATION = "controller_of_examination"
+    # SAP (Semester Admission and Payment) Phase 1 — see docs/SAP_IMPLEMENTATION_PLAN.md. A GLOBAL,
+    # departmentless, MULTI-holder role (any number of SAP administrators — deliberately NOT in the
+    # single-holder index) that is EXCLUSIVE: a user holding it may hold no other role, in either
+    # direction, in the legacy `User.role` or in any `UserRoleAssignment`. Enforced in the application
+    # (app.core.role_exclusivity, every grant pathway) AND in the database (deferred constraint triggers,
+    # migration 0052_sap_security_spine). Confined to the SAP portals; never an AMS role.
+    SAP_ADMIN              = "sap_admin"
 
 
 class Department(Base):
@@ -466,6 +473,11 @@ class RefreshToken(Base):
     active_role_assignment_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("ams_user_role_assignments.id", ondelete="SET NULL"), nullable=True,
     )
+    # SAP Phase 1 — session scope (migration 0052_sap_security_spine). NULL = an ordinary AMS session (every
+    # row created before SAP and by the AMS login); 'sap' = a session created by the SAP authentication
+    # endpoints. Nothing in this revision writes 'sap' yet; the role-replace operation reads it to revoke
+    # a user's SAP sessions.
+    scope: Mapped[str | None] = mapped_column(String(20))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     active_role_assignment: Mapped["UserRoleAssignment | None"] = relationship("UserRoleAssignment", foreign_keys=[active_role_assignment_id])

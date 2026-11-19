@@ -4,14 +4,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_, and_
 from sqlalchemy.orm import selectinload
 from uuid import UUID
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from app.db.base import get_db
+from app.core.config import settings
 from app.core.security import decode_token
 from app.models.user import User, UserRole, RefreshToken, UserRoleAssignment
 from app.core.student_scope import INCHARGE_SCOPE_ROLES
 
 bearer = HTTPBearer()
+
+# SAP Phase 1 — authentication scope of a SAP session (`ams_refresh_tokens.scope`, the `scope` claim of SAP access and
+# refresh tokens). AMS sessions have scope NULL and carry no scope claim.
+SAP_SCOPE = "sap"
+SAP_AMS_FORBIDDEN = "SAP sessions and SAP Administrator accounts cannot use the AMS API."
+SAP_PORTAL_ADMIN = "admin"
+SAP_PORTAL_STUDENT = "student"
+_SAP_PORTAL_BY_ROLE = {UserRole.SAP_ADMIN: SAP_PORTAL_ADMIN, UserRole.STUDENT: SAP_PORTAL_STUDENT}
 
 # Multi-role/role-switching task — deterministic fallback order when a
 # session has no valid active assignment recorded yet (fresh login default,
@@ -92,6 +102,10 @@ async def get_current_user(
     user_id = payload.get("sub") if payload else None
     if not user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token.")
+    # SAP Phase 1 — central isolation guard (1/3): a SAP-scoped access token is never an AMS credential. The scope claim
+    # is signed, so it cannot be stripped by a client; the SAP session itself is validated by `get_sap_user` only.
+    if payload.get("scope") == SAP_SCOPE:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=SAP_AMS_FORBIDDEN)
     # Your Profile Department/College display task (this revision) — eager-load
     # both relationships on this ALREADY-EXECUTED query (no extra round trip):
     # `user.department` is the authoritative source for a STUDENT's own
@@ -107,6 +121,10 @@ async def get_current_user(
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found.")
+    # (2/3): a SAP Administrator (exclusive role) has no AMS access at all — not even through a legacy or pre-conversion
+    # AMS token. Checked before the self-heal below so nothing is written for such an account.
+    if user.role == UserRole.SAP_ADMIN:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=SAP_AMS_FORBIDDEN)
 
     # Multi-role/multi-department task. `assignments` and the active
     # assignment are re-derived from the database on EVERY request — never
@@ -137,6 +155,10 @@ async def get_current_user(
                 RefreshToken.id == sid, RefreshToken.user_id == user.id, RefreshToken.is_revoked == False,
             )
         )).scalar_one_or_none()
+
+    # (3/3): a session row that is SAP-scoped, or any assignment of the SAP administrator role, never yields an AMS user.
+    if (session is not None and session.scope == SAP_SCOPE) or any(a.role == UserRole.SAP_ADMIN for a in assignments):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=SAP_AMS_FORBIDDEN)
 
     valid_ids = {a.id for a in assignments}
     active = None
@@ -291,4 +313,104 @@ async def require_advisory_committee_established(
             detail="Course Registration requires an established Advisory Committee (Major Advisor accepted). "
                    "Please contact your department if you believe this is in error.",
         )
+    return user
+
+
+# ── SAP session authentication (SAP Phase 1) ──────────────────────────────────────────────────────────────────────────
+
+def validate_sap_pin(user: User, assignments: list[UserRoleAssignment], pinned_id: Optional[UUID]) -> Optional[UserRoleAssignment]:
+    """The pinned assignment of a SAP session if — and only if — it is valid NOW, else None. Never falls back to another
+    assignment or to the legacy `User.role`:
+      * the pinned row must still exist (it is ON DELETE SET NULL, so a removed role leaves `pinned_id` NULL);
+      * it must be a portal role (SAP_ADMIN or STUDENT);
+      * a SAP administrator must still hold ONLY that role (legacy role and every assignment — exclusivity);
+      * a SAP student must not be a SAP administrator and keeps the pinned STUDENT assignment (staff roles are ignored)."""
+    if pinned_id is None:
+        return None
+    pinned = next((a for a in assignments if a.id == pinned_id), None)
+    if pinned is None or pinned.role not in _SAP_PORTAL_BY_ROLE:
+        return None
+    if pinned.role == UserRole.SAP_ADMIN:
+        if user.role != UserRole.SAP_ADMIN or any(a.role != UserRole.SAP_ADMIN for a in assignments):
+            return None
+    elif user.role == UserRole.SAP_ADMIN or any(a.role == UserRole.SAP_ADMIN for a in assignments):
+        return None
+    return pinned
+
+
+def sap_portal_of(role: UserRole) -> str:
+    return _SAP_PORTAL_BY_ROLE[role]
+
+
+def _sap_401(detail: str = "Invalid or expired SAP session.") -> HTTPException:
+    return HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
+
+
+async def get_sap_user(
+    creds: HTTPAuthorizationCredentials = Depends(bearer),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """Authenticates a SAP-scoped access token against the DATABASE on every request and FAILS CLOSED: the backing
+    session must exist, belong to the token's user, be SAP-scoped, un-revoked and within the refresh lifetime; the user
+    must be active; and the session's PINNED assignment must still be valid (`validate_sap_pin`). Unlike
+    `get_current_user` there is no fallback to a default role or to the legacy `User.role`, and nothing is written.
+    An AMS token (no scope claim) is refused with 403; any invalid / revoked / missing session is a 401."""
+    payload = decode_token(creds.credentials, "access")
+    if not payload or not payload.get("sub"):
+        raise _sap_401("Invalid token.")
+    if payload.get("scope") != SAP_SCOPE:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This endpoint requires a SAP session.")
+    try:
+        user_id, sid = UUID(str(payload["sub"])), UUID(str(payload.get("sid")))
+    except (ValueError, TypeError):
+        raise _sap_401()
+    session = (await db.execute(
+        select(RefreshToken).where(
+            RefreshToken.id == sid, RefreshToken.user_id == user_id, RefreshToken.scope == SAP_SCOPE,
+            RefreshToken.is_revoked == False,  # noqa: E712
+        )
+    )).scalar_one_or_none()
+    if session is None:
+        raise _sap_401()
+    created = session.created_at if session.created_at.tzinfo else session.created_at.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) - created > timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS):
+        raise _sap_401()
+    user = (await db.execute(
+        select(User).where(User.id == user_id, User.is_active == True)  # noqa: E712
+    )).scalar_one_or_none()
+    if user is None:
+        raise _sap_401()
+    assignments = await get_assigned_role_assignments(user.id, db)
+    pinned = validate_sap_pin(user, assignments, session.active_role_assignment_id)
+    if pinned is None:
+        raise _sap_401()
+    user.active_role_assignment = pinned
+    user.active_role = pinned.role
+    user.active_department_id = None
+    user.sap_portal = sap_portal_of(pinned.role)
+    user._active_session = session
+    return user
+
+
+async def get_sap_user_ready(user: User = Depends(get_sap_user)) -> User:
+    """`get_sap_user` plus the mandatory-password-change gate: while the account still uses a temporary password
+    (`must_change_password`) every SAP route except session housekeeping (`/sap/auth/me|logout|change-password`,
+    which use `get_sap_user`) is refused with 403 `password_change_required`."""
+    if user.must_change_password:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "password_change_required", "message": "You must change your temporary password before continuing."},
+        )
+    return user
+
+
+async def require_sap_admin(user: User = Depends(get_sap_user_ready)) -> User:
+    if user.active_role != UserRole.SAP_ADMIN:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SAP Administrator access required.")
+    return user
+
+
+async def require_sap_student(user: User = Depends(get_sap_user_ready)) -> User:
+    if user.active_role != UserRole.STUDENT:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SAP Student access required.")
     return user

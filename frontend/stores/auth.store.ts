@@ -1,6 +1,7 @@
 "use client";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { AMS_TOKENS_ROTATED_EVENT } from "@/lib/ams-refresh";
 
 // Multi-role/multi-department task (this revision, extending the earlier
 // multi-role/role-switching task) — the same role can now repeat across
@@ -85,6 +86,17 @@ export const useAuthStore = create<AuthState>()(
     { name: "ams-auth" }
   )
 );
+
+// services/api.ts rotates the tokens in localStorage on refresh; keep the in-memory store in step so its next persisted write
+// (e.g. setUser) cannot overwrite the rotated tokens with stale ones.
+if (typeof window !== "undefined") {
+  window.addEventListener(AMS_TOKENS_ROTATED_EVENT, (e) => {
+    const t = (e as CustomEvent<{ access_token: string; refresh_token: string | null }>).detail;
+    if (t && useAuthStore.getState().access_token) {
+      useAuthStore.setState(t.refresh_token ? { access_token: t.access_token, refresh_token: t.refresh_token } : { access_token: t.access_token });
+    }
+  });
+}
 
 export const useUser = () => useAuthStore((s) => s.user);
 // Multi-role/role-switching task — every existing caller of useRole() gets

@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { useRole } from "@/stores/auth.store";
 import { toast } from "sonner";
-import { Users, Plus, Search, Loader2, Pencil, KeyRound, Upload, ShieldCheck } from "lucide-react";
+import { Users, Plus, Search, Loader2, Pencil, KeyRound, Upload, ShieldCheck, Repeat } from "lucide-react";
 import { ROLES, ADMIN_ROLES, levelLabel, INCHARGE_ROLES } from "@/lib/utils";
 import { ChangePasswordModal } from "@/components/ui/change-password-modal";
 import { UserBulkUploadModal } from "@/components/ui/user-bulk-upload-modal";
@@ -34,7 +34,7 @@ interface ProgramOpt { id: string; name: string; code: string; level: string; }
 // Students are not managed here (see the Students page), so they are not a role option.
 // External Examiner accounts are never manually created/edited through this generic form
 // either — they are provisioned automatically (see external-examiners/page.tsx's VC selection).
-const ROLE_OPTIONS = Object.keys(ROLES).filter((r) => r !== "student" && r !== "external_examiner");
+const ROLE_OPTIONS = Object.keys(ROLES).filter((r) => r !== "student" && r !== "external_examiner" && r !== "sap_admin");
 const TITLES = ["Dr.", "Mr", "Mrs", "Miss"];
 const GENDERS = ["Male", "Female", "Other"];
 const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"];
@@ -101,6 +101,12 @@ export default function UsersPage() {
   // used for the primary/display role on create/edit); this manages the
   // real ams_user_role_assignments rows the backend actually authorizes on.
   const [rolesUser, setRolesUser] = useState<User | null>(null);
+  // SAP Phase 1 — "SAP Administrator role" action: convert an account into / out of the exclusive SAP_ADMIN role through
+  // the Super Admin-only POST /auth/users/{id}/roles/replace. The backend enforces every rule; this only surfaces it.
+  const [sapUser, setSapUser] = useState<User | null>(null);
+  const [sapTarget, setSapTarget] = useState("faculty");
+  const [sapDept, setSapDept] = useState("");
+  const [sapReason, setSapReason] = useState("");
 
   const { data: users = [], isLoading } = useQuery<User[]>({
     queryKey: ["ams-users"],
@@ -227,6 +233,24 @@ export default function UsersPage() {
       api.delete(`/auth/users/${rolesUser?.id}/roles/${role}`, { params: department_id ? { department_id } : undefined }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["ams-user-roles", rolesUser?.id] }); qc.invalidateQueries({ queryKey: ["ams-users"] }); },
     onError: (e: unknown) => toast.error((e as {response?:{data?:{detail?:string}}})?.response?.data?.detail ?? "Could not remove role."),
+  });
+
+  const sapRoles = Array.from(new Set((sapUser?.assigned_role_assignments ?? []).map((a) => a.role)));
+  const sapFromRole = sapRoles.length === 1 ? sapRoles[0] : null;
+  const sapLeaving = sapFromRole === "sap_admin";
+  const sapToRole = sapLeaving ? sapTarget : "sap_admin";
+  const replaceRole = useMutation({
+    mutationFn: () => api.post(`/auth/users/${sapUser?.id}/roles/replace`, {
+      from_role: sapFromRole, to_role: sapToRole,
+      ...(DEPARTMENT_ROLE_OPTIONS.includes(sapToRole) ? { department_id: sapDept } : {}),
+      ...(sapReason.trim() ? { reason: sapReason.trim() } : {}),
+    }),
+    onSuccess: () => {
+      toast.success(sapLeaving ? "Account converted from SAP Administrator." : "Account converted to SAP Administrator.");
+      qc.invalidateQueries({ queryKey: ["ams-users"] });
+      setSapUser(null); setSapReason(""); setSapDept("");
+    },
+    onError: (e: unknown) => toast.error((e as {response?:{data?:{detail?:string}}})?.response?.data?.detail ?? "Could not change the role."),
   });
 
   const filtered = users.filter((u) =>
@@ -553,6 +577,55 @@ export default function UsersPage() {
         </div>
       )}
 
+      {sapUser && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6">
+            <h3 className="text-xl font-bold mb-1">SAP Administrator role</h3>
+            <p className="text-sm text-gray-600 mb-4">{sapUser.full_name} — {sapUser.email}</p>
+            {!sapFromRole ? (
+              <p className="text-base text-gray-800">
+                This account holds {sapRoles.length === 0 ? "no assigned role" : "several roles"}. SAP Administrator is exclusive: remove the extra roles in
+                &ldquo;Assigned Roles&rdquo; first so that exactly one remains, then convert it here.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                <p className="text-base text-gray-800">
+                  {sapLeaving
+                    ? "Convert this account from SAP Administrator to:"
+                    : `Convert this account from ${ROLES[sapFromRole as keyof typeof ROLES] ?? sapFromRole} to SAP Administrator. Its current role is replaced, and its AMS sessions are signed out.`}
+                </p>
+                {sapLeaving && (
+                  <>
+                    <select value={sapTarget} onChange={(e) => setSapTarget(e.target.value)} className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base">
+                      {[...GLOBAL_ROLE_OPTIONS, ...DEPARTMENT_ROLE_OPTIONS].map((r) => <option key={r} value={r}>{ROLES[r as keyof typeof ROLES] ?? r}</option>)}
+                    </select>
+                    {DEPARTMENT_ROLE_OPTIONS.includes(sapTarget) && (
+                      <select value={sapDept} onChange={(e) => setSapDept(e.target.value)} className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base">
+                        <option value="">Select department…</option>
+                        {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                      </select>
+                    )}
+                  </>
+                )}
+                <input value={sapReason} onChange={(e) => setSapReason(e.target.value)} placeholder="Reason (optional, audited)" maxLength={500}
+                  className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base" />
+              </div>
+            )}
+            <div className="flex gap-3 mt-5">
+              <button onClick={() => setSapUser(null)} className="flex-1 py-2.5 border border-gray-200 rounded-xl text-base font-medium">Close</button>
+              {sapFromRole && (
+                <button
+                  onClick={() => replaceRole.mutate()}
+                  disabled={replaceRole.isPending || (DEPARTMENT_ROLE_OPTIONS.includes(sapToRole) && !sapDept)}
+                  className="flex-1 py-2.5 bg-[#0D6E6E] text-white rounded-xl text-base font-bold disabled:opacity-60">
+                  {replaceRole.isPending ? "Converting…" : "Convert"}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {showBulkUpload && (
         <UserBulkUploadModal
           uploadUrl="/auth/users/bulk-upload"
@@ -613,6 +686,10 @@ export default function UsersPage() {
                           onClick={() => setRolesUser(u)}
                           title="Manage assigned roles"
                           className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"><ShieldCheck size={16} /></button>
+                        <button
+                          onClick={() => { setSapUser(u); setSapTarget("faculty"); setSapDept(""); setSapReason(""); }}
+                          title="SAP Administrator role"
+                          className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"><Repeat size={16} /></button>
                       </div>
                     </td>
                   )}

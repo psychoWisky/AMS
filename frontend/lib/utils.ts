@@ -65,6 +65,9 @@ export const ROLES = {
   // course-wise Gradesheet (after DPGS) and the only role that compiles/publishes
   // student-wise semester results (Pass / Pass with Backlogs).
   controller_of_examination: "Controller of Examination",
+  // SAP Phase 1 — exclusive, multi-holder, departmentless. Display label only: an account is converted to/from this role
+  // through the Users page's "SAP Administrator role" action (POST /auth/users/{id}/roles/replace), never as an extra role.
+  sap_admin: "SAP Administrator",
 };
 
 export const ADMIN_ROLES = ["super_admin", "hod"];

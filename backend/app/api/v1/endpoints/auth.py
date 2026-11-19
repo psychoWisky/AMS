@@ -8,13 +8,13 @@ from fastapi import APIRouter, Depends, HTTPException, status, Request, UploadFi
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import select, func
+from sqlalchemy import select, func, update
 from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, EmailStr, field_validator, model_validator
 import openpyxl
 
 from app.db.base import get_db
-from app.core.security import verify_password, hash_password, create_access_token, create_refresh_token, decode_token
+from app.core.security import verify_password, hash_password, create_access_token, create_refresh_token, decode_token, verify_token
 from app.core.dependencies import (
     get_current_user, require_roles, require_incharge_academic_cell, is_profile_complete, get_missing_profile_fields,
     get_assigned_roles, get_assigned_role_assignments, pick_default_assignment, staff_user_clause,
@@ -27,6 +27,8 @@ from app.core.bulk_upload import bulk_cell_to_str, parse_bulk_upload_file
 from app.models.user import User, UserRole, RefreshToken, UserRoleAssignment, Designation, Department, College
 from app.models.audit import AuditLog
 from app.core.roll_number import canonical_roll_error, find_numeric_equivalent, register_manual_roll
+from app.core.role_exclusivity import assert_role_compatible, is_exclusivity_violation, lock_and_get_held_roles
+from app.core.super_admin_guard import count_other_active_super_admins, is_active_super_admin, lock_actor_and_target
 # Programme<->Department many-to-many redesign — shared validation, whenever
 # both fields are supplied together they must form a real association.
 # Neither field becomes mandatory by importing this (Faculty/HOD keep working
@@ -70,6 +72,7 @@ _ROLE_DISPLAY_NAMES = {
     UserRole.VICE_CHANCELLOR: "Vice Chancellor",
     UserRole.REGISTRAR: "Registrar",
     UserRole.CONTROLLER_OF_EXAMINATION: "Controller of Examination",
+    UserRole.SAP_ADMIN: "SAP Administrator",
 }
 
 
@@ -459,6 +462,19 @@ async def _issue_tokens(user: User, request: Request, db: AsyncSession) -> Token
     return TokenResponse(access_token=access_token, refresh_token=refresh_token, user=_user_dict(user, include_abc_id=True))
 
 
+_SAP_ADMIN_AMS_LOGIN_DETAIL = "SAP Administrator accounts cannot sign in to AMS. Please use the SAP Administrator portal."
+
+
+async def _holds_sap_admin(user: User, db: AsyncSession) -> bool:
+    """True when the account is a SAP Administrator: legacy `User.role` OR any assignment row (exclusivity keeps these
+    consistent, but the check reads both so it never depends on that)."""
+    if user.role == UserRole.SAP_ADMIN:
+        return True
+    return (await db.execute(
+        select(UserRoleAssignment.id).where(UserRoleAssignment.user_id == user.id, UserRoleAssignment.role == UserRole.SAP_ADMIN).limit(1)
+    )).first() is not None
+
+
 @router.post("/login", response_model=TokenResponse)
 async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
@@ -470,6 +486,10 @@ async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depe
         raise HTTPException(status_code=401, detail="Incorrect email or password.")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account deactivated.")
+    # SAP Phase 1 — a SAP Administrator signs in only through the SAP portal. Refused (after the credentials were verified,
+    # so this reveals nothing to a stranger) BEFORE any session row is created.
+    if await _holds_sap_admin(user, db):
+        raise HTTPException(status_code=403, detail=_SAP_ADMIN_AMS_LOGIN_DETAIL)
     resp = await _issue_tokens(user, request, db)
     await db.commit()
     return resp
@@ -485,6 +505,10 @@ async def refresh(payload: RefreshRequest, request: Request, db: AsyncSession = 
     stored = result.scalar_one_or_none()
     if not stored:
         raise HTTPException(status_code=401, detail="Refresh token revoked.")
+    # SAP Phase 1 — scope boundary: only an ordinary AMS session (scope NULL) can be refreshed here. A SAP-scoped
+    # refresh token is rejected WITHOUT being consumed (it stays valid for `/sap/auth/refresh`).
+    if stored.scope is not None:
+        raise HTTPException(status_code=401, detail="Invalid refresh token.")
     stored.is_revoked = True
     result = await db.execute(
         select(User).options(selectinload(User.department), selectinload(User.college))
@@ -493,6 +517,8 @@ async def refresh(payload: RefreshRequest, request: Request, db: AsyncSession = 
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=401, detail="User not found.")
+    if await _holds_sap_admin(user, db):
+        raise HTTPException(status_code=403, detail=_SAP_ADMIN_AMS_LOGIN_DETAIL)
     resp = await _issue_tokens(user, request, db)
     await db.commit()
     return resp
@@ -743,15 +769,31 @@ async def update_user(
     if is_staff is None:
         raise HTTPException(status_code=400, detail="Student accounts are managed under Students.")
 
+    # Locking protocol (app/core/super_admin_guard.py) — deactivating a user or changing their legacy role can take
+    # Super Admin authority away, so a Super Admin caller doing either locks the ACTOR and the TARGET in ascending
+    # user-id order (FOR NO KEY UPDATE), re-verifies the actor is still an active Super Admin, and re-reads the target
+    # BEFORE the last-Super-Admin guard below reads any state. (DPGS is confined to the narrow examiner branch above.)
+    # Not covered: an actor who is also the target (self-deactivation) locks a single row — see the module docstring.
+    if admin.active_role == UserRole.SUPER_ADMIN and (body.is_active is False or body.role is not None):
+        await lock_actor_and_target(db, admin.id, target.id)
+        await db.refresh(target)
+
+    # SAP Phase 1 — SAP_ADMIN is exclusive, in both directions, across the legacy `User.role` AND every
+    # assignment. This legacy single-role field both sets `User.role` directly (the field loop below) and
+    # adds an assignment, so the check must run BEFORE anything is applied. (Converting an SAP Administrator
+    # to another role, or the reverse, is the dedicated replace-role operation.)
+    if body.role is not None:
+        await assert_role_compatible(db, target.id, body.role)
+
     demoting = body.role is not None and body.role != UserRole.SUPER_ADMIN
     deactivating = body.is_active is False
-    if target.role == UserRole.SUPER_ADMIN and (demoting or deactivating):
-        count_result = await db.execute(
-            select(func.count()).select_from(User).where(
-                User.role == UserRole.SUPER_ADMIN, User.is_active == True,
-            )
-        )
-        if count_result.scalar() <= 1:
+    # Last-Super-Admin check, evaluated under the shared advisory lock + row locks taken above (so it sees every committed
+    # Super Admin-reducing change) and using the ONE definition of an active Super Admin (app/core/super_admin_guard.py: the
+    # account can actually act as one — NOT the legacy `User.role` alone): if the target is an active Super Admin and the
+    # request deactivates it or changes its role away from SUPER_ADMIN, at least one OTHER active Super Admin must exist. The
+    # count excludes the target, so a self-targeted deactivation/demotion is refused when nobody else remains.
+    if (demoting or deactivating) and await is_active_super_admin(db, target.id):
+        if await count_other_active_super_admins(db, target.id) < 1:
             raise HTTPException(status_code=400, detail="Cannot change role/status: at least one active Super Admin must remain.")
 
     # BUSINESS_LOGIC.md Section N (role transition): promoting a user to HOD
@@ -856,8 +898,13 @@ async def update_user(
 
     try:
         await db.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         await db.rollback()
+        if is_exclusivity_violation(exc):
+            raise HTTPException(
+                status_code=409,
+                detail="Another role change for this user conflicted with SAP Administrator exclusivity; nothing was changed. Please try again.",
+            )
         raise HTTPException(
             status_code=409,
             detail=f"{_ROLE_DISPLAY_NAMES.get(body.role, body.role.value)} was just assigned to another user. Please try again."
@@ -1013,6 +1060,26 @@ class RoleAssignmentRequest(BaseModel):
     department_id: Optional[UUID] = None
 
 
+class ReplaceRoleRequest(BaseModel):
+    """SAP Phase 1 — converts an account into, or out of, the exclusive SAP_ADMIN role in ONE transaction.
+    Exactly one of `from_role` / `to_role` must be `sap_admin`. `department_id` applies to the DESTINATION
+    role only (required for hod/faculty, forbidden for every other role — the same rule as add_user_role)."""
+    from_role: UserRole
+    to_role: UserRole
+    department_id: Optional[UUID] = None
+    reason: Optional[str] = None
+
+    @field_validator("reason")
+    @classmethod
+    def _clean_reason(cls, v):
+        if v is None:
+            return None
+        v = v.strip()
+        if len(v) > 500:
+            raise ValueError("Reason must be at most 500 characters.")
+        return v or None
+
+
 def _assignment_dict(a: UserRoleAssignment) -> dict:
     return {
         "id": str(a.id), "role": a.role.value,
@@ -1114,6 +1181,11 @@ async def add_user_role(
     # existing Super Admin. Resolving this requires removing the conflicting
     # assignment(s) first via this same endpoint's DELETE counterpart —
     # exactly the existing application workflow, not a new one.
+    # SAP Phase 1 — SAP_ADMIN is exclusive in both directions (legacy `User.role` AND every assignment);
+    # also locks the target user row so concurrent grants to the same user serialize. The database
+    # triggers remain the final safeguard.
+    held_roles = await assert_role_compatible(db, user_id, body.role)   # legacy `User.role` + every assignment
+
     existing_assignments = await get_assigned_role_assignments(user_id, db)
     existing_roles = {a.role for a in existing_assignments}
     if body.role == UserRole.SUPER_ADMIN and (existing_roles - {UserRole.SUPER_ADMIN}):
@@ -1121,7 +1193,11 @@ async def add_user_role(
             status_code=409,
             detail="Cannot assign Super Admin: this user already holds other roles. Remove them first.",
         )
-    if UserRole.SUPER_ADMIN in existing_roles and body.role != UserRole.SUPER_ADMIN:
+    # An account holds Super Admin authority through its assignment rows OR — when it has none at all (e.g. a seeded
+    # account that never logged in) — through its legacy `User.role`; `held_roles` is the complete set, so a legacy-only
+    # Super Admin is protected too (otherwise adding a role would silently strip its authority, bypassing the
+    # last-Super-Admin protocol). Nothing here ever changes the target's legacy role.
+    if UserRole.SUPER_ADMIN in (existing_roles | held_roles) and body.role != UserRole.SUPER_ADMIN:
         raise HTTPException(
             status_code=409,
             detail="Cannot assign an additional role to a Super Admin. Super Admin is exclusive — remove it first if this account should hold a different role.",
@@ -1153,12 +1229,17 @@ async def add_user_role(
     db.add(UserRoleAssignment(user_id=user_id, role=body.role, department_id=body.department_id, assigned_by=admin.id))
     try:
         await db.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         # Race-condition backstop (Section 8's explicit requirement) — two
         # concurrent assignment requests can both pass the pre-flight checks
         # above; the database's own unique constraints/partial indexes are
         # the actual source of truth and reject the loser.
         await db.rollback()
+        if is_exclusivity_violation(exc):
+            raise HTTPException(
+                status_code=409,
+                detail="This assignment conflicts with SAP Administrator exclusivity (another role change for this user was just made); nothing was changed.",
+            )
         raise HTTPException(
             status_code=409,
             detail="This assignment was just created by another request, or conflicts with a single-holder role. Please refresh and try again.",
@@ -1195,6 +1276,12 @@ async def remove_user_role(
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
 
+    if role == UserRole.SUPER_ADMIN:
+        # Removing a Super Admin assignment is the one remove_user_role case that can reduce Super Admins: join the
+        # locking protocol (app/core/super_admin_guard.py) before reading the assignments or counting.
+        await lock_actor_and_target(db, admin.id, user_id)
+        await db.refresh(target)
+
     assignments = await get_assigned_role_assignments(user_id, db)
     matching = [a for a in assignments if a.role == role]
     if not matching:
@@ -1219,13 +1306,9 @@ async def remove_user_role(
         # Mirrors update_user's existing "at least one active Super Admin
         # must remain" invariant, counted by ASSIGNMENT (not the legacy
         # scalar column).
-        count_result = await db.execute(
-            select(func.count(func.distinct(UserRoleAssignment.user_id)))
-            .select_from(UserRoleAssignment)
-            .join(User, User.id == UserRoleAssignment.user_id)
-            .where(UserRoleAssignment.role == UserRole.SUPER_ADMIN, User.is_active == True)
-        )
-        if count_result.scalar() <= 1:
+        # Same single definition and the same rule as update_user: removing the assignment of an active Super Admin requires
+        # at least one OTHER active Super Admin (evaluated under the shared lock, target excluded).
+        if await is_active_super_admin(db, user_id) and await count_other_active_super_admins(db, user_id) < 1:
             raise HTTPException(status_code=400, detail="Cannot remove: at least one active Super Admin must remain.")
 
     await db.delete(row)
@@ -1244,6 +1327,156 @@ async def remove_user_role(
         "message": "Role removed.",
         "assigned_roles": sorted({a.role.value for a in remaining}),
         "assignments": [_assignment_dict(a) for a in remaining],
+    }
+
+
+async def _revoke_user_sessions(db: AsyncSession, user_id: UUID, *, include_ams: bool) -> tuple[int, int]:
+    """Revoke the user's active refresh-token sessions inside the caller's transaction. SAP-scoped sessions
+    (`scope = 'sap'`) are always revoked; ordinary AMS sessions (`scope IS NULL`) only when `include_ams`.
+    Returns (sap_revoked, ams_revoked). Never commits."""
+    sap = await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user_id, RefreshToken.scope == "sap", RefreshToken.is_revoked.is_(False))
+        .values(is_revoked=True)
+    )
+    ams_count = 0
+    if include_ams:
+        ams = await db.execute(
+            update(RefreshToken)
+            .where(RefreshToken.user_id == user_id, RefreshToken.scope.is_(None), RefreshToken.is_revoked.is_(False))
+            .values(is_revoked=True)
+        )
+        ams_count = ams.rowcount or 0
+    return (sap.rowcount or 0), ams_count
+
+
+@router.post("/users/{user_id}/roles/replace")
+async def replace_user_role(
+    user_id: UUID,
+    body: ReplaceRoleRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_roles(UserRole.SUPER_ADMIN)),
+):
+    """SAP Phase 1 — Super Admin only. The ONLY way to convert an account into or out of the exclusive
+    SAP_ADMIN role (ordinary `remove_user_role` refuses to remove a user's only role, and exclusivity
+    forbids adding another role first). Supports ONLY transitions involving SAP_ADMIN.
+
+    Atomic: the whole operation is one transaction — validation (destination department / single-holder
+    rules, mirroring add_user_role), removal of every assignment of `from_role`, creation of the
+    destination assignment, the legacy `User.role` update, session revocation and the audit record all
+    commit together or not at all. The account must hold ONLY `from_role` (legacy role and every
+    assignment): an account with additional roles must have them removed first."""
+    admin_roles_involved = (body.from_role == UserRole.SAP_ADMIN, body.to_role == UserRole.SAP_ADMIN)
+    if admin_roles_involved[0] == admin_roles_involved[1]:
+        raise HTTPException(
+            status_code=400,
+            detail="Replace-role supports only transitions into or out of SAP Administrator: exactly one of from_role / to_role must be sap_admin.",
+        )
+    if user_id == admin.id:
+        raise HTTPException(status_code=400, detail="You cannot replace your own role.")
+
+    # Destination role's department rule — identical to add_user_role.
+    if body.to_role in _DEPARTMENT_REQUIRED_ROLES:
+        if not body.department_id:
+            raise HTTPException(status_code=400, detail=f"{body.to_role.value.title()} requires a department.")
+        if not await db.get(Department, body.department_id):
+            raise HTTPException(status_code=400, detail="The specified department does not exist.")
+    elif body.department_id is not None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{_ROLE_DISPLAY_NAMES.get(body.to_role, body.to_role.value)} is institution-wide and cannot be given a department.",
+        )
+
+    # Locking protocol (app/core/super_admin_guard.py): lock the ACTING Super Admin and the TARGET in ascending user-id
+    # order (FOR NO KEY UPDATE), re-verify the actor still holds an active SUPER_ADMIN assignment (a concurrent request
+    # that committed first may have revoked it), and only THEN read the target's roles and evaluate the preconditions
+    # and the last-Super-Admin count. Mutual replacements therefore serialize: one succeeds, the other gets a clean 403.
+    await lock_actor_and_target(db, admin.id, user_id)
+    held = await lock_and_get_held_roles(db, user_id)   # 404 if the user does not exist (already locked above)
+    target = (await db.execute(select(User).where(User.id == user_id).execution_options(populate_existing=True))).scalar_one()
+    if held != {body.from_role}:
+        raise HTTPException(
+            status_code=409,
+            detail=f"This account's roles are [{', '.join(sorted(r.value for r in held))}]; replace-role requires it to hold only "
+                   f"{body.from_role.value}. Remove any other roles first.",
+        )
+
+    if body.from_role == UserRole.SUPER_ADMIN:
+        # Same invariant as remove_user_role: at least one active Super Admin must remain. Evaluated UNDER the locks and
+        # after the actor re-check, so a concurrent replacement of the same pair cannot invalidate it. Under the protocol
+        # the (locked, verified) acting Super Admin is always counted, so this is a defensive check: it can only fire if
+        # the protocol is bypassed or the endpoint's authorization changes.
+        if await is_active_super_admin(db, user_id) and await count_other_active_super_admins(db, user_id) < 1:
+            raise HTTPException(status_code=400, detail="Cannot replace: at least one active Super Admin must remain.")
+
+    # Destination single-holder rule — identical to add_user_role (database index remains the backstop).
+    if body.to_role in _SINGLE_HOLDER_ROLES:
+        other = (await db.execute(
+            select(UserRoleAssignment).where(UserRoleAssignment.role == body.to_role)
+        )).scalar_one_or_none()
+        if other and other.user_id != user_id:
+            holder = await db.get(User, other.user_id)
+            raise HTTPException(
+                status_code=409,
+                detail=f"{_ROLE_DISPLAY_NAMES.get(body.to_role, body.to_role.value)} is already assigned to "
+                       f"{holder.full_name if holder else 'another user'}"
+                       f"{f' ({holder.email})' if holder else ''}. Remove that assignment first before assigning it to someone else.",
+            )
+
+    old_assignments = await get_assigned_role_assignments(user_id, db)
+    old_value = {
+        "legacy_role": target.role.value,
+        "assignments": [{"role": a.role.value, "department_id": str(a.department_id) if a.department_id else None} for a in old_assignments],
+    }
+
+    try:
+        for a in old_assignments:
+            await db.delete(a)
+        await db.flush()
+        new_assignment = UserRoleAssignment(
+            user_id=user_id, role=body.to_role,
+            department_id=body.department_id if body.to_role in _DEPARTMENT_REQUIRED_ROLES else None, assigned_by=admin.id,
+        )
+        db.add(new_assignment)
+        target.role = body.to_role
+        if body.to_role in _DEPARTMENT_REQUIRED_ROLES and target.department_id is None:
+            target.department_id = body.department_id   # home department, as create_user stores for HOD/FACULTY
+        # SAP sessions are always revoked. When the account BECOMES an SAP administrator, its ordinary AMS
+        # sessions are revoked too: an exclusive SAP administrator must not keep an AMS session.
+        sap_revoked, ams_revoked = await _revoke_user_sessions(db, user_id, include_ams=(body.to_role == UserRole.SAP_ADMIN))
+        db.add(AuditLog(
+            user_id=admin.id, action="role_replaced", entity_type="user", entity_id=str(user_id),
+            old_value=old_value,
+            new_value={"legacy_role": body.to_role.value, "assignments": [
+                {"role": body.to_role.value, "department_id": str(body.department_id) if body.to_role in _DEPARTMENT_REQUIRED_ROLES else None}]},
+            metadata_={
+                "source": "POST /auth/users/{user_id}/roles/replace", "from_role": body.from_role.value, "to_role": body.to_role.value,
+                "reason": body.reason, "sap_sessions_revoked": sap_revoked, "ams_sessions_revoked": ams_revoked,
+            },
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"), role_context=admin.active_role.value,
+        ))
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        if is_exclusivity_violation(exc):
+            raise HTTPException(
+                status_code=409,
+                detail="Another role change for this user conflicted with SAP Administrator exclusivity; nothing was changed. Please try again.",
+            )
+        raise HTTPException(
+            status_code=409,
+            detail="This replacement conflicted with a concurrent change (for example a single-holder role just assigned to someone else); nothing was changed. Please try again.",
+        )
+
+    assignments = await get_assigned_role_assignments(user_id, db)
+    return {
+        "message": "Role replaced.",
+        "user_id": str(user_id), "from_role": body.from_role.value, "to_role": body.to_role.value,
+        "sap_sessions_revoked": sap_revoked, "other_sessions_revoked": ams_revoked,
+        "assigned_roles": sorted({a.role.value for a in assignments}),
+        "assignments": [_assignment_dict(a) for a in assignments],
     }
 
 
@@ -1486,7 +1719,10 @@ async def _validate_user_bulk_rows(
     # in this all-or-nothing bulk path, and Section 53's "no automatic
     # office-holder seeding" is safest served by requiring these two specific
     # roles to always go through the single-user assignment endpoints.
-    allowed_roles = set(UserRole) - {UserRole.SUPER_ADMIN, *INCHARGE_SCOPE_ROLES, UserRole.DPGS}
+    # SAP Phase 1 — SAP_ADMIN is excluded too: the allowed set is a DENY-list over the enum, so without this
+    # a new enum value would be creatable from a file by default. SAP administrators are created one at a
+    # time by a Super Admin (create_user / the exclusive-role rules), never in bulk.
+    allowed_roles = set(UserRole) - {UserRole.SUPER_ADMIN, *INCHARGE_SCOPE_ROLES, UserRole.DPGS, UserRole.SAP_ADMIN}
 
     hod_department_label = department_names.get(force_department_id) if force_department_id else None
 

@@ -1,4 +1,5 @@
 import secrets
+import uuid
 import string
 from datetime import datetime, timezone, timedelta
 from typing import Optional
@@ -29,8 +30,11 @@ def create_access_token(subject: str, extra_claims: dict | None = None) -> str:
     data = {"sub": subject, "type": "access", **(extra_claims or {})}
     return _make_token(data, timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
 
-def create_refresh_token(subject: str) -> str:
-    return _make_token({"sub": subject, "type": "refresh"},
+def create_refresh_token(subject: str, extra_claims: dict | None = None) -> str:
+    # A unique `jti` makes every refresh token distinct even when two are issued to one user within the same second (the JWT's
+    # `exp` has whole-second resolution) — `ams_refresh_tokens.token_hash` is UNIQUE, so identical tokens made a rapid
+    # login/refresh fail with a 500 and sign the user out. Callers may still override it through `extra_claims`.
+    return _make_token({"sub": subject, "type": "refresh", "jti": uuid.uuid4().hex, **(extra_claims or {})},
                        timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS))
 
 def create_bulk_upload_confirmation_token(subject: str, file_hash: str, warning_count: int) -> str:

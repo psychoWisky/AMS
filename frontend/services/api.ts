@@ -1,61 +1,42 @@
 import axios from "axios";
+import { AMS_STORAGE_KEY, AMS_TOKENS_ROTATED_EVENT, createAmsRefresher, readAmsTokens } from "@/lib/ams-refresh";
 
 export const api = axios.create({
   baseURL: process.env.NEXT_PUBLIC_API_URL || "http://localhost:8001/api/v1",
   headers: { "Content-Type": "application/json" },
 });
 
-function getTokens(): { access_token: string | null; refresh_token: string | null } {
-  try {
-    const raw = localStorage.getItem("ams-auth");
-    if (!raw) return { access_token: null, refresh_token: null };
-    const parsed = JSON.parse(raw);
-    // Zustand persist wraps state: { state: { access_token, ... }, version: 0 }
-    const state = parsed?.state ?? parsed;
-    return { access_token: state?.access_token ?? null, refresh_token: state?.refresh_token ?? null };
-  } catch {
-    return { access_token: null, refresh_token: null };
-  }
-}
-
-function saveAccessToken(newAccessToken: string) {
-  try {
-    const raw = localStorage.getItem("ams-auth");
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
-    if (parsed?.state) {
-      parsed.state.access_token = newAccessToken;
-    } else {
-      parsed.access_token = newAccessToken;
-    }
-    localStorage.setItem("ams-auth", JSON.stringify(parsed));
-  } catch {}
-}
-
 api.interceptors.request.use((cfg) => {
   if (typeof window !== "undefined") {
-    const { access_token } = getTokens();
+    const { access_token } = readAmsTokens(localStorage);
     if (access_token) cfg.headers.Authorization = `Bearer ${access_token}`;
   }
   return cfg;
 });
 
+// The backend rotates the refresh token on every refresh, so both tokens are saved (lib/ams-refresh.ts) and concurrent 401s
+// share a single refresh call. The refresh itself uses the bare `axios` (no interceptors) so a failing refresh cannot recurse.
+const refresher = createAmsRefresher({
+  storage: { getItem: (k) => localStorage.getItem(k), setItem: (k, v) => localStorage.setItem(k, v) },
+  call: async (refresh_token) => (await axios.post(`${api.defaults.baseURL}/auth/refresh`, { refresh_token })).data,
+  onExpired: () => {
+    localStorage.removeItem(AMS_STORAGE_KEY);
+    window.location.href = "/login";
+  },
+  onRotated: (tokens) => window.dispatchEvent(new CustomEvent(AMS_TOKENS_ROTATED_EVENT, { detail: tokens })),
+});
+
 api.interceptors.response.use(
   (res) => res,
   async (err) => {
-    if (err.response?.status === 401 && typeof window !== "undefined") {
-      const { refresh_token } = getTokens();
-      if (refresh_token) {
-        try {
-          const res = await axios.post(`${api.defaults.baseURL}/auth/refresh`, { refresh_token });
-          const { access_token: newToken } = res.data;
-          saveAccessToken(newToken);
-          err.config.headers.Authorization = `Bearer ${newToken}`;
-          return api.request(err.config);
-        } catch {
-          localStorage.removeItem("ams-auth");
-          window.location.href = "/login";
-        }
+    const cfg = err.config as (typeof err.config & { _amsRetried?: boolean }) | undefined;
+    if (err.response?.status === 401 && typeof window !== "undefined" && cfg && !cfg._amsRetried) {
+      const sent = String(cfg.headers?.Authorization ?? "").replace(/^Bearer\s+/i, "") || null;
+      const token = await refresher.recover(sent);
+      if (token) {
+        cfg._amsRetried = true;
+        cfg.headers.Authorization = `Bearer ${token}`;
+        return api.request(cfg);
       }
     }
     return Promise.reject(err);

@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.v1.endpoints.departments import validate_program_department_pair
+from app.core.super_admin_guard import count_other_active_super_admins, is_active_super_admin, lock_actor_and_target
 from app.core import profile_fields as pf
 from app.core.dependencies import require_roles, student_user_clause
 from app.db.base import get_db
@@ -327,6 +328,16 @@ async def update_student(
     student = await _get_student(db, student_id)
     updates = body.model_dump(exclude_unset=True)
     roll_reason = (updates.pop("student_roll_reason", None) or "").strip()
+
+    if updates.get("is_active") is False:
+        # Deactivation can take Super Admin authority away from an account that ALSO holds SUPER_ADMIN (reachable only for
+        # an account with a STUDENT assignment layered onto Super Admin, e.g. through update_user's additive role field).
+        # It therefore joins the shared Super Admin protocol (app/core/super_admin_guard.py): shared advisory lock, then the
+        # actor + target row locks in ascending id order, then the actor re-check, THEN the last-Super-Admin check. Ordinary
+        # student deactivation is unchanged apart from taking those locks.
+        await lock_actor_and_target(db, actor.id, student.id)
+        if await is_active_super_admin(db, student.id) and await count_other_active_super_admins(db, student.id) < 1:
+            raise HTTPException(400, "Cannot deactivate: at least one active Super Admin must remain.")
 
     if updates.get("program_id") and not await db.get(Program, updates["program_id"]):
         raise HTTPException(400, "The specified programme does not exist.")
