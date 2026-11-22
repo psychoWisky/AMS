@@ -86,6 +86,39 @@ async def _drop_test_database() -> None:
         await conn.close()
 
 
+async def _install_sap_integrity_triggers(conn) -> None:
+    """The throwaway schema is built from the models, which carry no triggers. Install the SAP integrity triggers of migration 0058 so the
+    cleanup is exercised against the REAL append-only / immutability protections (including the `sap.allow_purge` maintenance setting)."""
+    import importlib.util
+    path = BACKEND_DIR / "alembic" / "versions" / "0058_sap_integrity_triggers.py"
+    spec = importlib.util.spec_from_file_location("mig0058_for_cleanup_test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for sql in mod._FUNCTIONS:
+        await conn.exec_driver_sql(sql)
+    for t in mod._APPEND_ONLY:
+        await conn.exec_driver_sql(mod._trg(f"trg_{t}_append_only", t, "BEFORE UPDATE OR DELETE", "sap_append_only"))
+        await conn.exec_driver_sql(mod._trg(f"trg_{t}_no_truncate", t, "BEFORE TRUNCATE", "sap_append_only", "STATEMENT"))
+    for t, fn, events in mod._GUARDED:
+        await conn.exec_driver_sql(mod._trg(f"trg_{t}_guard", t, f"BEFORE {events}", fn))
+    await conn.exec_driver_sql("CREATE CONSTRAINT TRIGGER trg_ams_sap_payments_confirmed AFTER INSERT OR UPDATE OF status ON ams_sap_payments DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION sap_payment_confirmed_check()")
+    await conn.exec_driver_sql("CREATE CONSTRAINT TRIGGER trg_ams_sap_confirmations_check AFTER INSERT ON ams_sap_payment_confirmations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION sap_confirmation_check()")
+    # Migration 0059: environment marker table (created by create_all from the model) + its guard trigger + replacement guard functions.
+    spec59 = importlib.util.spec_from_file_location("mig0059_for_cleanup_test", BACKEND_DIR / "alembic" / "versions" / "0059_sap_phase2_hardening.py")
+    m59 = importlib.util.module_from_spec(spec59)
+    spec59.loader.exec_module(m59)
+    await conn.exec_driver_sql("CREATE OR REPLACE FUNCTION sap_environment_guard() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                               "IF COALESCE(current_setting('sap.allow_env_change', true), '') = 'on' THEN IF TG_LEVEL = 'STATEMENT' THEN RETURN NULL; END IF; IF TG_OP = 'DELETE' THEN RETURN OLD; END IF; RETURN NEW; END IF; "
+                               "RAISE EXCEPTION 'SAP integrity: the database environment marker changes only through an explicit operator transaction' USING ERRCODE = '23000'; END $$")
+    await conn.exec_driver_sql("INSERT INTO ams_sap_environment (singleton, value) VALUES (true, 'test')")
+    await conn.exec_driver_sql("CREATE TRIGGER trg_ams_sap_environment_guard BEFORE INSERT OR UPDATE OR DELETE ON ams_sap_environment FOR EACH ROW EXECUTE FUNCTION sap_environment_guard()")
+    await conn.exec_driver_sql("CREATE TRIGGER trg_ams_sap_environment_no_truncate BEFORE TRUNCATE ON ams_sap_environment FOR EACH STATEMENT EXECUTE FUNCTION sap_environment_guard()")
+    await conn.exec_driver_sql("CREATE OR REPLACE FUNCTION sap_env_allows_simulator() RETURNS boolean LANGUAGE sql STABLE AS "
+                               "$$ SELECT EXISTS (SELECT 1 FROM ams_sap_environment WHERE singleton AND value IN ('development', 'test')) $$")
+    for sql in m59._new_functions().values():
+        await conn.exec_driver_sql(sql)
+
+
 async def _create_schema() -> None:
     from app.db.base import Base
     from sqlalchemy.ext.asyncio import create_async_engine
@@ -103,6 +136,7 @@ async def _create_schema() -> None:
     engine = create_async_engine(_TEST_DATABASE_URL)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await _install_sap_integrity_triggers(conn)
         # Mirror real production's alembic_version bookkeeping table so the
         # script's environment probe behaves exactly as it would there.
         await conn.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)"))
@@ -339,6 +373,102 @@ async def _seed_fixture() -> None:
         await db.commit()
 
 
+F_SAP: dict = {}
+
+
+async def _seed_sap() -> None:
+    """One COMPLETE synthetic SAP data set (foundations -> window -> admission -> clearance -> fees -> confirmed offline payment), inserted
+    through the ORM and the real integrity triggers, so the cleanup has to handle every SAP table, the progression<->admission cycle
+    and the files. (The throwaway schema comes from the models, so IDs/timestamps are Python-side defaults.)"""
+    from decimal import Decimal
+    from sqlalchemy import select, text
+    from app.db.base import AsyncSessionLocal
+    from app.models.academic import AcademicCalendar
+    from app.models.sap import (
+        AdmissionEligibility, AdmissionWindow, Batch, BatchCorrection, ClearanceCase, ClearanceFormTemplate, ClearanceReview, ClearanceSubmission,
+        FeeComponent, FeeObligation, FeeObligationLine, FeeStructure, FeeStructureLine, GatewayVerification, Payment, PaymentConfirmation,
+        PaymentEvent, PaymentEvidence, PaymentEvidenceReview, PaymentStatusHistory, ProgrammeStructure, ProgrammeTerm, SapFile, SemesterAdmission,
+        StudentProfile, StudentProgression,
+    )
+    from app.models.user import College, Program, User, UserRole
+
+    async with AsyncSessionLocal() as db:
+        student = (await db.execute(select(User).where(User.role == UserRole.STUDENT).order_by(User.email).limit(1))).scalar_one()
+        admin = (await db.execute(select(User).where(User.role == UserRole.SUPER_ADMIN).limit(1))).scalar_one()
+        prog = (await db.execute(select(Program).order_by(Program.code).limit(1))).scalar_one()
+        college = (await db.execute(select(College).limit(1))).scalar_one()
+        cal = (await db.execute(select(AcademicCalendar).limit(1))).scalar_one()
+        cal2 = AcademicCalendar(name="ZZ SAP cal2", academic_year="2098-99", start_date=date(2098, 1, 1), end_date=date(2098, 12, 31), status="draft")
+        db.add(cal2)
+        student.program_id = prog.id
+        await db.flush()
+
+        async def add(obj):
+            db.add(obj)
+            await db.flush()
+            return obj
+
+        st = await add(ProgrammeStructure(programme_id=prog.id, name="ZZ structure", version=1, status="draft", created_by=admin.id))
+        t1 = await add(ProgrammeTerm(structure_id=st.id, sequence_no=1, year_no=1, term_in_year=1, label="T1", is_final=False))
+        t2 = await add(ProgrammeTerm(structure_id=st.id, sequence_no=2, year_no=1, term_in_year=2, label="T2", is_final=True))
+        st.status = "active"
+        await db.flush()
+        b1 = await add(Batch(programme_id=prog.id, admission_calendar_id=cal.id, name="ZZ batch", created_by=admin.id))
+        b2 = await add(Batch(programme_id=prog.id, admission_calendar_id=cal2.id, name="ZZ batch 2", created_by=admin.id))
+        await add(StudentProfile(student_id=student.id, programme_id=prog.id, batch_id=b1.id, structure_id=st.id, created_by=admin.id))
+        prg = await add(StudentProgression(student_id=student.id, term_id=t1.id, cause="admin_assign", changed_by=admin.id))
+        await add(BatchCorrection(student_id=student.id, from_batch_id=b1.id, to_batch_id=b2.id, reason="zz", requested_by=admin.id))
+        win = await add(AdmissionWindow(name="ZZ window", college_id=college.id, programme_id=prog.id, calendar_id=cal.id, batch_id=b1.id, target_term_id=t2.id, status="open", created_by=admin.id))
+        await add(AdmissionEligibility(window_id=win.id, student_id=student.id, state="eligible", decided_by=admin.id))
+        adm = await add(SemesterAdmission(student_id=student.id, window_id=win.id, target_term_id=t2.id, calendar_id=cal.id, from_progression_id=prg.id, status="applied"))
+        f_tpl = await add(SapFile(owner_student_id=None, kind="clearance_template", original_filename="tpl.pdf", stored_filename="a" * 32 + ".pdf", content_type="application/pdf", size_bytes=1, sha256="0" * 64, uploaded_by=admin.id))
+        f_sub = await add(SapFile(owner_student_id=student.id, kind="clearance_submission", original_filename="c.pdf", stored_filename="b" * 32 + ".pdf", content_type="application/pdf", size_bytes=1, sha256="1" * 64, uploaded_by=student.id))
+        f_evi = await add(SapFile(owner_student_id=student.id, kind="payment_evidence", original_filename="r.pdf", stored_filename="c" * 32 + ".pdf", content_type="application/pdf", size_bytes=1, sha256="2" * 64, uploaded_by=student.id))
+        tpl = await add(ClearanceFormTemplate(window_id=None, version=1, file_id=f_tpl.id, is_active=True, published_by=admin.id))
+        case = await add(ClearanceCase(admission_id=adm.id, template_id=tpl.id, status="approved"))
+        sub = await add(ClearanceSubmission(case_id=case.id, version_no=1, file_id=f_sub.id, submitted_by=student.id))
+        await add(ClearanceReview(submission_id=sub.id, decision="approved", reviewed_by=admin.id))
+        comp = await add(FeeComponent(code="ZZFEE", name="ZZ fee", created_by=admin.id))
+        fs = await add(FeeStructure(programme_id=prog.id, calendar_id=cal.id, term_id=t2.id, version=1, status="draft", currency="INR", created_by=admin.id))
+        await add(FeeStructureLine(structure_id=fs.id, component_id=comp.id, amount=Decimal("1000.00"), sort_order=0))
+        fs.status = "active"
+        await db.flush()
+        ob = await add(FeeObligation(student_id=student.id, admission_id=adm.id, structure_id=fs.id, currency="INR", total_amount=Decimal("1000.00"), status="issued"))
+        await add(FeeObligationLine(obligation_id=ob.id, component_code="ZZFEE", component_name="ZZ fee", amount=Decimal("1000.00"), sort_order=0))
+        pay = await add(Payment(obligation_id=ob.id, student_id=student.id, method="offline", status="awaiting_evidence", gateway_code=None, is_simulated=False,
+                                merchant_order_ref="OFF-zz1", idempotency_key="zzkey-123456", amount=Decimal("1000.00"), currency="INR"))
+        pay.status = "awaiting_offline_review"
+        await db.flush()
+        evd = await add(PaymentEvidence(payment_id=pay.id, version_no=1, file_id=f_evi.id, submitted_by=student.id))
+        await add(PaymentEvidenceReview(evidence_id=evd.id, decision="accepted", verified_against_records=True, reviewed_by=admin.id))
+        pay.status = "confirmed"
+        await db.flush()
+        await add(PaymentConfirmation(payment_id=pay.id, obligation_id=ob.id, confirmed_by=admin.id, basis="offline_records_review", evidence_id=evd.id))
+        ob.status = "paid"
+        await db.flush()
+        ev = await add(PaymentEvent(payment_id=pay.id, gateway_code="simulator", source="callback", event_kind="callback_success", signature_state="valid", dedupe_key="d" * 64))
+        await add(PaymentStatusHistory(payment_id=pay.id, from_status=None, to_status="awaiting_evidence", actor_type="student", event_id=ev.id))
+        await add(GatewayVerification(payment_id=pay.id, event_id=ev.id, status_query_status="success", outcome="accepted"))
+        # the progression <-> admission cycle: a completed admission and the progression row that points back at it
+        adm.status = "awaiting_confirmation"
+        await db.flush()
+        await db.execute(text("update ams_sap_student_progression set is_current = false, effective_to = now() where id = :i"), {"i": prg.id})
+        new_prg = await add(StudentProgression(student_id=student.id, term_id=t2.id, cause="admission", admission_id=adm.id, changed_by=admin.id))
+        adm.status, adm.confirmed_by, adm.completed_progression_id = "completed", admin.id, new_prg.id
+        await db.flush()
+        F_SAP.update(files=[str(f_tpl.id), str(f_sub.id), str(f_evi.id)])
+        await db.commit()
+
+
+async def _sap_counts() -> dict:
+    conn = await asyncpg.connect(_TEST_DATABASE_URL.replace("postgresql+asyncpg", "postgresql"))
+    try:
+        tables = [r["tablename"] for r in await conn.fetch("select tablename from pg_tables where tablename like 'ams\\_sap\\_%' order by 1")]
+        return {t: await conn.fetchval(f"select count(*) from {t}") for t in tables}
+    finally:
+        await conn.close()
+
+
 # ── CLI helpers ──────────────────────────────────────────────────────────────
 
 def _run_script(args: list[str], stdin_text: str | None = None, env_overrides: dict | None = None) -> subprocess.CompletedProcess:
@@ -379,6 +509,8 @@ async def _counts() -> dict:
 
 async def t_dry_run_reports_plan_without_modifying_data():
     before = await _counts()
+    sap_before = await _sap_counts()
+    assert len(sap_before) == 27 and all(n >= 1 for n in sap_before.values()), sap_before   # 26 data tables + the environment marker
     r = _run_script(["--dry-run"])
     assert r.returncode == 0, r.stdout + r.stderr
     assert "PRODUCTION DATABASE CLEANUP" in r.stdout
@@ -387,6 +519,7 @@ async def t_dry_run_reports_plan_without_modifying_data():
     assert before == after, "a dry run must not change a single row"
     # Sanity: the plan actually reflects our fixture's counts.
     assert "ams_theses" in r.stdout and "to delete=    1" in r.stdout.replace("    1 ", "to delete=    1 ") or "ams_theses" in r.stdout
+    assert await _sap_counts() == sap_before, "a dry run must not change any SAP table"
 
 
 async def t_ambiguous_superadmin_aborts_safely():
@@ -440,10 +573,25 @@ async def t_full_cleanup_preserves_superadmin_and_roles_and_removes_operational_
         sa = await db.get(User, F["superadmin_id"])
         before_sa_hash = sa.hashed_password
 
-    r = _run_script(["--confirm-production-cleanup"], stdin_text="DELETE PRODUCTION DATA\n")
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert "CLEANUP COMPLETE" in r.stdout
-    assert "Post-cleanup verification passed" in r.stdout
+    import tempfile
+    with tempfile.TemporaryDirectory() as upload_root:
+        sap_dir = Path(upload_root) / "sap"
+        for fid in F_SAP["files"]:
+            (sap_dir / fid).mkdir(parents=True)
+            (sap_dir / fid / ("x" * 32 + ".pdf")).write_bytes(b"%PDF-1.4 zz")
+        (sap_dir / "not-a-row-keep-me").mkdir()
+        (sap_dir / "not-a-row-keep-me" / "keep.txt").write_text("keep")
+        r = _run_script(["--confirm-production-cleanup", "--also-delete-files"], stdin_text="DELETE PRODUCTION DATA\n", env_overrides={"UPLOAD_DIR": upload_root})
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "CLEANUP COMPLETE" in r.stdout
+        assert "Post-cleanup verification passed" in r.stdout
+        for fid in F_SAP["files"]:
+            assert not (sap_dir / fid).exists(), f"SAP file directory {fid} was not removed"
+        assert (sap_dir / "not-a-row-keep-me" / "keep.txt").exists(), "a directory not named by a deleted row must never be touched"
+    sap_after = await _sap_counts()
+    marker = sap_after.pop("ams_sap_environment")
+    assert marker == 1, "the SAP environment marker is configuration and must be PRESERVED by the cleanup"
+    assert len(sap_after) == 26 and all(n == 0 for n in sap_after.values()), f"SAP tables not empty after cleanup: {sap_after}"
 
     counts = await _counts()
     assert counts["ams_users"] == 1, counts
@@ -601,6 +749,7 @@ async def main() -> None:
         await _create_schema()
         await _seed_role_and_designation_master_data()
         await _seed_fixture()
+        await _seed_sap()
         for name, fn in {
             "DRY RUN: reports the plan, modifies nothing": t_dry_run_reports_plan_without_modifying_data,
             "ABORT: ambiguous (duplicate) Super Admin blocks the run, changes nothing": t_ambiguous_superadmin_aborts_safely,

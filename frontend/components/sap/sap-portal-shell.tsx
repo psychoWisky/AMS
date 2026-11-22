@@ -3,7 +3,8 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { LogOut } from "lucide-react";
-import { guardDecision, SAP_PATHS, type SapPortal } from "@/lib/sap/session-logic";
+import Link from "next/link";
+import { guardDecision, SAP_NAV, SAP_PATHS, type SapPortal } from "@/lib/sap/session-logic";
 import { SAP_PORTALS } from "@/lib/sap/portals";
 
 // SAP Phase 1 — authenticated shell of ONE SAP portal: its own client-side guard (UX only — the backend authorizes every
@@ -49,6 +50,16 @@ export function SapPortalShell({ portal, children }: { portal: SapPortal; childr
             <LogOut size={16} /> Sign out
           </button>
         </header>
+        <nav className="bg-white border-b border-gray-200 px-6 flex gap-1 overflow-x-auto" aria-label="SAP navigation">
+          {SAP_NAV[portal].map((n) => {
+            const active = n.href === SAP_PATHS[portal].home ? pathname === n.href : pathname.startsWith(n.href);
+            return (
+              <Link key={n.href} href={n.href} className={`px-3 py-3 text-sm whitespace-nowrap border-b-2 ${active ? "border-[#1F3A5F] text-[#1F3A5F] font-semibold" : "border-transparent text-gray-600 hover:text-gray-900"}`}>
+                {n.label}
+              </Link>
+            );
+          })}
+        </nav>
         <main className="p-6">{children}</main>
       </div>
     </QueryClientProvider>

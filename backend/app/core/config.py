@@ -1,9 +1,21 @@
+from typing import Optional
+
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
+
+# The deployment environments the application recognises. `ENVIRONMENT` is REQUIRED (no default): a deployment that forgets to name its
+# environment must not silently behave as "development". Unknown or malformed values are rejected rather than guessed ("prod" is refused,
+# not treated as "not production"). Only these two may ever run the payment simulator (see app.core.sap.gateways).
+ENVIRONMENTS = ("development", "test", "testing", "staging", "pilot", "production")
+SIMULATOR_ENVIRONMENTS = ("development", "test")
+# Deterministic default for the online-payment expiry in development/test ONLY. Pilot/production must configure it explicitly.
+DEV_DEFAULT_PAYMENT_EXPIRY_MINUTES = 30
+
 
 class Settings(BaseSettings):
     DATABASE_URL: str
     SECRET_KEY: str = "change-me"
-    ENVIRONMENT: str = "development"
+    ENVIRONMENT: str   # REQUIRED; normalised (trimmed, lower-case) and validated below
     DEBUG: bool = True
     ALLOWED_ORIGINS: str = "http://localhost:3001"
     AMS_FRONTEND_URL: str = "https://ams.avfu.ac.in"
@@ -34,6 +46,52 @@ class Settings(BaseSettings):
     # Optional: the rule is ALSO enforced lazily on every gradesheet read/act, so the
     # worker only makes an overdue sheet reach the HOD inbox without anyone opening it.
     GRADESHEET_WORKER_POLL_INTERVAL: int = 60  # seconds between sweeps
+
+    # SAP Phase 2 (Semester Admission and Payment) — payment gateway selection. EMPTY (the default) means no online gateway is
+    # configured: online payment is unavailable, offline payment still works. "simulator" is the local development/test gateway
+    # and is REFUSED at startup when ENVIRONMENT == "production" (see app.core.sap.gateways.assert_safe_gateway_configuration).
+    # "billdesk" is a non-operational stub until AVFU supplies the official merchant documentation. Real gateway credentials
+    # belong in the environment / a secret store only — never in source code, the database or logs.
+    SAP_PAYMENT_GATEWAY: str = ""
+    SAP_SIMULATOR_SECRET: str = ""             # dev-only HMAC key for the simulator's signed callbacks; random per process when empty
+    SAP_FRONTEND_URL: str = "http://localhost:3000"    # where the gateway return redirect sends the student's browser
+    SAP_PUBLIC_API_URL: str = "http://localhost:8001"   # externally reachable API base, used to build gateway callback / return URLs
+    # Online-payment expiry (minutes). AVFU has not specified one, so there is NO default outside development/test: in pilot/production
+    # online payment stays disabled (and startup refuses a configured gateway) until this is set explicitly. Allowed range 5..10080.
+    SAP_PAYMENT_EXPIRY_MINUTES: Optional[int] = None
+    SAP_EXPIRY_WORKER_POLL_INTERVAL: int = 60  # seconds between expiry-worker sweeps
+    SAP_EXPIRY_WORKER_BATCH_SIZE: int = 20     # payments examined per sweep
+    SAP_PUBLIC_RATE_LIMIT_PER_MINUTE: int = 120  # per client IP, for the public gateway callback/return endpoints (in-process limiter)
+    SAP_OFFLINE_PAYMENT_INSTRUCTIONS: str = "" # shown to students verbatim; AVFU has not yet supplied the approved offline methods
+    SAP_CALLBACK_MAX_BYTES: int = 65536        # hard cap on an incoming gateway callback body
+
+    @field_validator("ENVIRONMENT", mode="before")
+    @classmethod
+    def _normalise_environment(cls, v):
+        s = str(v if v is not None else "").strip().lower()
+        if s not in ENVIRONMENTS:
+            raise ValueError(f"ENVIRONMENT must be one of {', '.join(ENVIRONMENTS)} (got {v!r}); it is required and is never guessed")
+        return s
+
+    @field_validator("SAP_PAYMENT_EXPIRY_MINUTES", mode="before")
+    @classmethod
+    def _validate_expiry(cls, v):
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return None
+        try:
+            n = int(str(v).strip())
+        except ValueError:
+            raise ValueError("SAP_PAYMENT_EXPIRY_MINUTES must be a whole number of minutes")
+        if not 5 <= n <= 10080:
+            raise ValueError("SAP_PAYMENT_EXPIRY_MINUTES must be between 5 and 10080 minutes")
+        return n
+
+    @property
+    def sap_payment_expiry_minutes(self) -> Optional[int]:
+        """The effective online-payment expiry: the explicit setting; else a fixed development/test default; else None (online disabled)."""
+        if self.SAP_PAYMENT_EXPIRY_MINUTES is not None:
+            return self.SAP_PAYMENT_EXPIRY_MINUTES
+        return DEV_DEFAULT_PAYMENT_EXPIRY_MINUTES if self.ENVIRONMENT in SIMULATOR_ENVIRONMENTS else None
 
     @property
     def origins(self) -> list[str]:

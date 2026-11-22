@@ -17,6 +17,11 @@ in `finally`. No e-mail is sent by any endpoint exercised here.
 Run with:
     cd backend && ./.venv/Scripts/python.exe -m tests.test_sap_auth
 """
+import os
+
+# SAP Phase 2: the development simulator router is only mounted when the simulator is configured; enable it so the sweep covers it.
+os.environ.setdefault("SAP_PAYMENT_GATEWAY", "simulator")
+
 import asyncio
 import hashlib
 import logging
@@ -629,6 +634,8 @@ _PUBLIC = {
     ("POST", "/api/v1/admission/apply"), ("GET", "/api/v1/admission/programs"),   # public admission form + its dropdown
     ("GET", "/api/v1/courses/category-values"),                                    # constant enum listing (no data)
     ("GET", "/health"),
+    # SAP Phase 2 payment gateway endpoints: authenticated by the gateway adapter's signature check, never by a session; neither can confirm a payment.
+    ("POST", "/api/v1/sap/payments/callback/{gateway}"), ("GET", "/api/v1/sap/payments/return/{gateway}"),
 }
 
 
@@ -686,7 +693,7 @@ async def t_route_sweep_every_route_is_isolated_between_ams_and_sap():
                 if r.status_code != 403:
                     bad.append(f"SAP admin token on SAP student route {method} {path} -> {r.status_code}")
     assert not bad, "\n".join(bad[:25])
-    assert n_ams > 150 and n_sap >= 5, (n_ams, n_sap)
+    assert n_ams > 150 and n_sap >= 80, (n_ams, n_sap)
     print(f"      route sweep: {n_ams} AMS-authenticated routes, {n_sap} SAP routes, {len(pub)} public routes")
 
 

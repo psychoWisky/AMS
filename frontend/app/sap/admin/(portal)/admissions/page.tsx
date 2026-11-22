@@ -1,0 +1,85 @@
+"use client";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { SAP_PORTALS } from "@/lib/sap/portals";
+import { ADMISSION_STATUS_LABEL, CLEARANCE_STATUS_LABEL, fmtDate, fmtMoney, PAYMENT_STATUS_LABEL } from "@/lib/sap/format";
+import { Badge, Btn, Card, Empty, errToast, inputCls, Modal, RemarkDialog, Table, td } from "@/components/sap/ui";
+
+// SAP Administrator — admissions. The default queue is "paid, awaiting admission confirmation". CONFIRMING completes the admission and
+// advances progression in one server transaction that re-checks clearance and the confirmed payment; payment confirmation never does.
+const { api } = SAP_PORTALS.admin;
+
+interface Row { id: string; status: string; student: { name: string; roll: string | null } | null; window: { name: string } | null; target_term: string | null; clearance_status: string | null; obligation: { total: string; currency: string; status: string } | null; applied_at: string; decision_remark: string | null }
+interface Detail extends Row { obligation_lines: { code: string; name: string; amount: string }[]; payments: { id: string; method: string; status: string; amount: string; ref: string }[] }
+
+const FILTERS = ["awaiting_confirmation", "applied", "clearance_approved", "needs_review", "completed", "rejected", "cancelled", ""] as const;
+
+export default function AdmissionsPage() {
+  const [status, setStatus] = useState<string>("awaiting_confirmation");
+  const [open, setOpen] = useState<string | null>(null);
+  const list = useQuery<{ total: number; items: Row[] }>({ queryKey: ["sap", "admin", "admissions", status], queryFn: async () => (await api.get("/sap/admin/admissions", { params: { status: status || undefined, limit: 100 } })).data });
+  return (
+    <div className="max-w-6xl mx-auto">
+      <h1 className="text-2xl font-bold mb-4">Admissions</h1>
+      <Card title="Admissions" actions={<select aria-label="Status" className={`${inputCls} !w-auto`} value={status} onChange={(e) => setStatus(e.target.value)}>{FILTERS.map((s) => <option key={s} value={s}>{s ? ADMISSION_STATUS_LABEL[s] : "All"}</option>)}</select>}>
+        {list.data?.items.length ? (
+          <Table head={["Student", "Window / term", "Clearance", "Fee", "Status", "Applied", ""]}>
+            {list.data.items.map((r) => (
+              <tr key={r.id} className="border-b border-gray-100">
+                <td className={td}>{r.student?.name}<div className="text-xs text-gray-500">{r.student?.roll}</div></td><td className={td}>{r.window?.name}<div className="text-xs text-gray-500">→ {r.target_term}</div></td>
+                <td className={td}><Badge status={r.clearance_status} map={CLEARANCE_STATUS_LABEL} /></td><td className={td}>{r.obligation ? <>{fmtMoney(r.obligation.total, r.obligation.currency)} <Badge status={r.obligation.status} /></> : "—"}</td>
+                <td className={td}><Badge status={r.status} map={ADMISSION_STATUS_LABEL} /></td><td className={td}>{fmtDate(r.applied_at)}</td><td className={td}><Btn onClick={() => setOpen(r.id)}>Open</Btn></td>
+              </tr>
+            ))}
+          </Table>
+        ) : <Empty>{list.isLoading ? "Loading…" : "No admissions in this state."}</Empty>}
+      </Card>
+      {open && <AdmissionModal id={open} onClose={() => setOpen(null)} />}
+    </div>
+  );
+}
+
+function AdmissionModal({ id, onClose }: { id: string; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [dlg, setDlg] = useState<"reject" | "cancel" | null>(null);
+  const d = useQuery<Detail>({ queryKey: ["sap", "admin", "admission", id], queryFn: async () => (await api.get(`/sap/admin/admissions/${id}`)).data });
+  const refresh = () => qc.invalidateQueries({ queryKey: ["sap", "admin"] });
+  const confirm = useMutation({
+    mutationFn: async () => (await api.post(`/sap/admin/admissions/${id}/confirm`)).data as { already_confirmed: boolean },
+    onSuccess: (r) => { toast.success(r.already_confirmed ? "Already confirmed." : "Admission confirmed and progression advanced."); refresh(); },
+    onError: (e) => { errToast(e, "Could not confirm the admission."); refresh(); },
+  });
+  const close = useMutation({
+    mutationFn: async ({ verb, remark }: { verb: "reject" | "cancel"; remark: string }) => (await api.post(`/sap/admin/admissions/${id}/${verb}`, { remark })).data,
+    onSuccess: () => { toast.success("Recorded."); refresh(); }, onError: (e) => errToast(e, "The action failed."),
+  });
+  const a = d.data;
+  const terminal = a && ["completed", "rejected", "cancelled"].includes(a.status);
+  return (
+    <Modal title={a ? `Admission — ${a.student?.name}` : "Admission"} onClose={onClose} wide>
+      {a && (
+        <>
+          <p className="text-sm mb-3"><Badge status={a.status} map={ADMISSION_STATUS_LABEL} /> · {a.window?.name} → {a.target_term}</p>
+          {a.decision_remark && <p className="text-sm text-gray-700 mb-3">Remark: {a.decision_remark}</p>}
+          <h4 className="font-semibold mb-1">Checks</h4>
+          <ul className="text-sm mb-3 list-disc pl-5">
+            <li>Clearance: <Badge status={a.clearance_status} map={CLEARANCE_STATUS_LABEL} /></li>
+            <li>Fee: {a.obligation ? <>{fmtMoney(a.obligation.total, a.obligation.currency)} <Badge status={a.obligation.status} /></> : "not issued"}</li>
+            <li>Payments: {a.payments.length ? a.payments.map((p) => <span key={p.id} className="mr-2"><Badge status={p.status} map={PAYMENT_STATUS_LABEL} /> {p.method}</span>) : "none"}</li>
+          </ul>
+          {a.obligation_lines.length > 0 && <Table head={["Fee component", "Amount"]}>{a.obligation_lines.map((l) => <tr key={l.code} className="border-b border-gray-100"><td className={td}>{l.name}</td><td className={td}>{fmtMoney(l.amount)}</td></tr>)}</Table>}
+          {!terminal && (
+            <div className="flex flex-wrap gap-2 mt-4">
+              <Btn onClick={() => confirm.mutate()} disabled={a.status !== "awaiting_confirmation" && a.status !== "needs_review" || confirm.isPending} title="Re-checks clearance and the confirmed payment, then advances progression">Confirm admission</Btn>
+              <Btn tone="danger" onClick={() => setDlg("reject")}>Reject</Btn>
+              <Btn tone="secondary" onClick={() => setDlg("cancel")}>Cancel admission</Btn>
+            </div>
+          )}
+          <p className="text-xs text-gray-500 mt-3">Rejecting after a confirmed payment never reverses the payment; any refund is a separate, later workflow.</p>
+        </>
+      )}
+      {dlg && <RemarkDialog title={dlg === "reject" ? "Reject admission" : "Cancel admission"} prompt="Remark" confirmLabel={dlg === "reject" ? "Reject" : "Cancel admission"} onClose={() => setDlg(null)} onSubmit={(remark) => close.mutateAsync({ verb: dlg, remark })} />}
+    </Modal>
+  );
+}

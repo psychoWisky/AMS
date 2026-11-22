@@ -249,15 +249,18 @@ _UPLOAD_SUBDIRS = {
     # admission.py nests one level deeper: UPLOAD_DIR/admissions/<id>/ —
     # same per-id isolation property, different literal subdir spelling.
     "ams_admission_applications": "admissions",
+    # SAP Phase 2: UPLOAD_DIR/sap/<ams_sap_files.id>/<server-generated name>.pdf (clearance forms, templates, payment proof).
+    "ams_sap_files": "sap",
 }
 
-# Every table in the current schema (Base.metadata, 58 tables — see
+# Every table in the current schema (Base.metadata, 58 tables + the 26 SAP Phase 2 tables + the SAP environment marker = 85 — see
 # docs/PRODUCTION_DB_CLEANUP.md for the full per-table classification and
 # reasoning). Kept here purely for the printed report / completeness check;
 # the actual DELETE/UPDATE statements in `run_cleanup` are explicit,
 # hand-ordered from the real FK graph, independent of this list's order.
 TABLE_CLASSIFICATION: list[tuple[str, str, str]] = [
     ("ams_users", "PRESERVE SELECTIVELY", "Keep only the one designated Super Admin row; every other user removed."),
+    ("ams_sap_environment", "PRESERVE", "SAP environment marker (migration 0059): ONE row naming this database's environment, read by the SAP payment-guard triggers to decide whether the simulated gateway may exist. It is deployment configuration, not student data; it is never deleted and never modified here (changing it is a deliberate, separate operator action)."),
     ("ams_roles", "PRESERVE", "Cosmetic master data matching the CURRENT 11-value UserRole enum exactly (confirmed via app/models/user.py + all seed migrations). Not the authorization mechanism. Nothing deleted."),
     ("ams_designations", "DELETE ALL DATA", "User.designation is a PLAIN STRING, not an FK to this table (confirmed by inspection) — no authentication/authorization/startup dependency exists. UI convenience data only; cleared per AVFU's explicit instruction not to preserve master data without a concrete system dependency."),
     ("ams_courses", "DELETE ALL DATA", "Department-linked curriculum data; deleted entirely, after every table that references a Course row (offerings, availability, PPW courses, result courses) is already empty. No authentication/authorization/startup dependency exists."),
@@ -340,6 +343,32 @@ TABLE_CLASSIFICATION: list[tuple[str, str, str]] = [
     ("ams_course_offerings", "DELETE ALL DATA", "Every referencer cleared above (grade_sheets, student_enrollments, result_courses, offering_faculty)."),
     ("ams_semesters", "DELETE ALL DATA", "Every referencer cleared above."),
     ("ams_academic_calendars", "DELETE ALL DATA", "Every referencer cleared above, including ams_semesters (CASCADE) and ams_users.academic_year_id (nulled)."),
+    ("ams_sap_payment_confirmations", "DELETE ALL DATA", "SAP Phase 2 (payment confirmations). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_payment_evidence_reviews", "DELETE ALL DATA", "SAP Phase 2 (offline evidence reviews). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_payment_evidence", "DELETE ALL DATA", "SAP Phase 2 (offline payment evidence versions). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_gateway_verifications", "DELETE ALL DATA", "SAP Phase 2 (gateway verification records). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_payment_status_history", "DELETE ALL DATA", "SAP Phase 2 (payment status history). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_payment_events", "DELETE ALL DATA", "SAP Phase 2 (gateway/return events). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_payments", "DELETE ALL DATA", "SAP Phase 2 (payments). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_fee_obligation_lines", "DELETE ALL DATA", "SAP Phase 2 (fee obligation snapshot lines). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_fee_obligations", "DELETE ALL DATA", "SAP Phase 2 (fee obligations). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_clearance_reviews", "DELETE ALL DATA", "SAP Phase 2 (clearance reviews). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_clearance_submissions", "DELETE ALL DATA", "SAP Phase 2 (clearance submissions). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_clearance_cases", "DELETE ALL DATA", "SAP Phase 2 (clearance cases). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_clearance_form_templates", "DELETE ALL DATA", "SAP Phase 2 (clearance form templates). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_files", "DELETE ALL DATA", "SAP Phase 2 (SAP file metadata (files under UPLOAD_DIR/sap/<id>/)). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_semester_admissions", "DELETE ALL DATA", "SAP Phase 2 (semester admissions). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_admission_eligibility", "DELETE ALL DATA", "SAP Phase 2 (eligibility decisions). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_admission_windows", "DELETE ALL DATA", "SAP Phase 2 (admission windows). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_student_progression", "DELETE ALL DATA", "SAP Phase 2 (progression history). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_fee_structure_lines", "DELETE ALL DATA", "SAP Phase 2 (fee structure lines). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_fee_structures", "DELETE ALL DATA", "SAP Phase 2 (fee structures). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_fee_components", "DELETE ALL DATA", "SAP Phase 2 (fee components). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_batch_corrections", "DELETE ALL DATA", "SAP Phase 2 (batch corrections). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_student_profiles", "DELETE ALL DATA", "SAP Phase 2 (student SAP profiles). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_batches", "DELETE ALL DATA", "SAP Phase 2 (programme-specific batches). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_programme_terms", "DELETE ALL DATA", "SAP Phase 2 (programme terms). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_programme_structures", "DELETE ALL DATA", "SAP Phase 2 (programme structures). References students/programmes/colleges/calendars with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
 ]
 
 ALL_TABLES = [t for t, _, _ in TABLE_CLASSIFICATION]
@@ -469,8 +498,8 @@ async def build_plan(conn, preserve_admission_applications: bool, collect_upload
 
     expected: dict[str, int] = {}
     for t in ALL_TABLES:
-        if t in ("ams_users", "ams_roles"):
-            continue  # handled specially below
+        if t in ("ams_users", "ams_roles", "ams_sap_environment"):
+            continue  # handled specially below (roles / the SAP environment marker: nothing is ever deleted)
         if t == "ams_admission_applications":
             expected[t] = 0 if preserve_admission_applications else counts[t]
             continue
@@ -480,6 +509,7 @@ async def build_plan(conn, preserve_admission_applications: bool, collect_upload
 
     expected["ams_users"] = len(other_ids)
     expected["ams_roles"] = 0  # nothing is ever deleted from ams_roles
+    expected["ams_sap_environment"] = 0  # the environment marker is configuration and is never deleted
 
     notif_n = (await conn.execute(
         text("SELECT COUNT(*) FROM ams_notifications WHERE user_id = ANY(:ids)"), {"ids": other_ids},
@@ -609,6 +639,41 @@ def print_plan(env_info: dict, plan: Plan, preserve_admission_applications: bool
 
 async def run_cleanup(conn, plan: Plan, preserve_admission_applications: bool) -> None:
     ids = plan.other_user_ids
+
+    # ── SAP Phase 2 (Semester Admission and Payment) — FIRST ───────────────────────────────────────────────────────
+    # Every SAP table is deleted entirely. They hold RESTRICT foreign keys to users, programmes, colleges and academic
+    # calendars, so they must go before any of those. Their append-only/immutability triggers (migration 0058) permit deletes
+    # only inside a transaction that set `sap.allow_purge = on`; this setting is transaction-local (this whole function runs in
+    # one `engine.begin()` transaction), and nothing else in the application ever sets it. Children before parents.
+    await conn.execute(text("SELECT set_config('sap.allow_purge', 'on', true)"))
+    await conn.execute(text("DELETE FROM ams_sap_payment_confirmations"))
+    await conn.execute(text("DELETE FROM ams_sap_payment_evidence_reviews"))
+    await conn.execute(text("DELETE FROM ams_sap_payment_evidence"))
+    await conn.execute(text("DELETE FROM ams_sap_gateway_verifications"))
+    await conn.execute(text("DELETE FROM ams_sap_payment_status_history"))
+    await conn.execute(text("DELETE FROM ams_sap_payment_events"))
+    await conn.execute(text("DELETE FROM ams_sap_payments"))
+    await conn.execute(text("DELETE FROM ams_sap_fee_obligation_lines"))
+    await conn.execute(text("DELETE FROM ams_sap_fee_obligations"))
+    await conn.execute(text("DELETE FROM ams_sap_clearance_reviews"))
+    await conn.execute(text("DELETE FROM ams_sap_clearance_submissions"))
+    await conn.execute(text("DELETE FROM ams_sap_clearance_cases"))
+    await conn.execute(text("DELETE FROM ams_sap_clearance_form_templates"))
+    await conn.execute(text("DELETE FROM ams_sap_files"))
+    await conn.execute(text("UPDATE ams_sap_student_progression SET admission_id = NULL WHERE admission_id IS NOT NULL"))  # breaks the progression <-> admission FK cycle
+    await conn.execute(text("DELETE FROM ams_sap_semester_admissions"))
+    await conn.execute(text("DELETE FROM ams_sap_admission_eligibility"))
+    await conn.execute(text("DELETE FROM ams_sap_admission_windows"))
+    await conn.execute(text("DELETE FROM ams_sap_student_progression"))
+    await conn.execute(text("DELETE FROM ams_sap_fee_structure_lines"))
+    await conn.execute(text("DELETE FROM ams_sap_fee_structures"))
+    await conn.execute(text("DELETE FROM ams_sap_fee_components"))
+    await conn.execute(text("DELETE FROM ams_sap_batch_corrections"))
+    await conn.execute(text("DELETE FROM ams_sap_student_profiles"))
+    await conn.execute(text("DELETE FROM ams_sap_batches"))
+    await conn.execute(text("DELETE FROM ams_sap_programme_terms"))
+    await conn.execute(text("DELETE FROM ams_sap_programme_structures"))
+
 
     # ── Comprehensive Examination family ────────────────────────────────
     await conn.execute(text("DELETE FROM ams_comprehensive_exam_external_report_signatures"))

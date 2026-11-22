@@ -13,6 +13,7 @@
     "check:registration-card": "node scripts/check-registration-card-classification.mjs",
     "check:roll-number-config": "node scripts/check-roll-number-config.mjs",
     "check:ams-refresh": "node --experimental-strip-types --no-warnings scripts/check-ams-refresh.mjs",
+    "check:sap-phase2-ui": "node --experimental-strip-types --no-warnings scripts/check-sap-phase2-ui.mjs",
     "check:sap-isolation": "node --experimental-strip-types --no-warnings scripts/check-sap-isolation.mjs"
   },
   "dependencies": {

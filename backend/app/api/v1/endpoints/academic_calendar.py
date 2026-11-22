@@ -15,6 +15,7 @@ from app.models.academic import AcademicCalendar, Semester
 from app.models.course import CourseOffering
 from app.models.enrollment import CourseRegistration
 from app.models.admit_card import AdmitCard
+from app.models.sap import AdmissionWindow, Batch, FeeStructure, SemesterAdmission
 
 router = APIRouter(prefix="/academic", tags=["Academic Calendar"])
 
@@ -175,6 +176,13 @@ async def delete_calendar(
         admit_card_exists = await db.execute(select(AdmitCard.id).where(AdmitCard.semester_id.in_(semester_ids)).limit(1))
         if admit_card_exists.scalar_one_or_none():
             raise HTTPException(400, "This academic year has admit cards issued against it and cannot be deleted. Remove them first.")
+
+    # Semester Admission and Payment (SAP) records key off this calendar through RESTRICT foreign keys; refuse with a clear message instead of
+    # letting the database raise an opaque integrity error (and never cascade-delete admissions, windows, fee structures or batches).
+    for model, label in ((SemesterAdmission, "semester admissions"), (AdmissionWindow, "admission windows"), (FeeStructure, "fee structures"), (Batch, "batches")):
+        col = model.admission_calendar_id if model is Batch else model.calendar_id
+        if (await db.execute(select(model.id).where(col == cal_id).limit(1))).first():
+            raise HTTPException(409, f"This academic year is referenced by SAP {label} and cannot be deleted. Remove or retire those records first.")
 
     await db.delete(cal)
     await db.commit()
