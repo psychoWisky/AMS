@@ -34,13 +34,18 @@ async def read_marker(conn) -> Optional[str]:
         return None
 
 
-async def verify_database_environment(engine=None) -> str:
-    """Refuse to start on a mismatch. Returns 'ok', or 'absent' when the SAP schema is not installed (SAP is then unusable anyway)."""
+async def verify_database_environment(engine=None, *, require_marker: bool = False) -> str:
+    """Refuse to start on a mismatch. Returns 'ok', or 'absent' when the SAP schema is not installed (SAP is then unusable anyway).
+    With `require_marker=True` (the API and the workers pass it outside development/test) an ABSENT marker is refused too: a production
+    process must never run against a database that cannot say which environment it belongs to - apply the migrations first."""
     from app.db.base import engine as default_engine
     eng = engine or default_engine
     async with eng.connect() as conn:
         marker = await read_marker(conn)
         await conn.rollback()
+    if marker is None and require_marker:
+        raise RuntimeError("The database has no SAP environment marker (migration 0059 not applied?). Refusing to start outside development/test: "
+                           "apply the migrations with ENVIRONMENT set correctly, then start the process.")
     if marker is None:
         logger.warning("SAP environment marker is absent (SAP migrations not applied?); simulated payments are refused by default.")
         return "absent"

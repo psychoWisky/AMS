@@ -8,6 +8,8 @@ Migration map (each table is created by exactly one revision):
   0057_sap_payments_core         payments, payment_events, payment_status_history, gateway_verifications,
                                  payment_evidence, payment_evidence_reviews, payment_confirmations
   0058_sap_integrity_triggers    triggers / cross-table guards only (no tables)
+  0059_sap_phase2_hardening      environment marker
+  0060_sap_phase3_reconciliation gateway_attempts, reconciliation_runs, reconciliation_findings, worker_heartbeat, admission_reopenings
 
 Design rules (see the SAP design report):
   * SAP owns its academic position. Nothing here writes `User.admission_year`, `User.academic_year_id`, enrolments or `ams_semesters`.
@@ -247,6 +249,7 @@ class SemesterAdmission(Base):
     rejected_by: Mapped[uuid.UUID | None] = _fk("ams_users.id", nullable=True)
     rejected_at: Mapped[datetime | None] = _ts(nullable=True)
     decision_remark: Mapped[str | None] = mapped_column(Text)
+    reopen_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))   # 0060: administrator reopenings
     created_at: Mapped[datetime] = _ts()
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, onupdate=_now)
 
@@ -481,6 +484,7 @@ class Payment(Base):
     expires_at: Mapped[datetime | None] = _ts(nullable=True)
     verified_at: Mapped[datetime | None] = _ts(nullable=True)
     last_verify_attempt_at: Mapped[datetime | None] = _ts(nullable=True)
+    review_reason: Mapped[str | None] = mapped_column(String(40))          # 0060: why the payment is (or was last) in `needs_review`
     confirmed_at: Mapped[datetime | None] = _ts(nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_at: Mapped[datetime] = _ts()
@@ -615,6 +619,7 @@ class PaymentConfirmation(Base):
 
     __table_args__ = (
         UniqueConstraint("payment_id", name="uq_sap_confirmation_payment"),
+        Index("uq_sap_confirmation_one_per_obligation", "obligation_id", unique=True),      # 0060: one confirmation per fee obligation
         CheckConstraint("basis IN ('gateway_verification','offline_records_review')", name="ck_sap_confirmation_basis"),
         CheckConstraint(
             "(basis = 'gateway_verification' AND verification_id IS NOT NULL AND evidence_id IS NULL) OR "
@@ -635,4 +640,123 @@ class SapEnvironment(Base):
     __table_args__ = (
         CheckConstraint("singleton", name="ck_sap_environment_singleton"),
         CheckConstraint("value IN ('development','test','testing','staging','pilot','production')", name="ck_sap_environment_value"),
+    )
+
+
+# ═══ 0060 — Phase 3: gateway attempts, reconciliation, worker heartbeat, admission reopening ═══════════════════════════
+
+# Structured reason a payment sits in `needs_review` (NULL for rows that entered review before 0060). The two `*_paid` reasons mean the
+# obligation was ALREADY PAID when this payment succeeded: such a payment is never credited and has no automatic way out (AVFU's refund
+# policy is pending) - an administrator can only add review notes to it.
+REVIEW_REASONS = (
+    "late_success_after_expiry", "late_success_after_close", "amount_mismatch", "currency_mismatch", "transaction_reference_mismatch",
+    "transaction_reference_conflict", "gateway_contradiction", "duplicate_payment", "obligation_already_paid", "other",
+)
+DUPLICATE_REVIEW_REASONS = ("duplicate_payment", "obligation_already_paid")
+ATTEMPT_OUTCOMES = ("ok", "unknown_status", "timeout", "connection", "service_error", "rejected", "malformed_response", "not_configured", "error")
+FINDING_KINDS = (
+    "gateway_unresolved", "verification_error", "unprocessed_callback", "late_success", "amount_or_reference_mismatch", "duplicate_payment",
+    "manual_review", "verified_unconfirmed", "confirmed_not_admitted",
+)
+
+
+class GatewayAttempt(Base):
+    """APPEND-ONLY log of every call SAP made to a gateway (status query / checkout): outcome and timing only. No payload, no secret, no
+    exception message - so an outage (`timeout`, `connection`, `service_error`) can be told apart from a genuine failed payment."""
+    __tablename__ = "ams_sap_gateway_attempts"
+    id: Mapped[uuid.UUID] = _pk()
+    payment_id: Mapped[uuid.UUID | None] = _fk("ams_sap_payments.id", nullable=True, index=True)
+    gateway_code: Mapped[str] = mapped_column(String(30), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(30), nullable=False)
+    error_class: Mapped[str | None] = mapped_column(String(60))
+    status_seen: Mapped[str | None] = mapped_column(String(40))
+    tries: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    source: Mapped[str] = mapped_column(String(20), nullable=False, default="system")
+    attempted_at: Mapped[datetime] = _ts()
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('status_query','checkout')", name="ck_sap_attempt_kind"),
+        CheckConstraint("outcome IN ('ok','unknown_status','timeout','connection','service_error','rejected','malformed_response','not_configured','error')", name="ck_sap_attempt_outcome"),
+        Index("ix_sap_attempt_payment_at", "payment_id", "attempted_at"),
+    )
+
+
+class ReconciliationRun(Base):
+    """One pass of the payment reconciliation (worker or administrator). At most one may be `running` (partial unique index)."""
+    __tablename__ = "ams_sap_reconciliation_runs"
+    id: Mapped[uuid.UUID] = _pk()
+    started_at: Mapped[datetime] = _ts()
+    finished_at: Mapped[datetime | None] = _ts(nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="running")
+    source: Mapped[str] = mapped_column(String(20), nullable=False, default="worker")
+    lookback_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    gateway_health: Mapped[str | None] = mapped_column(String(20))
+    counts: Mapped[dict | None] = mapped_column(JSONB)
+    error: Mapped[str | None] = mapped_column(String(200))
+
+    __table_args__ = (
+        CheckConstraint("status IN ('running','completed','failed','abandoned')", name="ck_sap_recon_status"),
+        CheckConstraint("gateway_health IS NULL OR gateway_health IN ('ok','degraded','unavailable','not_checked')", name="ck_sap_recon_health"),
+        Index("uq_sap_recon_one_running", text("(true)"), unique=True, postgresql_where=text("status = 'running'")),
+    )
+
+
+class ReconciliationFinding(Base):
+    """A structured, de-duplicated reconciliation finding. At most one OPEN finding per (payment, kind): repeated runs refresh
+    `last_seen_at` instead of adding rows, and a finding resolves itself when the condition is gone. A finding never changes a payment."""
+    __tablename__ = "ams_sap_reconciliation_findings"
+    id: Mapped[uuid.UUID] = _pk()
+    payment_id: Mapped[uuid.UUID] = _fk("ams_sap_payments.id", index=True)
+    kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    first_seen_at: Mapped[datetime] = _ts()
+    last_seen_at: Mapped[datetime] = _ts()
+    resolved_at: Mapped[datetime | None] = _ts(nullable=True)
+    detail: Mapped[dict | None] = mapped_column(JSONB)
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('gateway_unresolved','verification_error','unprocessed_callback','late_success','amount_or_reference_mismatch',"
+                        "'duplicate_payment','manual_review','verified_unconfirmed','confirmed_not_admitted')", name="ck_sap_finding_kind"),
+        Index("uq_sap_finding_open", "payment_id", "kind", unique=True, postgresql_where=text("resolved_at IS NULL")),
+    )
+
+
+class WorkerHeartbeat(Base):
+    """Last-run information of a background worker (one row per worker name)."""
+    __tablename__ = "ams_sap_worker_heartbeat"
+    worker: Mapped[str] = mapped_column(String(40), primary_key=True)
+    started_at: Mapped[datetime | None] = _ts(nullable=True)
+    last_run_at: Mapped[datetime | None] = _ts(nullable=True)
+    last_success_at: Mapped[datetime | None] = _ts(nullable=True)
+    last_error_at: Mapped[datetime | None] = _ts(nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(200))
+    run_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_counts: Mapped[dict | None] = mapped_column(JSONB)
+    poll_interval_seconds: Mapped[int | None] = mapped_column(Integer)
+    environment: Mapped[str | None] = mapped_column(String(20))
+
+
+class AdmissionReopening(Base):
+    """IMMUTABLE record of a SAP Administrator reopening a rejected admission: who, when, why, and a snapshot of the rejection that was
+    reopened (the original rejection event also stays in the audit log). `seq` is 1, 2, ... per admission and is the proof the
+    admission guard trigger requires for a `rejected` -> non-terminal status change."""
+    __tablename__ = "ams_sap_admission_reopenings"
+    id: Mapped[uuid.UUID] = _pk()
+    admission_id: Mapped[uuid.UUID] = _fk("ams_sap_semester_admissions.id", index=True)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    reopened_by: Mapped[uuid.UUID] = _fk("ams_users.id")
+    reopened_at: Mapped[datetime] = _ts()
+    remark: Mapped[str] = mapped_column(Text, nullable=False)
+    previous_status: Mapped[str] = mapped_column(String(30), nullable=False)
+    new_status: Mapped[str] = mapped_column(String(30), nullable=False)
+    rejected_by: Mapped[uuid.UUID | None] = _fk("ams_users.id", nullable=True)
+    rejected_at: Mapped[datetime | None] = _ts(nullable=True)
+    rejection_remark: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (
+        UniqueConstraint("admission_id", "seq", name="uq_sap_reopening_seq"),
+        CheckConstraint("btrim(remark) <> ''", name="ck_sap_reopening_remark"),
+        CheckConstraint("previous_status = 'rejected' AND new_status IN ('applied','clearance_approved','awaiting_confirmation')", name="ck_sap_reopening_status"),
     )

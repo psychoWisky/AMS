@@ -123,7 +123,7 @@ async def t_simulator_is_unavailable_in_production():
              "try:\n    get_gateway('simulator'); print('gateway', 'AVAILABLE')\nexcept Exception as e:\n    print('gateway', type(e).__name__)\n")
     r = _run(probe, ENVIRONMENT="production", SAP_PAYMENT_GATEWAY="")
     assert r.returncode == 0 and "dev_routes []" in r.stdout and "allowed False" in r.stdout and "gateway GatewayNotConfigured" in r.stdout, r.stdout + r.stderr[-300:]
-    r = _run(probe, ENVIRONMENT="production", SAP_PAYMENT_GATEWAY="billdesk", SAP_PAYMENT_EXPIRY_MINUTES="30")
+    r = _run(probe, ENVIRONMENT="production", SAP_PAYMENT_GATEWAY="billdesk", SAP_PAYMENT_EXPIRY_MINUTES="30", SAP_PAYMENT_RECONCILIATION_DAYS="7")
     assert "dev_routes []" in r.stdout and "gateway GatewayNotConfigured" in r.stdout, r.stdout + r.stderr[-300:]
     r = _run(probe, ENVIRONMENT="development", SAP_PAYMENT_GATEWAY="simulator")
     assert "sap/student/dev/simulator" in r.stdout and "allowed True" in r.stdout, r.stdout + r.stderr[-300:]

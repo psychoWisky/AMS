@@ -17,7 +17,7 @@ from app.core.sap.sap_audit import audit
 from app.db.base import get_db
 from app.models.audit import AuditLog
 from app.models.sap import (
-    AdmissionWindow, Batch, ClearanceCase, ClearanceFormTemplate, Payment, ProgrammeTerm, SapFile, SemesterAdmission,
+    AdmissionReopening, AdmissionWindow, Batch, ClearanceCase, ClearanceFormTemplate, Payment, ProgrammeTerm, SapFile, SemesterAdmission,
 )
 from app.models.user import User
 
@@ -134,7 +134,7 @@ async def _admission_row(db: AsyncSession, a: SemesterAdmission) -> dict:
         "clearance_status": case.status if case else None, "clearance_case_id": str(case.id) if case else None,
         "obligation": {"id": str(ob.id), "total": str(ob.total_amount), "currency": ob.currency, "status": ob.status} if ob else None,
         "applied_at": _iso(a.applied_at), "payment_confirmed_at": _iso(a.payment_confirmed_at), "confirmed_at": _iso(a.confirmed_at),
-        "decision_remark": a.decision_remark,
+        "decision_remark": a.decision_remark, "reopen_count": a.reopen_count, "rejected_at": _iso(a.rejected_at),
     }
 
 
@@ -160,7 +160,11 @@ async def admission_detail(admission_id: UUID, db: AsyncSession = Depends(get_db
     ob = await obligations.current_for_admission(db, a.id)
     d["obligation_lines"] = [{"code": l.component_code, "name": l.component_name, "amount": str(l.amount)} for l in (await obligations.lines_of(db, ob.id))] if ob else []
     pays = (await db.execute(select(Payment).where(Payment.obligation_id == ob.id).order_by(Payment.created_at))).scalars().all() if ob else []
-    d["payments"] = [{"id": str(p.id), "method": p.method, "status": p.status, "amount": str(p.amount), "ref": p.merchant_order_ref, "is_simulated": p.is_simulated, "created_at": _iso(p.created_at)} for p in pays]
+    d["payments"] = [{"id": str(p.id), "method": p.method, "status": p.status, "amount": str(p.amount), "ref": p.merchant_order_ref, "is_simulated": p.is_simulated, "created_at": _iso(p.created_at),
+                      "review_reason": p.review_reason} for p in pays]
+    d["reopenings"] = [{"seq": r.seq, "reopened_by": str(r.reopened_by), "reopened_at": _iso(r.reopened_at), "remark": r.remark, "new_status": r.new_status,
+                        "rejected_by": str(r.rejected_by) if r.rejected_by else None, "rejected_at": _iso(r.rejected_at), "rejection_remark": r.rejection_remark}
+                       for r in (await db.execute(select(AdmissionReopening).where(AdmissionReopening.admission_id == a.id).order_by(AdmissionReopening.seq))).scalars().all()]
     return d
 
 
@@ -182,6 +186,16 @@ async def reject_admission(admission_id: UUID, body: Remark, db: AsyncSession = 
         adm = await adm_svc.close(db, user, admission_id, "reject", body.remark)
         await db.commit()
     return {"admission_id": str(adm.id), "status": adm.status}
+
+
+@router.post("/admissions/{admission_id}/reopen")
+async def reopen_admission(admission_id: UUID, body: Remark, db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
+    """Reopen a REJECTED admission (mandatory remark). The same admission returns to the status implied by its clearance and confirmed payment;
+    the admission window must still be open and everything is re-validated. Nothing is created or deleted (no new obligation or payment)."""
+    async with sap_txn(db):
+        adm = await adm_svc.reopen(db, user, admission_id, body.remark)
+        await db.commit()
+    return {"admission_id": str(adm.id), "status": adm.status, "reopen_count": adm.reopen_count}
 
 
 @router.post("/admissions/{admission_id}/cancel")

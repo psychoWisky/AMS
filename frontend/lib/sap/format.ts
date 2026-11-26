@@ -11,6 +11,36 @@ export const PAYMENT_STATUS_LABEL: Record<string, string> = {
   returned_for_correction: "Proof returned for correction", verified_awaiting_confirmation: "Verified — awaiting administrator confirmation",
 };
 
+/** Why a payment is held for administrator review (structured reason from the server; null for rows that predate it). */
+export const REVIEW_REASON_LABEL: Record<string, string> = {
+  late_success_after_expiry: "Late success after expiry", late_success_after_close: "Late success after the attempt was closed",
+  amount_mismatch: "Amount differs from the fee", currency_mismatch: "Currency differs from the fee",
+  transaction_reference_mismatch: "Gateway transaction reference differs", transaction_reference_conflict: "Gateway transaction reference belongs to another payment",
+  gateway_contradiction: "Gateway contradicts an earlier verification", duplicate_payment: "Duplicate payment (fee already paid)",
+  obligation_already_paid: "Fee was paid by another payment", other: "Other", unspecified: "Not recorded",
+};
+
+/** Reconciliation finding kinds (reporting only: a finding never changes a payment). */
+export const FINDING_KIND_LABEL: Record<string, string> = {
+  gateway_unresolved: "Expired without a gateway answer", verification_error: "Gateway could not be queried", unprocessed_callback: "Callback received but not processed",
+  late_success: "Late success", amount_or_reference_mismatch: "Amount / currency / reference mismatch", duplicate_payment: "Duplicate payment",
+  manual_review: "Awaiting manual review", verified_unconfirmed: "Verified, awaiting confirmation", confirmed_not_admitted: "Paid, awaiting final admission confirmation",
+};
+
+export const ATTEMPT_OUTCOME_LABEL: Record<string, string> = {
+  ok: "answered", unknown_status: "unrecognised status", timeout: "gateway timed out", connection: "gateway unreachable", service_error: "gateway error",
+  rejected: "request refused", malformed_response: "unusable response", not_configured: "gateway not configured", error: "error",
+};
+
+/** Whole hours (or days) since an ISO timestamp, for queue ageing. Presentation only. */
+export function ageOf(iso: string | null | undefined, now: number = Date.now()): string {
+  if (!iso) return "—";
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return "—";
+  const h = Math.max(0, Math.floor((now - t) / 3600000));
+  return h < 48 ? `${h} h` : `${Math.floor(h / 24)} d`;
+}
+
 export const ADMISSION_STATUS_LABEL: Record<string, string> = {
   applied: "Applied — clearance pending", clearance_approved: "Clearance approved — fee payable", awaiting_confirmation: "Paid — awaiting admission confirmation",
   completed: "Admission confirmed", rejected: "Admission rejected", cancelled: "Admission cancelled", needs_review: "Held for administrator review",
@@ -27,6 +57,7 @@ const TONES: Record<string, Tone> = {
   clearance_approved: "green", awaiting_confirmation: "amber", awaiting_evidence: "amber", awaiting_offline_review: "amber", gateway_verified: "amber",
   verified_awaiting_confirmation: "amber", returned_for_correction: "amber", returned: "amber", reopened: "amber", not_submitted: "gray", needs_review: "amber",
   failed: "red", rejected: "red", cancelled: "red", expired: "red", ineligible: "red",
+  unavailable: "red", degraded: "amber", stale: "red", running: "green", never_run: "amber", mismatch: "red", not_success: "red",
 };
 
 export function toneOf(status: string | null | undefined): Tone {

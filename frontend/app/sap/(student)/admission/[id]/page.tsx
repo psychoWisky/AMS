@@ -15,6 +15,7 @@ const MULTIPART = { headers: { "Content-Type": "multipart/form-data" } };
 const { api } = SAP_PORTALS.student;
 
 interface Pay {
+  message?: string; can_retry?: boolean; under_review?: boolean;
   id: string; ref: string; method: string; status: string; display_status: string; amount: string; currency: string; is_simulated: boolean; created_at: string; expires_at: string | null; can_cancel: boolean; latest_remark: string | null;
   evidence: { version: number; declared_reference: string | null; submitted_at: string; file: { id: string; name: string }; review: { decision: string; remark: string | null } | null }[];
 }
@@ -143,8 +144,7 @@ function PaymentBlock({ p, instructions, onChanged, onCancel }: { p: Pay; instru
         </div>
       )}
       {p.method === "online" && p.can_cancel && <div className="mt-2"><Btn tone="secondary" onClick={onCancel}>Cancel this payment</Btn></div>}
-      {p.method === "online" && p.status === "expired" && <div className="bg-amber-50 border border-amber-200 rounded-lg p-2 text-sm mt-2">This payment attempt expired. If money was deducted it is not lost — the university reviews it. You can start a new payment if one is still needed.</div>}
-      {p.method === "online" && p.status === "needs_review" && <div className="bg-amber-50 border border-amber-200 rounded-lg p-2 text-sm mt-2">This payment is held for administrator review. Please do not pay again; the administrator will contact you if anything is needed.</div>}
+      {p.method === "online" && ["expired", "needs_review", "failed", "cancelled", "gateway_verified"].includes(p.status) && p.message && <div className={`${p.under_review ? "bg-red-50 border-red-200" : "bg-amber-50 border-amber-200"} border rounded-lg p-2 text-sm mt-2`}>{p.message}</div>}
       {p.evidence.length > 0 && (
         <Table head={["Proof", "Submitted", "File", "Decision"]}>
           {[...p.evidence].reverse().map((e) => (

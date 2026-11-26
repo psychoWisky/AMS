@@ -26,12 +26,16 @@ def simulator_allowed() -> bool:
 def assert_safe_gateway_configuration() -> None:
     """Startup checks (raise RuntimeError to refuse to start):
       * the simulator is configured outside development/test (pilot, production, staging, testing…);
-      * any online gateway is configured in a non-development environment without an explicit SAP_PAYMENT_EXPIRY_MINUTES."""
+      * any online gateway is configured in a non-development environment without an explicit SAP_PAYMENT_EXPIRY_MINUTES or an explicit
+        SAP_PAYMENT_RECONCILIATION_DAYS (neither period is fixed by AVFU, so neither may be guessed)."""
     code = configured_code()
     if code == "simulator" and _env() not in SIMULATOR_ENVIRONMENTS:
         raise RuntimeError(f"SAP_PAYMENT_GATEWAY=simulator is forbidden when ENVIRONMENT={_env()}. Refusing to start.")
     if code and _env() not in SIMULATOR_ENVIRONMENTS and settings.SAP_PAYMENT_EXPIRY_MINUTES is None:
         raise RuntimeError("An online payment gateway is configured but SAP_PAYMENT_EXPIRY_MINUTES is not set. Set it explicitly (5-10080) "
+                           "or unset SAP_PAYMENT_GATEWAY to keep online payment disabled. Refusing to start.")
+    if code and _env() not in SIMULATOR_ENVIRONMENTS and settings.SAP_PAYMENT_RECONCILIATION_DAYS is None:
+        raise RuntimeError("An online payment gateway is configured but SAP_PAYMENT_RECONCILIATION_DAYS is not set. Set it explicitly (1-365) "
                            "or unset SAP_PAYMENT_GATEWAY to keep online payment disabled. Refusing to start.")
 
 

@@ -10,6 +10,11 @@ ENVIRONMENTS = ("development", "test", "testing", "staging", "pilot", "productio
 SIMULATOR_ENVIRONMENTS = ("development", "test")
 # Deterministic default for the online-payment expiry in development/test ONLY. Pilot/production must configure it explicitly.
 DEV_DEFAULT_PAYMENT_EXPIRY_MINUTES = 30
+DEV_DEFAULT_RECONCILIATION_DAYS = 7   # development/test OPERATIONAL default only - NOT an AVFU policy decision
+_SAP_BOUNDS = {
+    "SAP_EXPIRY_WORKER_POLL_INTERVAL": (5, 3600), "SAP_EXPIRY_WORKER_BATCH_SIZE": (1, 200), "SAP_RECONCILIATION_INTERVAL_SECONDS": (60, 86400),
+    "SAP_RECONCILIATION_BATCH_SIZE": (1, 500), "SAP_GATEWAY_TIMEOUT_SECONDS": (1, 60), "SAP_GATEWAY_MAX_ATTEMPTS": (1, 5),
+}
 
 
 class Settings(BaseSettings):
@@ -59,8 +64,17 @@ class Settings(BaseSettings):
     # Online-payment expiry (minutes). AVFU has not specified one, so there is NO default outside development/test: in pilot/production
     # online payment stays disabled (and startup refuses a configured gateway) until this is set explicitly. Allowed range 5..10080.
     SAP_PAYMENT_EXPIRY_MINUTES: Optional[int] = None
-    SAP_EXPIRY_WORKER_POLL_INTERVAL: int = 60  # seconds between expiry-worker sweeps
-    SAP_EXPIRY_WORKER_BATCH_SIZE: int = 20     # payments examined per sweep
+    SAP_EXPIRY_WORKER_POLL_INTERVAL: int = 60  # seconds between expiry-worker sweeps (validated 5..3600)
+    SAP_EXPIRY_WORKER_BATCH_SIZE: int = 20     # payments examined per sweep (validated 1..200)
+    # Payment reconciliation (Phase 3). The lookback window (days) within which closed online payments are re-checked with the gateway
+    # and monitored. AVFU has NOT fixed this period: there is NO default outside development/test (development default 7 is an
+    # OPERATIONAL DEFAULT, not AVFU policy). Outside development/test an unset value disables reconciliation and, with a gateway
+    # configured, startup refuses. Allowed range 1..365.
+    SAP_PAYMENT_RECONCILIATION_DAYS: Optional[int] = None
+    SAP_RECONCILIATION_INTERVAL_SECONDS: int = 900   # how often the worker runs a reconciliation pass (validated 60..86400)
+    SAP_RECONCILIATION_BATCH_SIZE: int = 50          # closed payments re-checked with the gateway per pass (validated 1..500)
+    SAP_GATEWAY_TIMEOUT_SECONDS: int = 10            # per gateway network call (validated 1..60)
+    SAP_GATEWAY_MAX_ATTEMPTS: int = 2                # attempts per READ-ONLY status query (validated 1..5); checkout creation is never retried
     SAP_PUBLIC_RATE_LIMIT_PER_MINUTE: int = 120  # per client IP, for the public gateway callback/return endpoints (in-process limiter)
     SAP_OFFLINE_PAYMENT_INSTRUCTIONS: str = "" # shown to students verbatim; AVFU has not yet supplied the approved offline methods
     SAP_CALLBACK_MAX_BYTES: int = 65536        # hard cap on an incoming gateway callback body
@@ -85,6 +99,35 @@ class Settings(BaseSettings):
         if not 5 <= n <= 10080:
             raise ValueError("SAP_PAYMENT_EXPIRY_MINUTES must be between 5 and 10080 minutes")
         return n
+
+    @field_validator("SAP_PAYMENT_RECONCILIATION_DAYS", mode="before")
+    @classmethod
+    def _validate_reconciliation_days(cls, v):
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return None
+        try:
+            n = int(str(v).strip())
+        except ValueError:
+            raise ValueError("SAP_PAYMENT_RECONCILIATION_DAYS must be a whole number of days")
+        if not 1 <= n <= 365:
+            raise ValueError("SAP_PAYMENT_RECONCILIATION_DAYS must be between 1 and 365 days")
+        return n
+
+    @field_validator("SAP_EXPIRY_WORKER_POLL_INTERVAL", "SAP_EXPIRY_WORKER_BATCH_SIZE", "SAP_RECONCILIATION_INTERVAL_SECONDS",
+                     "SAP_RECONCILIATION_BATCH_SIZE", "SAP_GATEWAY_TIMEOUT_SECONDS", "SAP_GATEWAY_MAX_ATTEMPTS")
+    @classmethod
+    def _validate_sap_bounds(cls, v, info):
+        lo, hi = _SAP_BOUNDS[info.field_name]
+        if not lo <= v <= hi:
+            raise ValueError(f"{info.field_name} must be between {lo} and {hi} (got {v})")
+        return v
+
+    @property
+    def sap_reconciliation_days(self) -> Optional[int]:
+        """Effective lookback: the explicit setting; else a development/test OPERATIONAL default (not AVFU policy); else None (disabled)."""
+        if self.SAP_PAYMENT_RECONCILIATION_DAYS is not None:
+            return self.SAP_PAYMENT_RECONCILIATION_DAYS
+        return DEV_DEFAULT_RECONCILIATION_DAYS if self.ENVIRONMENT in SIMULATOR_ENVIRONMENTS else None
 
     @property
     def sap_payment_expiry_minutes(self) -> Optional[int]:

@@ -14,11 +14,44 @@ CANONICAL_STATUSES = (STATUS_SUCCESS, STATUS_FAILED, STATUS_PENDING, STATUS_CANC
 
 
 class GatewayError(Exception):
-    """Base class for gateway-boundary failures."""
+    """Base class for gateway-boundary failures. `kind` is the stable label stored in the attempt log; `transient` says whether a bounded
+    retry of a READ-ONLY query is reasonable. Adapters raise these (or let OSError / asyncio.TimeoutError escape: `client` classifies them).
+    Messages are never persisted (they could carry secrets); only `kind` and the class name are."""
+    kind = "error"
+    transient = False
 
 
 class GatewayNotConfigured(GatewayError):
     """No usable gateway is configured (or the gateway is a non-operational stub)."""
+    kind = "not_configured"
+
+
+class GatewayTimeout(GatewayError):
+    """The gateway did not answer within the configured timeout."""
+    kind = "timeout"
+    transient = True
+
+
+class GatewayConnectionError(GatewayError):
+    """The gateway could not be reached (DNS, TLS, refused, reset)."""
+    kind = "connection"
+    transient = True
+
+
+class GatewayServiceError(GatewayError):
+    """The gateway answered with a server-side failure / asked us to retry later (5xx, 'try again')."""
+    kind = "service_error"
+    transient = True
+
+
+class GatewayRejected(GatewayError):
+    """The gateway refused our request (authentication / configuration problem); retrying will not help."""
+    kind = "rejected"
+
+
+class GatewayProtocolError(GatewayError):
+    """The response was malformed, inconsistent with the request, or the adapter failed unexpectedly."""
+    kind = "malformed_response"
 
 
 class InvalidCallback(GatewayError):

@@ -396,6 +396,11 @@ async def teardown() -> None:
         files = [str(r[0]) for r in (await db.execute(text("select id from ams_sap_files where owner_student_id = ANY(:u) or uploaded_by = ANY(:u)"), {"u": u})).all()]
         pays = "select id from ams_sap_payments where student_id = ANY(:u)"
         steps = [
+            f"delete from ams_sap_reconciliation_findings where payment_id in ({pays})",
+            "delete from ams_sap_reconciliation_runs",
+            "delete from ams_sap_worker_heartbeat where worker like 'zztest%' or last_run_at >= :t0 or started_at >= :t0",
+            f"delete from ams_sap_gateway_attempts where payment_id in ({pays}) or (payment_id is null and attempted_at >= :t0)",
+            "delete from ams_sap_admission_reopenings where admission_id in (select id from ams_sap_semester_admissions where student_id = ANY(:u))",
             f"delete from ams_sap_payment_confirmations where payment_id in ({pays})",
             f"delete from ams_sap_payment_evidence_reviews where evidence_id in (select id from ams_sap_payment_evidence where payment_id in ({pays}))",
             f"delete from ams_sap_payment_evidence where payment_id in ({pays})",

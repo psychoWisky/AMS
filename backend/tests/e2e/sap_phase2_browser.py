@@ -182,7 +182,7 @@ def run():
         ref = s2.url.split("ref=")[1].split("&")[0]
         s2.goto(f"{FE}/sap/payments/return?ref={ref}&status=failed&paid=false"); s2.wait_for_selector("text=It will count once an administrator confirms it")
         check("a return URL claiming 'failed' is ignored; the server's status is shown", s2.get_by_text("It will count once an administrator confirms it.").count() == 1)
-        admin.keyboard.press("Escape"); admin.goto(f"{FE}/sap/admin/payments"); admin.wait_for_selector(f"tr:has-text('{D['stud2_name']}')")
+        admin.keyboard.press("Escape"); admin.goto(f"{FE}/sap/admin/payments"); admin.get_by_role("button", name="Online — awaiting confirmation").click(); admin.wait_for_selector(f"tr:has-text('{D['stud2_name']}')")
         admin.locator("tr", has_text=D["stud2_name"]).get_by_role("button", name="Open").click(); admin.wait_for_selector("text=Gateway verification")
         check("administrator sees the gateway verification details (signature, status query, amount, hash)", admin.get_by_text("Response hash").count() == 1 and admin.get_by_text("SIMULATED").count() >= 1)
         admin.get_by_role("button", name="Confirm payment").click(); admin.locator("[data-sonner-toast]", has_text="Payment confirmed.").first.wait_for(timeout=15000)
@@ -193,6 +193,16 @@ def run():
         admin.get_by_role("button", name="Confirm admission").click(); admin.locator("[data-sonner-toast]", has_text="Admission confirmed and progression advanced").first.wait_for(timeout=20000)
         st2 = probe()["stud2"]
         check("DB: second admission completed; progression advanced once", st2["admission"] == "completed" and st2["term_seq"] == 2 and st2["admission_progressions"] == 1, st2)
+
+        # ── Phase 3: reconciliation overview (no worker runs in this harness; reconciliation is run by the administrator) ──
+        admin.keyboard.press("Escape"); admin.goto(f"{FE}/sap/admin/payments"); admin.wait_for_selector("text=Payments by status")
+        check("admin payments opens on the overview: status counts, worker health and reconciliation panels", admin.get_by_text("Expiry worker").count() >= 1 and admin.get_by_text("Reconciliation", exact=True).count() >= 1)
+        check("no worker has reported in this harness, and the page says so (an unhealthy worker cannot go unnoticed)", admin.get_by_text("Never reported").count() >= 1)
+        admin.get_by_role("button", name="Run reconciliation now").click(); admin.locator("[data-sonner-toast]", has_text="Reconciliation finished").first.wait_for(timeout=30000)
+        admin.reload(); admin.wait_for_selector("text=Last pass:")
+        check("an administrator-triggered reconciliation pass ran and is shown (it credits nothing)", admin.get_by_text("Last pass:").count() == 1 and admin.get_by_text("never credits, refunds, reverses or confirms anything").count() >= 1)
+        admin.get_by_role("button", name="Reconciliation findings").click(); admin.wait_for_selector("text=Open reconciliation findings")
+        check("the findings queue renders (confirmed payments of finished admissions raise no finding)", admin.get_by_text("Open reconciliation findings").count() == 1)
 
         # ── portal isolation ──────────────────────────────────────────────────────────────────────────────
         stud.goto(f"{FE}/sap/admin/payments"); stud.wait_for_url(f"{FE}/sap/admin/login", timeout=20000)

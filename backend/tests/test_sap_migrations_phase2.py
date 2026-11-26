@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.config import settings
 from app.db.base import Base
 
-HEAD, BASE = "0059_sap_phase2_hardening", "0052_sap_security_spine"
+HEAD, BASE = "0060_sap_phase3_reconciliation", "0052_sap_security_spine"
 
 
 def alembic(*args, **env) -> subprocess.CompletedProcess:
@@ -46,7 +46,7 @@ async def t_loopback_database_and_clean_precondition():
     assert all(a[4][0] in ("127.0.0.1", "::1") for a in socket.getaddrinfo(u.hostname, u.port)), "not a loopback database"
     assert await rev() == HEAD
     inv = await inventory()
-    assert inv["tables"] == 27 and inv["functions"] == 21 and inv["triggers"] >= 26, inv
+    assert inv["tables"] == 32 and inv["functions"] == 21 and inv["triggers"] >= 26, inv
     assert await H.scalar("select sum(c) from (select count(*) c from ams_sap_payments union all select count(*) from ams_sap_semester_admissions union all select count(*) from ams_sap_student_profiles) x") == 0, "SAP tables must be empty for the empty-schema downgrade"
 
 
@@ -61,7 +61,7 @@ async def t_downgrade_to_0052_then_upgrade_again():
     assert r.returncode == 0, r.stderr[-500:]
     assert await rev() == HEAD
     inv = await inventory()
-    assert inv["tables"] == 27 and inv["functions"] == 21 and inv["triggers"] >= 26, inv
+    assert inv["tables"] == 32 and inv["functions"] == 21 and inv["triggers"] >= 26, inv
 
 
 async def t_0059_downgrade_and_upgrade_roundtrip():
@@ -126,7 +126,7 @@ async def t_downgrade_is_refused_over_populated_financial_data():
     assert r.returncode != 0 and "Refusing to downgrade: ams_sap_payment" in (r.stdout + r.stderr), (r.stdout + r.stderr)[-600:]
     assert await rev() == HEAD, "the failed downgrade was rolled back as a whole"
     inv = await inventory()
-    assert inv["tables"] == 27 and inv["triggers"] >= 26, "tables and the integrity triggers are still in place"
+    assert inv["tables"] == 32 and inv["triggers"] >= 26, "tables and the integrity triggers are still in place"
     r = alembic("downgrade", "0053_sap_academic_foundations")
     assert r.returncode != 0 and await rev() == HEAD
     r = alembic("downgrade", BASE)
@@ -166,7 +166,7 @@ async def t_purge_guard_is_the_only_delete_bypass():
 
 
 TESTS = [
-    ("precondition: disposable loopback database at 0059 with empty SAP tables", t_loopback_database_and_clean_precondition),
+    ("precondition: disposable loopback database at the current head with empty SAP tables", t_loopback_database_and_clean_precondition),
     ("downgrade to 0052 on empty tables, then upgrade again", t_downgrade_to_0052_then_upgrade_again),
     ("0059 downgrade/upgrade round trip; refuses an invalid environment", t_0059_downgrade_and_upgrade_roundtrip),
     ("migrated schema matches the models exactly", t_schema_matches_models),

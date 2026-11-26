@@ -11,7 +11,7 @@ import { Badge, Btn, Card, Empty, errToast, inputCls, Modal, RemarkDialog, Table
 const { api } = SAP_PORTALS.admin;
 
 interface Row { id: string; status: string; student: { name: string; roll: string | null } | null; window: { name: string } | null; target_term: string | null; clearance_status: string | null; obligation: { total: string; currency: string; status: string } | null; applied_at: string; decision_remark: string | null }
-interface Detail extends Row { obligation_lines: { code: string; name: string; amount: string }[]; payments: { id: string; method: string; status: string; amount: string; ref: string }[] }
+interface Detail extends Row { obligation_lines: { code: string; name: string; amount: string }[]; payments: { id: string; method: string; status: string; amount: string; ref: string }[]; reopen_count?: number; reopenings?: { seq: number; reopened_at: string; remark: string; rejected_at: string | null; rejection_remark: string | null }[] }
 
 const FILTERS = ["awaiting_confirmation", "applied", "clearance_approved", "needs_review", "completed", "rejected", "cancelled", ""] as const;
 
@@ -42,7 +42,7 @@ export default function AdmissionsPage() {
 
 function AdmissionModal({ id, onClose }: { id: string; onClose: () => void }) {
   const qc = useQueryClient();
-  const [dlg, setDlg] = useState<"reject" | "cancel" | null>(null);
+  const [dlg, setDlg] = useState<"reject" | "cancel" | "reopen" | null>(null);
   const d = useQuery<Detail>({ queryKey: ["sap", "admin", "admission", id], queryFn: async () => (await api.get(`/sap/admin/admissions/${id}`)).data });
   const refresh = () => qc.invalidateQueries({ queryKey: ["sap", "admin"] });
   const confirm = useMutation({
@@ -51,7 +51,7 @@ function AdmissionModal({ id, onClose }: { id: string; onClose: () => void }) {
     onError: (e) => { errToast(e, "Could not confirm the admission."); refresh(); },
   });
   const close = useMutation({
-    mutationFn: async ({ verb, remark }: { verb: "reject" | "cancel"; remark: string }) => (await api.post(`/sap/admin/admissions/${id}/${verb}`, { remark })).data,
+    mutationFn: async ({ verb, remark }: { verb: "reject" | "cancel" | "reopen"; remark: string }) => (await api.post(`/sap/admin/admissions/${id}/${verb}`, { remark })).data,
     onSuccess: () => { toast.success("Recorded."); refresh(); }, onError: (e) => errToast(e, "The action failed."),
   });
   const a = d.data;
@@ -76,10 +76,17 @@ function AdmissionModal({ id, onClose }: { id: string; onClose: () => void }) {
               <Btn tone="secondary" onClick={() => setDlg("cancel")}>Cancel admission</Btn>
             </div>
           )}
+          {a.status === "rejected" && (
+            <div className="mt-4 border border-amber-300 bg-amber-50 rounded-xl p-3 text-sm">
+              <p className="mb-2">This admission was rejected. A SAP Administrator may <b>reopen</b> it with a remark: the same admission continues (nothing is recreated, the fee and any payments are kept), the admission window must still be open and the student is re-checked.</p>
+              <Btn onClick={() => setDlg("reopen")}>Reopen admission</Btn>
+            </div>
+          )}
+          {a.reopenings && a.reopenings.length > 0 && (<><h4 className="font-semibold mt-4 mb-1">Reopening history</h4><ul className="text-sm list-disc pl-5">{a.reopenings.map((r) => <li key={r.seq}>#{r.seq} {fmtDate(r.reopened_at)} — “{r.remark}” (rejection {fmtDate(r.rejected_at)}: “{r.rejection_remark ?? "—"}”)</li>)}</ul></>)}
           <p className="text-xs text-gray-500 mt-3">Rejecting after a confirmed payment never reverses the payment; any refund is a separate, later workflow.</p>
         </>
       )}
-      {dlg && <RemarkDialog title={dlg === "reject" ? "Reject admission" : "Cancel admission"} prompt="Remark" confirmLabel={dlg === "reject" ? "Reject" : "Cancel admission"} onClose={() => setDlg(null)} onSubmit={(remark) => close.mutateAsync({ verb: dlg, remark })} />}
+      {dlg && <RemarkDialog title={dlg === "reject" ? "Reject admission" : dlg === "reopen" ? "Reopen rejected admission" : "Cancel admission"} prompt={dlg === "reopen" ? "Why is this rejected admission being reopened? (The window must be open and the student is re-validated; nothing is recreated.)" : "Remark"} confirmLabel={dlg === "reject" ? "Reject" : dlg === "reopen" ? "Reopen" : "Cancel admission"} onClose={() => setDlg(null)} onSubmit={(remark) => close.mutateAsync({ verb: dlg, remark })} />}
     </Modal>
   );
 }

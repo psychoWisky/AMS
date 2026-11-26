@@ -24,19 +24,20 @@ from datetime import timedelta
 from typing import Optional
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.sap import admission as adm_svc
 from app.core.sap import clearance
 from app.core.sap.common import need_remark, now
+from app.core.sap.gateways import client as gateway_client
 from app.core.sap.gateways import get_gateway
 from app.core.sap.gateways.base import CheckoutInstruction, CheckoutRequest, GatewayError, GatewayNotConfigured
 from app.core.sap.sap_audit import audit
 from app.models.sap import (
-    ADMISSION_TERMINAL, OPEN_PAYMENT_STATUSES, FeeObligation, GatewayVerification, Payment, PaymentConfirmation, PaymentStatusHistory,
-    SemesterAdmission,
+    ADMISSION_TERMINAL, DUPLICATE_REVIEW_REASONS, OPEN_PAYMENT_STATUSES, FeeObligation, GatewayVerification, Payment, PaymentConfirmation,
+    PaymentStatusHistory, SemesterAdmission,
 )
 
 _KEY_RE = re.compile(r"^[A-Za-z0-9_.:\-]{8,100}$")
@@ -160,10 +161,10 @@ async def initiate_online(db: AsyncSession, student, obligation_id, key: Optiona
 
     base = settings.SAP_PUBLIC_API_URL.rstrip("/")
     try:                                                                   # step 2: gateway call, no locks held
-        instruction = await gw.create_checkout(CheckoutRequest(
+        instruction = await gateway_client.create_checkout(gw, CheckoutRequest(       # timeout, NEVER retried (a retry could create a second order)
             merchant_order_ref=p.merchant_order_ref, amount=p.amount, currency=p.currency, description="AVFU semester fee",
             return_url=f"{base}/api/v1/sap/payments/return/{gw.code}?ref={p.merchant_order_ref}",
-            callback_url=f"{base}/api/v1/sap/payments/callback/{gw.code}"))
+            callback_url=f"{base}/api/v1/sap/payments/callback/{gw.code}"), payment_id=p.id)
     except GatewayError:
         locked = await lock_payment(db, p.id)
         if locked.status == "created":                                     # never overwrite a state set by a cancel/callback meanwhile
@@ -221,7 +222,7 @@ async def cancel(db: AsyncSession, student, payment_id) -> Payment:
         pid, ref, code = p.id, p.merchant_order_ref, p.gateway_code
         await db.commit()                                                  # release the lock before asking the gateway
         try:
-            st = await get_gateway(code).query_status(ref)
+            st = await gateway_client.query_status(get_gateway(code), ref, payment_id=pid, source="student")
         except (GatewayError, HTTPException):
             raise HTTPException(503, "The payment gateway could not be reached, so the payment cannot be cancelled right now. Please try again.")
         if st.status in ("success", "failed", "cancelled"):
@@ -289,7 +290,14 @@ async def confirm_payment_core(db: AsyncSession, admin, payment: Payment, *, bas
     payment.confirmed_at = conf.confirmed_at or now()
     ob.status, ob.paid_at = "paid", now()
     await db.flush()
-    adm = (await db.execute(select(SemesterAdmission).where(SemesterAdmission.id == ob.admission_id).with_for_update())).scalar_one()
+    # Any OTHER payment of this obligation that is held in review is now, by definition, money received for an obligation that is already
+    # paid: record that structured reason (never a state change, never a credit or refund - AVFU's refund policy is pending).
+    marked = (await db.execute(
+        update(Payment).where(Payment.obligation_id == ob.id, Payment.id != payment.id, Payment.status == "needs_review")
+        .values(review_reason="obligation_already_paid").execution_options(synchronize_session=False))).rowcount
+    if marked:
+        audit(db, admin, "payment.duplicate_flagged", "payment", payment.id, new={"obligation_id": ob.id, "other_payments_held": marked})
+    adm =(await db.execute(select(SemesterAdmission).where(SemesterAdmission.id == ob.admission_id).with_for_update())).scalar_one()
     await adm_svc.recompute_status(db, adm)
     audit(db, admin, "payment.confirm", "payment", payment.id, new={"basis": basis, "amount": payment.amount, "obligation_id": ob.id, "admission_status": adm.status})
     return conf
@@ -316,21 +324,44 @@ async def confirm_online(db: AsyncSession, admin, payment_id, remark: Optional[s
 
 
 async def resolve_needs_review(db: AsyncSession, admin, payment_id, decision: str, remark: Optional[str]) -> Payment:
-    """Resolve a payment held for review: `reinstate` (only if the latest gateway verification was accepted), `fail` or `cancel`."""
+    """SAP Administrator's handling of a payment held for review. A remark is mandatory for EVERY decision and every one is audited.
+
+    * `note`      - record a review note; the payment stays in review (the only decision available for a DUPLICATE payment);
+    * `reinstate` - only an online payment whose latest gateway verification was accepted, whose obligation is still payable and that has no
+                    competing open payment; it becomes `gateway_verified` and still needs the administrator's separate confirmation;
+    * `fail` / `cancel` - close the payment as failed / cancelled.
+
+    DUPLICATE payments (reason `duplicate_payment` / `obligation_already_paid`, or ANY payment whose obligation is already paid) are
+    money received for an obligation that another payment already settled. AVFU has not decided how such money is returned, so the
+    system neither credits it, nor refunds it, nor lets an administrator label it failed/cancelled (that would misdescribe money that
+    was received): it stays in review, evidence preserved, with administrator notes, until the approved refund/reversal workflow exists."""
     remark = need_remark(remark, "A remark")
+    if decision not in ("note", "reinstate", "fail", "cancel"):
+        raise HTTPException(422, "Decision must be note, reinstate, fail or cancel.")
     p = await lock_payment(db, payment_id)
     if p.status != "needs_review":
         raise HTTPException(409, "The payment is not awaiting review.")
+    ob_status = (await db.execute(select(FeeObligation.status).where(FeeObligation.id == p.obligation_id))).scalar_one()
+    duplicate = p.review_reason in DUPLICATE_REVIEW_REASONS or ob_status == "paid"
+    if decision == "note":
+        audit(db, admin, "payment.review_note", "payment", p.id, new={"status": p.status, "review_reason": p.review_reason}, meta={"remark": remark})
+        return p
+    if duplicate:
+        raise HTTPException(409, "This payment was received for a fee that is already paid. It stays in manual review until AVFU's refund/reversal "
+                                 "policy is in place; it cannot be reinstated, failed or cancelled. Add a review note instead.")
     if decision == "reinstate":
         v = (await db.execute(select(GatewayVerification).where(GatewayVerification.payment_id == p.id).order_by(GatewayVerification.verified_at.desc()).limit(1))).scalar_one_or_none()
         if p.method != "online" or v is None or v.outcome != "accepted":
             raise HTTPException(409, "Only an online payment whose latest gateway verification was accepted can be reinstated.")
+        if ob_status != "issued":
+            raise HTTPException(409, "The fee is no longer payable, so this payment cannot be reinstated.")
+        competing = (await db.execute(select(Payment.id).where(Payment.obligation_id == p.obligation_id, Payment.id != p.id, Payment.status.in_(OPEN_PAYMENT_STATUSES)))).first()
+        if competing:
+            raise HTTPException(409, "Another payment for this fee is open; resolve it before reinstating this one.")
         await record_transition(db, p, "gateway_verified", "admin", admin.id, remark)
         p.verified_at = now()                                              # the administrator's reinstatement is the (explicit) verification
         p.expires_at = None                                                # a reviewed, reinstated payment is no longer subject to the attempt deadline
-    elif decision in ("fail", "cancel"):
-        await record_transition(db, p, "failed" if decision == "fail" else "cancelled", "admin", admin.id, remark)
     else:
-        raise HTTPException(422, "Decision must be reinstate, fail or cancel.")
-    audit(db, admin, "payment.resolve_review", "payment", p.id, new={"decision": decision, "status": p.status}, meta={"remark": remark})
+        await record_transition(db, p, "failed" if decision == "fail" else "cancelled", "admin", admin.id, remark)
+    audit(db, admin, "payment.resolve_review", "payment", p.id, new={"decision": decision, "status": p.status, "review_reason": p.review_reason}, meta={"remark": remark})
     return p

@@ -45,6 +45,30 @@ async def _own_admission(db: AsyncSession, user: User, admission_id) -> Semester
     return a
 
 
+_MSG = {
+    "created": "Your online payment is being started. Do not start another payment for this fee.",
+    "initiated": "Your online payment is in progress. Complete it at the payment gateway, then return here. Do not pay again for this fee.",
+    "pending": "The payment gateway has not finished processing your payment yet. Do not pay again; this page updates after the gateway reports back.",
+    "gateway_verified": "The payment gateway has reported your payment. It is NOT final until a SAP administrator confirms it; you do not need to pay again.",
+    "needs_review": "Your payment is under review by the SAP administrator. Please do NOT make another payment for this fee until the review is finished.",
+    "expired": "This payment attempt expired. If money was deducted from your account, do not worry and do not pay again yet: it is checked with the gateway and held for administrator review. Otherwise you may start a new payment.",
+    "failed": "This payment attempt did not succeed. If money was deducted, it will be checked with the gateway and held for review. You may start a new payment.",
+    "cancelled": "This payment attempt was cancelled. You may start a new payment if the fee is still due.",
+    "confirmed": "Your payment has been confirmed by the SAP administrator. Your semester admission itself is confirmed separately by the administrator.",
+    "awaiting_evidence": "Upload the proof of your payment. The payment is not recorded until the administrator verifies it.",
+    "awaiting_offline_review": "Your payment proof has been submitted and is waiting for the administrator to verify it.",
+    "rejected": "The administrator could not accept this payment proof. See the remark and contact the administrator.",
+}
+
+
+def student_message(p: Payment) -> str:
+    """Plain-language state for the student. Never says 'paid'/'successful' before the administrator's confirmation."""
+    if p.status == "needs_review" and p.review_reason in ("duplicate_payment", "obligation_already_paid"):
+        return ("A payment was received for a fee that is already paid. It is being reviewed by the SAP administrator; "
+                "please do NOT make any further payment and contact the administrator if you have questions.")
+    return _MSG.get(p.status, "")
+
+
 async def _payment_view(db: AsyncSession, p: Payment) -> dict:
     ev_list = []
     latest_remark = None
@@ -61,7 +85,8 @@ async def _payment_view(db: AsyncSession, p: Payment) -> dict:
     elif p.status == "gateway_verified":
         display = "verified_awaiting_confirmation"
     return {"id": str(p.id), "ref": p.merchant_order_ref, "method": p.method, "status": p.status, "display_status": display, "amount": str(p.amount), "currency": p.currency,
-            "is_simulated": p.is_simulated, "created_at": _iso(p.created_at), "expires_at": _iso(p.expires_at), "can_cancel": payments.student_can_cancel(p), "confirmed_at": _iso(p.confirmed_at), "evidence": ev_list, "latest_remark": latest_remark}
+            "is_simulated": p.is_simulated, "created_at": _iso(p.created_at), "expires_at": _iso(p.expires_at), "can_cancel": payments.student_can_cancel(p), "confirmed_at": _iso(p.confirmed_at), "evidence": ev_list, "latest_remark": latest_remark,
+            "message": student_message(p), "can_retry": p.status in ("failed", "cancelled", "expired", "rejected"), "under_review": p.status == "needs_review"}
 
 
 async def _admission_view(db: AsyncSession, a: SemesterAdmission) -> dict:

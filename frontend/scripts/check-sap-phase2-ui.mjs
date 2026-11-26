@@ -162,6 +162,30 @@ const src = Object.fromEntries(files.map((f) => [f.split(path.sep).join("/"), re
   ok("admin pages call the right endpoints; remarks and attestation are enforced in the UI; two-person and confirmation rules are reflected");
 }
 
+{ // Phase 3: payment reconciliation, duplicate-payment review, reopening - helpers and wiring
+  const fmt = await import(pathToFileURL(path.join(root, "lib", "sap", "format.ts")).href);
+  assert.equal(fmt.REVIEW_REASON_LABEL.duplicate_payment, "Duplicate payment (fee already paid)");
+  for (const k of ["gateway_unresolved", "verification_error", "unprocessed_callback", "late_success", "amount_or_reference_mismatch", "duplicate_payment", "manual_review", "verified_unconfirmed", "confirmed_not_admitted"])
+    assert.ok(fmt.FINDING_KIND_LABEL[k], `finding label ${k}`);
+  assert.equal(fmt.ATTEMPT_OUTCOME_LABEL.timeout, "gateway timed out");
+  assert.equal(fmt.ageOf(null), "—");
+  assert.equal(fmt.ageOf("2026-01-01T00:00:00Z", Date.parse("2026-01-01T05:30:00Z")), "5 h");
+  assert.equal(fmt.ageOf("2026-01-01T00:00:00Z", Date.parse("2026-01-04T00:00:00Z")), "3 d");
+  const pay = strip(read("app", "sap", "admin", "(portal)", "payments", "page.tsx"));
+  assert.ok(pay.includes("/sap/admin/payments-overview") && pay.includes("/sap/admin/reconciliation/findings") && pay.includes("/sap/admin/reconciliation/run"), "reconciliation endpoints");
+  assert.ok(/decision: "note"/.test(pay) && /!p\.is_duplicate/.test(pay), "a duplicate payment offers review notes only (no reinstate / fail / cancel)");
+  assert.ok(/resolve-note/.test(pay) && /RemarkDialog/.test(pay), "review notes use the mandatory-remark dialog");
+  assert.ok(/never credits, refunds, reverses or confirms/.test(read("app", "sap", "admin", "(portal)", "payments", "page.tsx")), "the page states what reconciliation does not do");
+  assert.ok(/not a failed payment|not failed payments/.test(read("app", "sap", "admin", "(portal)", "payments", "page.tsx")), "gateway outages are distinguished from failed payments");
+  assert.ok(/degraded: "Running, but the last cycle was not fully healthy"/.test(pay) && /last fully healthy cycle/.test(pay), "a degraded worker cycle is shown as degraded, with the last fully healthy cycle");
+  const adm = strip(read("app", "sap", "admin", "(portal)", "admissions", "page.tsx"));
+  assert.ok(/a\.status === "rejected"/.test(adm) && /verb: dlg/.test(adm) && /"reopen"/.test(adm), "reopen is offered only for a rejected admission and uses the remark dialog");
+  const stu = strip(read("app", "sap", "(student)", "admission", "[id]", "page.tsx")) + strip(read("app", "sap", "(student)", "payments", "return", "page.tsx"));
+  assert.ok(/p\.message/.test(stu), "student payment states come from the server's plain-language message");
+  assert.ok(!/(payment (was )?successful|payment (is )?complete)/i.test(stu), "the student UI never claims success before the administrator's confirmation");
+  ok("Phase 3: reconciliation overview, findings, duplicate-payment review (notes only), reopening, student messages");
+}
+
 { // no placeholder controls
   for (const [name, s] of Object.entries(src)) {
     if (!name.startsWith("app/sap/") && !name.startsWith("components/sap/")) continue;

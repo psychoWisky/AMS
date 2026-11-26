@@ -388,7 +388,7 @@ async def _seed_sap() -> None:
         AdmissionEligibility, AdmissionWindow, Batch, BatchCorrection, ClearanceCase, ClearanceFormTemplate, ClearanceReview, ClearanceSubmission,
         FeeComponent, FeeObligation, FeeObligationLine, FeeStructure, FeeStructureLine, GatewayVerification, Payment, PaymentConfirmation,
         PaymentEvent, PaymentEvidence, PaymentEvidenceReview, PaymentStatusHistory, ProgrammeStructure, ProgrammeTerm, SapFile, SemesterAdmission,
-        StudentProfile, StudentProgression,
+        StudentProfile, StudentProgression, GatewayAttempt, ReconciliationFinding, ReconciliationRun, WorkerHeartbeat, AdmissionReopening,
     )
     from app.models.user import College, Program, User, UserRole
 
@@ -449,6 +449,12 @@ async def _seed_sap() -> None:
         ev = await add(PaymentEvent(payment_id=pay.id, gateway_code="simulator", source="callback", event_kind="callback_success", signature_state="valid", dedupe_key="d" * 64))
         await add(PaymentStatusHistory(payment_id=pay.id, from_status=None, to_status="awaiting_evidence", actor_type="student", event_id=ev.id))
         await add(GatewayVerification(payment_id=pay.id, event_id=ev.id, status_query_status="success", outcome="accepted"))
+        # Phase 3 (migration 0060) tables
+        await add(GatewayAttempt(payment_id=pay.id, gateway_code="simulator", kind="status_query", outcome="ok"))
+        await add(ReconciliationFinding(payment_id=pay.id, kind="manual_review"))
+        await add(ReconciliationRun(lookback_days=7, status="completed"))
+        await add(WorkerHeartbeat(worker="sap_expiry_worker"))
+        await add(AdmissionReopening(admission_id=adm.id, seq=1, reopened_by=admin.id, remark="seed", previous_status="rejected", new_status="applied"))
         # the progression <-> admission cycle: a completed admission and the progression row that points back at it
         adm.status = "awaiting_confirmation"
         await db.flush()
@@ -510,7 +516,7 @@ async def _counts() -> dict:
 async def t_dry_run_reports_plan_without_modifying_data():
     before = await _counts()
     sap_before = await _sap_counts()
-    assert len(sap_before) == 27 and all(n >= 1 for n in sap_before.values()), sap_before   # 26 data tables + the environment marker
+    assert len(sap_before) == 32 and all(n >= 1 for n in sap_before.values()), sap_before   # 31 data tables + the environment marker
     r = _run_script(["--dry-run"])
     assert r.returncode == 0, r.stdout + r.stderr
     assert "PRODUCTION DATABASE CLEANUP" in r.stdout
@@ -591,7 +597,7 @@ async def t_full_cleanup_preserves_superadmin_and_roles_and_removes_operational_
     sap_after = await _sap_counts()
     marker = sap_after.pop("ams_sap_environment")
     assert marker == 1, "the SAP environment marker is configuration and must be PRESERVED by the cleanup"
-    assert len(sap_after) == 26 and all(n == 0 for n in sap_after.values()), f"SAP tables not empty after cleanup: {sap_after}"
+    assert len(sap_after) == 31 and all(n == 0 for n in sap_after.values()), f"SAP tables not empty after cleanup: {sap_after}"
 
     counts = await _counts()
     assert counts["ams_users"] == 1, counts

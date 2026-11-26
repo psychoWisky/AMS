@@ -1,7 +1,9 @@
 """Server-side verification of ONLINE payments.
 
-KNOWN LIMIT (reviewed, L1): the gateway status query is made BEFORE any row lock is taken (`verify_payment`), so a slow real gateway never
-holds a payment lock; only the short apply step is locked. A callback is handled in its own request, so a slow gateway delays only that call.
+GATEWAY I/O NEVER HOLDS A PAYMENT LOCK (Phase 3): the status query (`fetch_status`, via the guarded client: timeout, bounded read-only
+retry, response validation, attempt log) is made BEFORE any row lock is taken, in the verification path AND in the callback path; only the
+short apply step (`apply_status`) is locked. A gateway outage raises `GatewayUnavailable` (HTTP 503): nothing is changed, the payment stays
+as it was, and the failed attempt is on record in `ams_sap_gateway_attempts` (so an outage is distinguishable from a failed payment).
 
 A browser return, a client-side message or even an authenticated callback is only a HINT to go and verify: payment status never comes
 from them. Verification = (callbacks) cryptographic signature check by the gateway adapter, then ALWAYS an authoritative server-to-server
@@ -25,15 +27,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.sap import payments
 from app.core.sap.common import now
+from app.core.sap.gateways import client as gateway_client
 from app.core.sap.gateways import get_gateway, simulator_allowed
 from app.core.sap.gateways.base import (
-    GatewayNotConfigured, InvalidCallback, STATUS_CANCELLED, STATUS_FAILED, STATUS_PENDING, STATUS_SUCCESS, STATUS_UNKNOWN,
+    GatewayError, GatewayNotConfigured, GatewayStatus, InvalidCallback, STATUS_CANCELLED, STATUS_FAILED, STATUS_PENDING, STATUS_SUCCESS, STATUS_UNKNOWN,
 )
 from app.core.sap.sap_audit import audit
-from app.models.sap import GatewayVerification, Payment, PaymentEvent
+from app.models.sap import FeeObligation, GatewayVerification, Payment, PaymentEvent, PaymentStatusHistory
 
 _MIN_VERIFY_INTERVAL_SECONDS = 5
+_IN_FLIGHT = ("created", "initiated", "pending")
+_CLOSED_ONLINE = ("expired", "failed", "cancelled")
 security_log = logging.getLogger("sap.security")
+
+
+class GatewayUnavailable(HTTPException):
+    """The gateway could not give an authoritative answer (timeout, connection, service error, malformed response, not configured).
+    Nothing was changed. `kind` is the attempt-log label; callers that can retry later (worker, reconciliation) catch this specifically."""
+
+    def __init__(self, kind: str = "error") -> None:
+        super().__init__(503, "The payment gateway could not be reached or gave no usable answer. Nothing was changed; please try again shortly.")
+        self.kind = kind
 
 
 def _sha(*parts: str) -> str:
@@ -62,7 +76,9 @@ async def _set_outcome(db: AsyncSession, event_id, outcome: str, payment_id=None
 
 async def process_callback(db: AsyncSession, gateway_code: str, raw_body: bytes, headers: Mapping[str, str], query: Mapping[str, str]) -> dict:
     """Handle a gateway callback end-to-end and COMMIT. Raises HTTPException(404) for an unknown gateway and (400) for anything that
-    fails authentication — with a generic message that reveals nothing."""
+    fails authentication - with a generic message that reveals nothing. If the authoritative status query then fails (outage) the
+    authenticated callback is kept as an UNPROCESSED event (outcome NULL; reconciliation reports it) and 503 is returned so the gateway
+    retries; a retry of the same body is processed normally (an unprocessed event is not a duplicate)."""
     try:
         gw = get_gateway(gateway_code)
     except GatewayNotConfigured:
@@ -74,7 +90,7 @@ async def process_callback(db: AsyncSession, gateway_code: str, raw_body: bytes,
         raise HTTPException(404, "Not found.")
     except InvalidCallback:
         # NOT persisted: anyone can send unauthenticated bodies, so storing each one would let a stranger grow the event table without bound.
-        # Only an operational log line (hash prefix, size, gateway — never the body) is written; the endpoint's rate limiter bounds even that.
+        # Only an operational log line (hash prefix, size, gateway - never the body) is written; the endpoint's rate limiter bounds even that.
         security_log.warning("rejected gateway callback: authentication failed gateway=%s body_sha256=%s bytes=%d", gw.code, raw_sha[:16], len(raw_body))
         raise HTTPException(400, "Invalid callback.")
     pay = (await db.execute(select(Payment).where(Payment.merchant_order_ref == note.merchant_order_ref))).scalar_one_or_none()
@@ -92,24 +108,40 @@ async def process_callback(db: AsyncSession, gateway_code: str, raw_body: bytes,
         await _set_outcome(db, eid, "rejected_gateway_mismatch")
         await db.commit()
         raise HTTPException(400, "Invalid callback.")
+    pid, ref = pay.id, pay.merchant_order_ref
+    # An already-PROCESSED replay needs no gateway call at all.
+    prior = (await db.execute(select(PaymentEvent.outcome).where(PaymentEvent.dedupe_key == key))).scalar_one_or_none()
+    if prior is not None:
+        await db.commit()
+        return {"outcome": "duplicate"}
+    # Authoritative query BEFORE any lock (a slow gateway never holds the payment row). The callback itself is only a hint.
+    try:
+        _p0, st = await fetch_status(db, pid, source="gateway")
+    except GatewayUnavailable:
+        await db.rollback()
+        eid, _n = await record_event(db, gateway_code=gw.code, source="callback", kind=f"callback_{note.status}", ref=ref, payload=dict(note.sanitized),
+                                     raw_sha256=raw_sha, signature_state="valid", dedupe_key=key, payment_id=pid)
+        await db.commit()                                      # kept UNPROCESSED (outcome NULL): reconciliation reports it, a retry re-processes it
+        raise
     # Lock the payment BEFORE inserting the event: the event's foreign key takes a shared lock on the payment row, and two concurrent
     # callbacks that each held it would then deadlock trying to lock the row exclusively. Callbacks for one payment are serialized here.
-    await payments.lock_payment(db, pay.id)
-    eid, created = await record_event(db, gateway_code=gw.code, source="callback", kind=f"callback_{note.status}", ref=pay.merchant_order_ref,
-                                      payload=dict(note.sanitized), raw_sha256=raw_sha, signature_state="valid", dedupe_key=key, payment_id=pay.id)
+    await payments.lock_payment(db, pid)
+    eid, created = await record_event(db, gateway_code=gw.code, source="callback", kind=f"callback_{note.status}", ref=ref, payload=dict(note.sanitized),
+                                      raw_sha256=raw_sha, signature_state="valid", dedupe_key=key, payment_id=pid)
     if not created:
         prior = (await db.execute(select(PaymentEvent.outcome).where(PaymentEvent.id == eid))).scalar_one()
-        if prior is not None:                                   # an already-processed replay: nothing to do
+        if prior is not None:                                   # an already-processed replay (a concurrent twin won): nothing to do
             await db.commit()
             return {"outcome": "duplicate"}
-    outcome = await verify_payment(db, pay.id, event_id=eid, signature_valid=True, actor_type="gateway")
+    outcome = await apply_status(db, pid, st, event_id=eid, signature_valid=True, actor_type="gateway")
     await _set_outcome(db, eid, outcome)
     await db.commit()
     return {"outcome": outcome}
 
 
-async def verify_payment(db: AsyncSession, payment_id, *, event_id=None, signature_valid: Optional[bool] = None, actor_type: str = "system") -> str:
-    """Ask the gateway for the AUTHORITATIVE status and apply it (does not commit). Returns an outcome label."""
+async def fetch_status(db: AsyncSession, payment_id, *, source: str = "system") -> tuple[Payment, GatewayStatus]:
+    """The gateway half of a verification: NO row lock is held. Raises `GatewayUnavailable` (nothing changed) when the gateway gave no usable
+    answer, HTTPException 404/503 for a payment that cannot be verified here."""
     p0 = (await db.execute(select(Payment).where(Payment.id == payment_id))).scalar_one_or_none()
     if p0 is None or p0.method != "online":
         raise HTTPException(404, "Online payment not found.")
@@ -119,7 +151,36 @@ async def verify_payment(db: AsyncSession, payment_id, *, event_id=None, signatu
         gw = get_gateway(p0.gateway_code)
     except GatewayNotConfigured:
         raise HTTPException(503, "The payment gateway is not available.")
-    st = await gw.query_status(p0.merchant_order_ref)           # network I/O happens BEFORE any row lock is taken
+    try:
+        st = await gateway_client.query_status(gw, p0.merchant_order_ref, payment_id=p0.id, source=source)
+    except GatewayError as exc:
+        raise GatewayUnavailable(exc.kind)
+    return p0, st
+
+
+async def verify_payment(db: AsyncSession, payment_id, *, event_id=None, signature_valid: Optional[bool] = None, actor_type: str = "system") -> str:
+    """Ask the gateway for the AUTHORITATIVE status and apply it (does not commit). Returns an outcome label."""
+    _p0, st = await fetch_status(db, payment_id, source=actor_type)
+    return await apply_status(db, payment_id, st, event_id=event_id, signature_valid=signature_valid, actor_type=actor_type)
+
+
+async def _adjudicated(db: AsyncSession, payment_id) -> bool:
+    """True when an ADMINISTRATOR has already resolved this payment out of review (needs_review -> failed / cancelled). Called under the
+    payment's row lock, so it cannot race with the administrator's own resolution (which takes the same lock)."""
+    return (await db.execute(select(PaymentStatusHistory.id).where(
+        PaymentStatusHistory.payment_id == payment_id, PaymentStatusHistory.from_status == "needs_review",
+        PaymentStatusHistory.actor_type == "admin", PaymentStatusHistory.to_status.in_(("failed", "cancelled"))).limit(1))).first() is not None
+
+
+async def _to_review(db: AsyncSession, p: Payment, reason: str, why: str, actor_type: str, event_id, audit_reason: str) -> None:
+    p.review_reason = reason
+    await payments.record_transition(db, p, "needs_review", "gateway" if actor_type == "gateway" else actor_type, None, why, event_id)
+    audit(db, None, "payment.needs_review", "payment", p.id, new={"reason": reason, "detail": audit_reason}, actor_kind="SYSTEM")
+
+
+async def apply_status(db: AsyncSession, payment_id, st: GatewayStatus, *, event_id=None, signature_valid: Optional[bool] = None, actor_type: str = "system") -> str:
+    """The locked half of a verification: apply an authoritative `GatewayStatus` to the payment (does not commit). Idempotent and
+    monotonic - terminal/verified states never move backwards; contradictions go to `needs_review` with a structured reason."""
     p = await payments.lock_payment(db, payment_id)
     p.last_verify_attempt_at = now()
     cur = p.status
@@ -131,7 +192,7 @@ async def verify_payment(db: AsyncSession, payment_id, *, event_id=None, signatu
         return "expired"
 
     if st.status == STATUS_UNKNOWN:
-        if expired and cur in ("created", "initiated", "pending"):
+        if expired and cur in _IN_FLIGHT:
             return await expire()
         await db.flush()
         return "unknown"
@@ -144,31 +205,60 @@ async def verify_payment(db: AsyncSession, payment_id, *, event_id=None, signatu
         return v
 
     if st.status == STATUS_SUCCESS:
-        amount_ok = st.amount is not None and st.amount == p.amount and (st.currency or "") == p.currency
-        record("accepted" if amount_ok else "mismatch")
+        amount_ok = st.amount is not None and st.amount == p.amount
+        currency_ok = (st.currency or "") == p.currency
+        ref_conflict = False
+        ref_ok = True
+        if st.gateway_txn_ref:
+            if p.gateway_txn_ref is not None:
+                ref_ok = st.gateway_txn_ref == p.gateway_txn_ref
+            else:                                              # the reference is recorded once; another payment of this gateway may not own it
+                ref_conflict = (await db.execute(select(Payment.id).where(
+                    Payment.gateway_code == p.gateway_code, Payment.gateway_txn_ref == st.gateway_txn_ref, Payment.id != p.id))).first() is not None
+        all_ok = amount_ok and currency_ok and ref_ok and not ref_conflict
+        record("accepted" if all_ok else "mismatch")
         await db.flush()
-        if cur in ("gateway_verified", "confirmed"):
+        if cur == "confirmed":
+            return "duplicate_success"
+        if cur == "gateway_verified":
+            if not all_ok:                                     # verified earlier, but the gateway now disagrees with what was verified
+                await _to_review(db, p, "gateway_contradiction", "gateway reports different amount, currency or transaction reference for a verified payment",
+                                 actor_type, event_id, "contradiction after verification")
+                return "contradiction"
             return "duplicate_success"
         if cur == "needs_review":
             return "already_in_review"
-        if expired and cur in ("created", "initiated", "pending"):
-            # A success that arrives after the deadline is NEVER treated as an ordinary verified payment: the verification evidence above is
-            # kept, nothing is credited, and an administrator decides (money may have been received).
-            if cur == "created":
-                await payments.record_transition(db, p, "initiated", "system", None, "gateway activity before checkout was recorded", event_id)
-            await payments.record_transition(db, p, "needs_review", "gateway" if actor_type == "gateway" else actor_type, None, "success reported after the payment expired", event_id)
-            audit(db, None, "payment.needs_review", "payment", p.id, new={"reason": "late success after expiry"}, actor_kind="SYSTEM")
-            return "late_success_after_expiry"
-        if cur in ("failed", "cancelled", "expired"):
-            await payments.record_transition(db, p, "needs_review", "gateway" if actor_type == "gateway" else actor_type, None, "success reported after the payment was closed", event_id)
-            audit(db, None, "payment.needs_review", "payment", p.id, new={"reason": "late success"}, actor_kind="SYSTEM")
-            return "late_success_review"
+        if cur in _CLOSED_ONLINE and await _adjudicated(db, p.id):
+            # An administrator already decided this payment (review -> failed/cancelled). A further success report - even one with a different
+            # body - is NOT allowed to pull it back into review: the verification evidence recorded above and the callback event are kept,
+            # the payment state is untouched, and the audit log shows the late report. (Payments nobody has adjudicated still go to review.)
+            audit(db, None, "payment.callback_after_adjudication", "payment", p.id,
+                  new={"status": cur, "gateway_outcome": "accepted" if all_ok else "mismatch"}, actor_kind="SYSTEM")
+            return "ignored_adjudicated"
+        ob_status = (await db.execute(select(FeeObligation.status).where(FeeObligation.id == p.obligation_id))).scalar_one()
+        already_paid = ob_status == "paid"
+
+        def mismatch_reason() -> str:
+            return "amount_mismatch" if not amount_ok else "currency_mismatch" if not currency_ok else "transaction_reference_conflict" if ref_conflict else "transaction_reference_mismatch"
+
         if cur == "created":
             await payments.record_transition(db, p, "initiated", "system", None, "gateway activity before checkout was recorded", event_id)
             cur = "initiated"
-        if not amount_ok:
-            await payments.record_transition(db, p, "needs_review", actor_type, None, "gateway amount or currency differs from the obligation", event_id)
-            audit(db, None, "payment.needs_review", "payment", p.id, new={"reason": "amount/currency mismatch"}, actor_kind="SYSTEM")
+        if already_paid:
+            # The obligation is ALREADY PAID (another payment was confirmed): this money is never credited and never auto-refunded. It waits
+            # in manual review (refund policy pending AVFU), evidence preserved.
+            await _to_review(db, p, "duplicate_payment", "success reported for an obligation that was already paid", actor_type, event_id, "obligation already paid")
+            return "duplicate_payment"
+        if expired and cur in _IN_FLIGHT:
+            # A success that arrives after the deadline is NEVER treated as an ordinary verified payment: the verification evidence above is
+            # kept, nothing is credited, and an administrator decides (money may have been received).
+            await _to_review(db, p, "late_success_after_expiry", "success reported after the payment expired", actor_type, event_id, "late success after expiry")
+            return "late_success_after_expiry"
+        if cur in _CLOSED_ONLINE:
+            await _to_review(db, p, "late_success_after_close", "success reported after the payment was closed", actor_type, event_id, "late success")
+            return "late_success_review"
+        if not all_ok:
+            await _to_review(db, p, mismatch_reason(), "gateway amount, currency or transaction reference differs from the payment", actor_type, event_id, "mismatch")
             return "mismatch"
         if st.gateway_txn_ref and p.gateway_txn_ref is None:
             p.gateway_txn_ref = st.gateway_txn_ref
@@ -182,16 +272,16 @@ async def verify_payment(db: AsyncSession, payment_id, *, event_id=None, signatu
         record("not_success")
         await db.flush()
         target = "failed" if st.status == STATUS_FAILED else "cancelled"
-        if cur in ("created", "initiated", "pending"):
+        if cur in _IN_FLIGHT:
             await payments.record_transition(db, p, target, actor_type, None, f"gateway reports {st.status}", event_id)
             return target
         if cur == "gateway_verified":
-            await payments.record_transition(db, p, "needs_review", actor_type, None, f"gateway now reports {st.status} for a verified payment", event_id)
+            await _to_review(db, p, "gateway_contradiction", f"gateway now reports {st.status} for a verified payment", actor_type, event_id, f"gateway now reports {st.status}")
             return "contradiction"
         return "ignored_stale"
 
     if st.status == STATUS_PENDING:
-        if expired and cur in ("created", "initiated", "pending"):
+        if expired and cur in _IN_FLIGHT:
             return await expire()
         if cur == "initiated":
             await payments.record_transition(db, p, "pending", actor_type, None, "gateway reports pending", event_id)
@@ -202,11 +292,12 @@ async def verify_payment(db: AsyncSession, payment_id, *, event_id=None, signatu
     return "ignored"
 
 
-async def verify_on_demand(db: AsyncSession, payment_id, actor_type: str = "system", force: bool = False) -> Optional[str]:
-    """Re-verify an in-flight online payment (student status poll, browser return, reconcile, admin button). Rate limited unless forced.
-    Commits. Returns the outcome, or None when skipped."""
+async def verify_on_demand(db: AsyncSession, payment_id, actor_type: str = "system", force: bool = False, states=_IN_FLIGHT) -> Optional[str]:
+    """Re-verify an online payment (student status poll, browser return, expiry worker, reconciliation, admin button). Only payments whose
+    status is in `states` (default: in flight) are touched. Rate limited unless forced. Commits. Returns the outcome, or None when
+    skipped. Raises `GatewayUnavailable` when the gateway gave no usable answer (nothing changed)."""
     p = (await db.execute(select(Payment).where(Payment.id == payment_id))).scalar_one_or_none()
-    if p is None or p.method != "online" or p.status not in ("created", "initiated", "pending"):
+    if p is None or p.method != "online" or p.status not in states:
         return None
     last = p.last_verify_attempt_at
     if not force and last is not None and (now() - last).total_seconds() < _MIN_VERIFY_INTERVAL_SECONDS:

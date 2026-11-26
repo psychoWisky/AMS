@@ -3,7 +3,7 @@
 Online: gateway verification is automatic and server-side, but only THIS administrator action (`/payments/{id}/confirm`) confirms the
 payment. Offline: `/payments/{id}/offline-review` verifies the proof against institutional records AND confirms in one action.
 Every route requires a SAP-scoped SAP Administrator session."""
-from datetime import date
+from datetime import date, timedelta
 from typing import List, Optional
 from uuid import UUID
 
@@ -12,12 +12,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.dependencies import require_sap_admin
-from app.core.sap import evidence, fees, obligations, payments, verification
-from app.core.sap.common import sap_txn
+from app.core.sap import evidence, fees, heartbeat, obligations, payments, reconciliation, verification
+from app.core.sap.common import now, sap_txn
 from app.db.base import get_db
+from app.models.audit import AuditLog
 from app.models.sap import (
-    FeeComponent, FeeObligation, FeeStructure, GatewayVerification, Payment, PaymentConfirmation, PaymentEvent, PaymentStatusHistory,
+    DUPLICATE_REVIEW_REASONS, FeeComponent, FeeObligation, FeeStructure, GatewayAttempt, GatewayVerification, Payment, PaymentConfirmation,
+    PaymentEvent, PaymentStatusHistory, ReconciliationFinding, ReconciliationRun,
 )
 from app.models.user import User
 
@@ -67,8 +70,8 @@ class OfflineReview(_In):
 
 
 class ResolveBody(_In):
-    decision: str
-    remark: Optional[str] = None
+    decision: str                  # note | reinstate | fail | cancel (a duplicate payment accepts only `note`)
+    remark: Optional[str] = None   # mandatory (enforced in the service)
 
 
 class CloseBody(_In):
@@ -199,11 +202,13 @@ async def _payment_row(db: AsyncSession, p: Payment) -> dict:
     return {"id": str(p.id), "ref": p.merchant_order_ref, "method": p.method, "status": p.status, "amount": str(p.amount), "currency": p.currency,
             "gateway": p.gateway_code, "is_simulated": p.is_simulated, "admission_id": str(ob.admission_id) if ob else None,
             "student": {"id": str(s.id), "name": s.full_name, "roll": s.student_roll} if s else None, "created_at": _iso(p.created_at), "expires_at": _iso(p.expires_at),
-            "verified_at": _iso(p.verified_at), "confirmed_at": _iso(p.confirmed_at), "latest_evidence": latest_ev}
+            "verified_at": _iso(p.verified_at), "confirmed_at": _iso(p.confirmed_at), "latest_evidence": latest_ev,
+            "review_reason": p.review_reason, "obligation_status": ob.status if ob else None,
+            "is_duplicate": bool(p.status == "needs_review" and (p.review_reason in DUPLICATE_REVIEW_REASONS or (ob is not None and ob.status == "paid")))}
 
 
 @router.get("/payments")
-async def list_payments(status: Optional[str] = None, method: Optional[str] = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+async def list_payments(status: Optional[str] = None, method: Optional[str] = None, review_reason: Optional[str] = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                         db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
     """`status=gateway_verified` is the online confirmation queue; `status=awaiting_offline_review` is the offline evidence queue."""
     q = select(Payment)
@@ -211,6 +216,8 @@ async def list_payments(status: Optional[str] = None, method: Optional[str] = No
         q = q.where(Payment.status == status)
     if method:
         q = q.where(Payment.method == method)
+    if review_reason:
+        q = q.where(Payment.review_reason == review_reason)
     total = (await db.execute(select(func.count()).select_from(q.subquery()))).scalar_one()
     rows = (await db.execute(q.order_by(Payment.created_at.desc()).limit(limit).offset(offset))).scalars().all()
     return {"total": total, "items": [await _payment_row(db, p) for p in rows]}
@@ -238,6 +245,20 @@ async def payment_detail(payment_id: UUID, db: AsyncSession = Depends(get_db), u
                      for ev, f, rv in await evidence.versions(db, p.id)]
     conf = (await db.execute(select(PaymentConfirmation).where(PaymentConfirmation.payment_id == p.id))).scalar_one_or_none()
     d["confirmation"] = {"confirmed_by": str(conf.confirmed_by), "confirmed_at": _iso(conf.confirmed_at), "basis": conf.basis, "remark": conf.remark} if conf else None
+    # Gateway attempts (outcome/timing only): an outage (timeout/connection/service_error) is shown as such, never as a failed payment.
+    d["gateway_attempts"] = [{"kind": a.kind, "outcome": a.outcome, "error_class": a.error_class, "status_seen": a.status_seen, "tries": a.tries, "duration_ms": a.duration_ms,
+                              "source": a.source, "at": _iso(a.attempted_at)}
+                             for a in (await db.execute(select(GatewayAttempt).where(GatewayAttempt.payment_id == p.id).order_by(GatewayAttempt.attempted_at.desc()).limit(50))).scalars().all()]
+    # The whole story of the obligation: the original and every later payment together (duplicate-payment review).
+    d["related_payments"] = [{"id": str(o.id), "ref": o.merchant_order_ref, "method": o.method, "status": o.status, "amount": str(o.amount), "created_at": _iso(o.created_at),
+                              "confirmed_at": _iso(o.confirmed_at), "review_reason": o.review_reason, "this": o.id == p.id}
+                             for o in (await db.execute(select(Payment).where(Payment.obligation_id == p.obligation_id).order_by(Payment.created_at))).scalars().all()]
+    d["review_notes"] = [{"action": a.action.replace("sap.payment.", ""), "by": str(a.user_id) if a.user_id else None, "at": _iso(a.created_at), "remark": (a.metadata_ or {}).get("remark")}
+                         for a in (await db.execute(select(AuditLog).where(AuditLog.entity_type == "payment", AuditLog.entity_id == str(p.id),
+                                                                           AuditLog.action.in_(("sap.payment.review_note", "sap.payment.resolve_review")))
+                                                    .order_by(AuditLog.created_at))).scalars().all()]
+    d["open_findings"] = [{"kind": f.kind, "first_seen_at": _iso(f.first_seen_at), "last_seen_at": _iso(f.last_seen_at), "detail": f.detail}
+                          for f in (await db.execute(select(ReconciliationFinding).where(ReconciliationFinding.payment_id == p.id, ReconciliationFinding.resolved_at.is_(None)))).scalars().all()]
     return d
 
 
@@ -283,3 +304,66 @@ async def close_in_flight_payment(payment_id: UUID, body: CloseBody, db: AsyncSe
         p = await payments.admin_close_in_flight(db, user, payment_id, body.action, body.remark)
         await db.commit()
     return {"payment_id": str(p.id), "status": p.status}
+
+
+# ── reconciliation and overview ─────────────────────────────────────────────────────────────────────────────────────────
+
+_STATUS_ORDER = ["created", "initiated", "pending", "gateway_verified", "awaiting_evidence", "awaiting_offline_review", "needs_review", "confirmed", "failed", "cancelled", "expired", "rejected"]
+
+
+@router.get("/payments-overview")
+async def payments_overview(db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
+    """One screen's worth of operational facts: counts and ages per status, what needs an administrator, reconciliation findings, the last
+    reconciliation pass, recent gateway trouble and the worker's health. Read-only."""
+    t = now()
+    by_status = {s: {"count": 0, "oldest_at": None} for s in _STATUS_ORDER}
+    for st, n, oldest in (await db.execute(select(Payment.status, func.count(), func.min(Payment.created_at)).group_by(Payment.status))).all():
+        by_status[st] = {"count": n, "oldest_at": _iso(oldest)}
+    overdue = (await db.execute(select(func.count()).where(Payment.method == "online", Payment.status.in_(("created", "initiated", "pending")), Payment.expires_at.is_not(None), Payment.expires_at <= t))).scalar_one()
+    reasons = {r or "unspecified": n for r, n in (await db.execute(select(Payment.review_reason, func.count()).where(Payment.status == "needs_review").group_by(Payment.review_reason))).all()}
+    findings = {k: n for k, n in (await db.execute(select(ReconciliationFinding.kind, func.count()).where(ReconciliationFinding.resolved_at.is_(None)).group_by(ReconciliationFinding.kind))).all()}
+    last = (await db.execute(select(ReconciliationRun).order_by(ReconciliationRun.started_at.desc()).limit(1))).scalar_one_or_none()
+    trouble = {o: n for o, n in (await db.execute(select(GatewayAttempt.outcome, func.count()).where(GatewayAttempt.attempted_at >= t - timedelta(hours=24), GatewayAttempt.outcome != "ok").group_by(GatewayAttempt.outcome))).all()}
+    return {
+        "by_status": by_status, "in_flight_past_expiry": overdue, "review_reasons": reasons, "open_findings": findings,
+        "gateway_trouble_24h": trouble, "gateway_configured": settings.SAP_PAYMENT_GATEWAY or None,
+        "reconciliation": {"configured": settings.sap_reconciliation_days is not None, "lookback_days": settings.sap_reconciliation_days,
+                           "last_run": ({"id": str(last.id), "status": last.status, "source": last.source, "started_at": _iso(last.started_at), "finished_at": _iso(last.finished_at),
+                                         "gateway_health": last.gateway_health, "counts": last.counts, "error": last.error} if last else None)},
+        "worker": await heartbeat.status(db),
+    }
+
+
+@router.get("/reconciliation/findings")
+async def reconciliation_findings(kind: Optional[str] = None, include_resolved: bool = False, limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
+                                  db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
+    q = select(ReconciliationFinding)
+    if kind:
+        q = q.where(ReconciliationFinding.kind == kind)
+    if not include_resolved:
+        q = q.where(ReconciliationFinding.resolved_at.is_(None))
+    total = (await db.execute(select(func.count()).select_from(q.subquery()))).scalar_one()
+    rows = (await db.execute(q.order_by(ReconciliationFinding.first_seen_at).limit(limit).offset(offset))).scalars().all()
+    items = []
+    for f in rows:
+        p = await db.get(Payment, f.payment_id)
+        items.append({"id": str(f.id), "kind": f.kind, "payment_id": str(f.payment_id), "ref": p.merchant_order_ref if p else None, "payment_status": p.status if p else None,
+                      "amount": str(p.amount) if p else None, "first_seen_at": _iso(f.first_seen_at), "last_seen_at": _iso(f.last_seen_at), "resolved_at": _iso(f.resolved_at), "detail": f.detail})
+    return {"total": total, "items": items}
+
+
+@router.get("/reconciliation/runs")
+async def reconciliation_runs(limit: int = Query(10, ge=1, le=100), db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
+    return [{"id": str(r.id), "status": r.status, "source": r.source, "started_at": _iso(r.started_at), "finished_at": _iso(r.finished_at), "lookback_days": r.lookback_days,
+             "gateway_health": r.gateway_health, "counts": r.counts, "error": r.error}
+            for r in (await db.execute(select(ReconciliationRun).order_by(ReconciliationRun.started_at.desc()).limit(limit))).scalars().all()]
+
+
+@router.post("/reconciliation/run")
+async def run_reconciliation_now(user: User = Depends(require_sap_admin)):
+    """Run one reconciliation pass now (administrator-triggered). Read-mostly: it re-checks closed payments with the gateway and refreshes
+    findings; it never credits, refunds, reverses or confirms anything. Gateway problems do not fail the request - they are in the result."""
+    try:
+        return await reconciliation.run_reconciliation("admin", actor_id=user.id, recheck_after=timedelta(0))
+    except reconciliation.ReconciliationNotConfigured:
+        raise HTTPException(503, "Reconciliation is not configured: SAP_PAYMENT_RECONCILIATION_DAYS has not been set.")

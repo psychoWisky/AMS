@@ -11,7 +11,7 @@ import { Badge, Card } from "@/components/sap/ui";
 // reference. Whatever the URL says about success or failure is ignored; the status shown is read from the SAP server, which
 // verifies in-flight online payments with the gateway server-to-server. A payment is only "paid" after an administrator confirms it.
 const { api } = SAP_PORTALS.student;
-interface Pay { ref: string; method: string; status: string; display_status: string; amount: string; currency: string; latest_remark: string | null }
+interface Pay { message?: string; under_review?: boolean; ref: string; method: string; status: string; display_status: string; amount: string; currency: string; latest_remark: string | null }
 
 function Inner() {
   const params = useSearchParams();
@@ -36,8 +36,7 @@ function Inner() {
             {["created", "initiated", "pending"].includes(p.status) && <p className="text-sm text-gray-600">Your payment is still being processed. This page refreshes automatically; you do not need to pay again.</p>}
             {p.status === "gateway_verified" && <p className="text-sm text-gray-700">The gateway has confirmed your payment to the university. It will count once an administrator confirms it.</p>}
             {p.status === "confirmed" && <p className="text-sm text-green-800">Your payment has been confirmed by the university. Your admission now awaits final confirmation.</p>}
-            {["failed", "cancelled", "expired"].includes(p.status) && <p className="text-sm text-red-700">This payment did not go through. You can start a new payment from your admission page.</p>}
-            {p.status === "needs_review" && <p className="text-sm text-amber-700">Your payment is being reviewed by an administrator.</p>}
+            {["failed", "cancelled", "expired", "needs_review"].includes(p.status) && <p className={`text-sm ${p.under_review ? "text-red-700" : "text-amber-700"}`}>{p.message || "Your payment is being reviewed by an administrator. Please do not pay again."}</p>}
           </>
         )}
       </Card>
