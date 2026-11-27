@@ -4,6 +4,7 @@ import { useMutation } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { toast } from "sonner";
 import { KeyRound, Eye, EyeOff } from "lucide-react";
+import { PasswordRules, passwordValid } from "@/components/ui/password-rules";
 
 // Shared by two flows (this task's confirmed requirement — one component,
 // not duplicated password-form logic):
@@ -66,7 +67,8 @@ export function ChangePasswordModal({ mode, targetUserId, targetUserName, onClos
   });
 
   const mismatch = confirmPassword.length > 0 && newPassword !== confirmPassword;
-  const canSubmit = newPassword.length >= 8 && newPassword === confirmPassword && !mutation.isPending;
+  // Self-service uses the AU.6 rules (shown live); an admin reset keeps its own minimum of 8 characters.
+  const canSubmit = (isAdminReset ? newPassword.length >= 8 && newPassword === confirmPassword : passwordValid(newPassword, confirmPassword)) && !mutation.isPending;
 
   return (
     <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
@@ -88,8 +90,12 @@ export function ChangePasswordModal({ mode, targetUserId, targetUserName, onClos
         <div className="space-y-3">
           <PasswordField label="New Password" value={newPassword} onChange={setNewPassword} />
           <PasswordField label="Confirm New Password" value={confirmPassword} onChange={setConfirmPassword} />
-          {mismatch && <p className="text-xs text-red-600">Passwords do not match.</p>}
-          {newPassword.length > 0 && newPassword.length < 8 && <p className="text-xs text-amber-600">Password must be at least 8 characters.</p>}
+          {isAdminReset ? (
+            <>
+              {mismatch && <p className="text-xs text-red-600">Passwords do not match.</p>}
+              {newPassword.length > 0 && newPassword.length < 8 && <p className="text-xs text-amber-600">Password must be at least 8 characters.</p>}
+            </>
+          ) : <PasswordRules password={newPassword} confirm={confirmPassword} />}
         </div>
         <div className="flex gap-3 mt-5">
           <button onClick={onClose} className="flex-1 py-2.5 border border-gray-200 rounded-xl text-base font-medium">Cancel</button>

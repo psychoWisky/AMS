@@ -208,8 +208,11 @@ class ChangePasswordRequest(BaseModel):
 
     @model_validator(mode="after")
     def check_passwords_match(self):
+        # BUSINESS_LOGIC.md AU.6: at least 8 characters with a letter and a digit (the UI shows these rules live).
         if len(self.new_password) < 8:
             raise ValueError("New password must be at least 8 characters.")
+        if not any(c.isalpha() for c in self.new_password) or not any(c.isdigit() for c in self.new_password):
+            raise ValueError("New password must contain at least one letter and one number.")
         if self.new_password != self.confirm_password:
             raise ValueError("New password and confirm password do not match.")
         return self
@@ -583,8 +586,14 @@ async def change_password(
     # decision is that the caller is not additionally required to re-prove
     # knowledge of their current password. Match/length validation already
     # happened in ChangePasswordRequest; confirm_password is never stored.
+    if user.hashed_password and verify_password(body.new_password, user.hashed_password):
+        raise HTTPException(status_code=400, detail="The new password must be different from your current (temporary) password.")
     user.hashed_password = hash_password(body.new_password)
     user.must_change_password = False
+    # AU.6: every OTHER session of the account is logged out; this one continues.
+    active = getattr(user, "_active_session", None)
+    await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id, RefreshToken.is_revoked == False,  # noqa: E712
+                                                *([RefreshToken.id != active.id] if active else [])).values(is_revoked=True))
     await db.commit()
     return {"message": "Password changed."}
 

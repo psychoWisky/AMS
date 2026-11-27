@@ -128,7 +128,8 @@ export default function RequestTrackerPage() {
     return (REQUEST_TABS.find((t) => t.key === q)?.key ?? "pending") as TabKey;
   });
   const [module, setModule] = useState("");
-  const [search, setSearch] = useState("");
+  // `?q=` deep link (Students → View Details): start with that search.
+  const [search, setSearch] = useState(() => (typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("q") ?? "" : ""));
   const [open, setOpen] = useState<RequestRow | null>(null);
 
   const { data: summary } = useQuery<Summary>({ queryKey: ["ams-requests", "summary"], queryFn: async () => (await api.get("/requests/summary")).data });

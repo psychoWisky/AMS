@@ -5,6 +5,7 @@ import { useIsLoggedIn, useUser } from "@/stores/auth.store";
 import { AMSSidebar, SIDEBAR_COLLAPSED_PX, SIDEBAR_EXPANDED_PX } from "@/components/layouts/sidebar";
 import { AMSTopBar } from "@/components/layouts/top-bar";
 import { AccessDenied } from "@/components/ui/access-denied";
+import { ForcePasswordChange } from "@/components/ui/force-password-change";
 import { canAccessRoute, STUDENT_PROFILE_GATE_ALLOWLIST } from "@/lib/navigation";
 
 // BUSINESS_LOGIC.md Section N (student profile-completion gating) — routes a
@@ -51,6 +52,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!mounted || !user) return;
+    if (user.must_change_password) return;   // the password comes first; the profile gate applies after it
     if (activeRole !== "student" || user.profile_complete) return;
     if (!STUDENT_PROFILE_GATE_ALLOWLIST.some((p) => pathname.startsWith(p))) {
       router.replace("/student-management");
@@ -58,6 +60,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }, [mounted, user, activeRole, pathname, router]);
 
   if (!mounted || !isLoggedIn) return null;
+  // BUSINESS_LOGIC.md AU.6 — a temporary password replaces the whole app (no menu, no page) until it is changed.
+  if (user?.must_change_password) return <ForcePasswordChange />;
   if (user && activeRole === "student" && !user.profile_complete && !STUDENT_PROFILE_GATE_ALLOWLIST.some((p) => pathname.startsWith(p))) {
     return null;
   }

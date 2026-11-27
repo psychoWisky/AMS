@@ -45,6 +45,7 @@ const STAFF_DESC: Record<string, string> = {
   "/grading": "Course gradesheets, approval & signatures",
   "/result-compilation": "Compile & publish student semester results",
   "/research": "Advisory committees, PhD tracking",
+  "/students": "Student details, filters and Excel export",
 };
 const TILE_COLORS = ["bg-blue-50 text-blue-700", "bg-teal-50 text-teal-700", "bg-purple-50 text-purple-700", "bg-orange-50 text-orange-700",
   "bg-green-50 text-green-700", "bg-indigo-50 text-indigo-700", "bg-amber-50 text-amber-700", "bg-red-50 text-red-700"];

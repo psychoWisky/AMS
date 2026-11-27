@@ -607,6 +607,7 @@ async def t_change_password_updates_hash_clears_flag_and_needs_no_old_password()
     async with AsyncSessionLocal() as db:
         await db.execute(update(User).where(User.id == U["pw"]).values(must_change_password=True))
         await db.commit()
+    S["pw_other_session"] = (await _login("pw")).json()   # a second session opened BEFORE the change
     s = (await _login("pw")).json()
     assert s["user"]["must_change_password"] is True
     S["pw_session"] = s
@@ -626,8 +627,10 @@ async def t_change_password_old_password_stops_working_new_one_works():
 
 
 async def t_change_password_does_not_revoke_existing_sessions_limitation():
-    """(limitation) Existing sessions are untouched: the pre-change access token still authenticates and
-    the pre-change refresh token can still be rotated."""
+    """The session that changed the password continues; every OTHER session of the account is logged out
+    (BUSINESS_LOGIC.md AU.6 — this used to be a known limitation)."""
+    other = await _row_by_hash(S["pw_other_session"]["refresh_token"])
+    assert other.is_revoked is True, "a session opened before the change is revoked"
     s = S["pw_session"]
     assert (await _call("GET", "/auth/me", s["access_token"])).status_code == 200
     row = await _row_by_hash(s["refresh_token"])
@@ -644,11 +647,15 @@ async def t_change_password_validation_and_auth():
     before = (await _db_user("pw")).hashed_password
     for body, why in (
         ({"new_password": "short1", "confirm_password": "short1"}, "under 8 characters"),
+        ({"new_password": "onlyletters", "confirm_password": "onlyletters"}, "no digit"),
+        ({"new_password": "123456789", "confirm_password": "123456789"}, "no letter"),
         ({"new_password": "LongEnough123", "confirm_password": "Different123"}, "mismatch"),
         ({"new_password": "LongEnough123"}, "missing confirm"),
     ):
         r = await _call("POST", "/auth/change-password", s["access_token"], json=body)
         assert r.status_code == 422, (why, r.status_code, r.text)
+    r = await _call("POST", "/auth/change-password", s["access_token"], json={"new_password": _PW2, "confirm_password": _PW2})
+    assert r.status_code == 400 and "different" in r.text, ("same as the current password", r.status_code, r.text)
     r = await _call("POST", "/auth/change-password", None, json={"new_password": "LongEnough123", "confirm_password": "LongEnough123"})
     assert r.status_code == 403, (r.status_code, r.text)
     assert (await _db_user("pw")).hashed_password == before, "rejected requests change nothing"
@@ -744,7 +751,7 @@ TESTS = [
     ("logout: one session's logout leaves the user's other session usable", t_logging_out_one_session_leaves_the_users_other_session_usable),
     ("change-password: updates hash, clears flag, no old password needed", t_change_password_updates_hash_clears_flag_and_needs_no_old_password),
     ("change-password: old password stops working, new one works", t_change_password_old_password_stops_working_new_one_works),
-    ("change-password: existing sessions are not revoked (limitation)", t_change_password_does_not_revoke_existing_sessions_limitation),
+    ("change-password: the current session continues, other sessions are revoked", t_change_password_does_not_revoke_existing_sessions_limitation),
     ("change-password: validation and authentication", t_change_password_validation_and_auth),
     ("switch-role: own assignment updates the session and returns the user", t_switch_role_to_own_assignment_updates_the_session_and_returns_the_user),
     ("switch-role: per-session, other sessions unaffected", t_switch_role_is_per_session_other_sessions_are_unaffected),

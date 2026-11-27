@@ -220,11 +220,15 @@ async def t_user_directory_excludes_students():
     assert (await _call("GET", "/auth/users", TOK["HOD"], params={"role": "student"})).status_code == 400
 
 
-# ── 2. Students API is Super Admin only ─────────────────────────────────────
+# ── 2. Students API: only Super Admin edits (BUSINESS_LOGIC.md AU) ──────────
+# Since AU (2026-11-27) an HOD may READ their own department's students (covered by tests.test_student_details);
+# editing stays Super Admin only, and faculty / students have no access at all.
 
 async def t_students_api_is_super_admin_only():
     sid = str(U["S1"])
-    for who in ("HOD", "FAC", "S1", None):
+    r = await _call("PATCH", f"/students/{sid}", TOK["HOD"], json={"first_name": "Hacked"})
+    assert r.status_code == 403, f"HOD PATCH -> {r.status_code}"
+    for who in ("FAC", "S1", None):
         tok = TOK.get(who) if who else None
         for method, url, kw in (("GET", "/students", {}), ("GET", f"/students/{sid}", {}), ("PATCH", f"/students/{sid}", {"json": {"first_name": "Hacked"}})):
             r = await _call(method, url, tok, **kw)
@@ -430,7 +434,7 @@ async def main() -> None:
     try:
         for name, fn in {
             "USER MGMT: students absent from GET /auth/users for Super Admin and HOD; role=student -> 400; staff (and staff who are also students) listed once with paired assignments": t_user_directory_excludes_students,
-            "SECURITY: /students list, detail and edit -> 403 for HOD, Faculty, Student; 401/403 unauthenticated; nothing modified": t_students_api_is_super_admin_only,
+            "SECURITY: /students edit -> 403 for HOD; list, detail and edit -> 403 for Faculty, Student; 401/403 unauthenticated; nothing modified": t_students_api_is_super_admin_only,
             "STUDENTS: Super Admin lists all students (incl. an account with no assignment row), each once, staff-only excluded": t_list_all_students_no_duplicates,
             "STUDENTS: department, programme, college (User.college_id), academic year (User.academic_year_id) and semester filters each work alone": t_each_filter_independently,
             "STUDENTS: filters combine with AND; no duplicates with several matching records": t_filters_combine_with_and,

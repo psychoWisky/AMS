@@ -31,7 +31,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr, Field, field_validator
-from sqlalchemy import select, func, or_
+from sqlalchemy import false, select, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -40,6 +40,7 @@ from app.api.v1.endpoints.departments import validate_program_department_pair
 from app.core.super_admin_guard import count_other_active_super_admins, is_active_super_admin, lock_actor_and_target
 from app.core import profile_fields as pf
 from app.core.dependencies import require_roles, student_user_clause
+from app.core.student_scope import INCHARGE_SCOPE_ROLES, incharge_scope_clause, incharge_scopes_held
 from app.db.base import get_db
 from app.models.academic import AcademicCalendar, Semester
 from app.models.course import CourseOffering
@@ -50,13 +51,38 @@ from app.core.roll_number import canonical_roll_error, find_numeric_equivalent, 
 from app.models.user import College, CollegeProgram, Department, Program, User, UserRole
 from app.core.profile_fields import blank_to_none, is_blank
 
-router = APIRouter(prefix="/students", tags=["Students (Super Admin)"])
+router = APIRouter(prefix="/students", tags=["Students"])
 
 _MANAGE_ROLES = (UserRole.SUPER_ADMIN,)
-# VC read-only dashboard (External Examiner Selection task) — a SEPARATE tuple, used ONLY on the two
-# GET routes below. Deliberately NOT added to _MANAGE_ROLES itself, which also gates PATCH — VC must
-# never gain student-editing rights merely by being able to view the list.
-_READ_ROLES = (*_MANAGE_ROLES, UserRole.VICE_CHANCELLOR)
+# All Student Details (BUSINESS_LOGIC.md AU, 2026-11-27) — read-only bulk access for more roles, each scoped:
+# VC / DPGS / Registrar / Controller of Examinations: all students; Incharge Academic Cell: their programme scope;
+# HOD: their own department. Faculty are NOT here — they see their students through the Advisory Committee section.
+_GLOBAL_LIST_ROLES = (UserRole.SUPER_ADMIN, UserRole.VICE_CHANCELLOR, UserRole.DPGS, UserRole.REGISTRAR, UserRole.CONTROLLER_OF_EXAMINATION)
+_LIST_ROLES = (*_GLOBAL_LIST_ROLES, *INCHARGE_SCOPE_ROLES, UserRole.HOD)
+# Personal fields (mobile, DOB, address, father's name, blood group) — AU.4. ABC ID is never shown to anyone but the student.
+_PERSONAL_ROLES = (UserRole.SUPER_ADMIN, UserRole.VICE_CHANCELLOR, UserRole.DPGS, *INCHARGE_SCOPE_ROLES, UserRole.HOD)
+_PERSONAL_FIELDS = ("mobile", "date_of_birth", "blood_group", "father_name", "address")
+
+
+async def _scope_conditions(user: User, db: AsyncSession) -> list:
+    """Which students the caller may list / open (AU.1). Fails closed (no rows) for an HOD without an active
+    department or an Incharge whose scopes match no Programme."""
+    if user.active_role in _GLOBAL_LIST_ROLES:
+        return []
+    if user.active_role in INCHARGE_SCOPE_ROLES:
+        return [User.program_id.in_(select(Program.id).where(incharge_scope_clause(incharge_scopes_held(user))))]
+    if user.active_role == UserRole.HOD and user.active_department_id:
+        return [User.department_id == user.active_department_id]
+    return [false()]
+
+
+def _for_viewer(row: dict, user: User) -> dict:
+    if user.active_role not in _PERSONAL_ROLES:
+        for k in _PERSONAL_FIELDS:
+            row[k] = None
+    if user.active_role != UserRole.SUPER_ADMIN:
+        row.pop("must_change_password", None)
+    return row
 
 
 class StudentUpdate(BaseModel):
@@ -161,6 +187,7 @@ def _student_dict(u: User, latest_semester: Optional[str] = None, college_names:
         "academic_year_id": str(u.academic_year_id) if u.academic_year_id else None,
         "academic_year": u.academic_calendar.academic_year if u.academic_calendar else None,
         "is_active": u.is_active,
+        "session": str(u.admission_year) if u.admission_year else None,   # "Session Year" = admission year (AU.2)
         "must_change_password": u.must_change_password,
         # Derived from Course Registrations / Enrollments, never stored on the student.
         "latest_semester": latest_semester,
@@ -217,32 +244,9 @@ async def _latest_semesters(db: AsyncSession, student_ids: list[UUID]) -> dict[U
     return {sid: v[0] for sid, v in best.items()}
 
 
-@router.get("")
-async def list_students(
-    q: Optional[str] = None,
-    academic_year_id: Optional[UUID] = None,
-    semester_id: Optional[UUID] = None,
-    department_id: Optional[UUID] = None,
-    program_id: Optional[UUID] = None,
-    college_id: Optional[UUID] = None,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(25, ge=1, le=100),
-    db: AsyncSession = Depends(get_db),
-    _: User = Depends(require_roles(*_READ_ROLES)),
-):
-    """All students, newest filters combined with AND, paginated. Filters are
-    applied in SQL:
-      department_id / program_id / college_id / academic_year_id — the student's
-        own columns (`academic_year_id` = the assigned AcademicCalendar).
-      semester_id — students who have a Course Registration OR an Enrollment in
-        that semester (independent of the assigned Academic Year). `IN
-        (subquery)` is used, so a student with many matching records still
-        appears once.
-    `q` searches name, email and roll number. ABC ID is never searched or
-    returned here — it is a student-only, student-viewable-only identifier
-    (see auth.py's `update_my_profile`/`_user_dict`); not even Super Admin
-    sees it through this endpoint."""
-    conditions = [student_user_clause()]
+async def _conditions(user: User, db: AsyncSession, *, q=None, academic_year_id=None, semester_id=None, department_id=None,
+                      program_id=None, college_id=None, session=None) -> list:
+    conditions = [student_user_clause(), *(await _scope_conditions(user, db))]
     if department_id:
         conditions.append(User.department_id == department_id)
     if program_id:
@@ -251,6 +255,8 @@ async def list_students(
         conditions.append(User.college_id == college_id)
     if academic_year_id:
         conditions.append(User.academic_year_id == academic_year_id)
+    if session:
+        conditions.append(User.admission_year == session)
     if semester_id:
         reg = select(CourseRegistration.student_id).where(CourseRegistration.semester_id == semester_id)
         enr = (
@@ -265,26 +271,123 @@ async def list_students(
             func.concat_ws(" ", User.first_name, User.middle_name, User.last_name).ilike(like),
             User.email.ilike(like), User.student_roll.ilike(like),
         ))
+    return conditions
 
+
+_ORDER = (User.student_roll.asc().nulls_last(), User.first_name, User.id)
+
+
+@router.get("")
+async def list_students(
+    q: Optional[str] = None,
+    academic_year_id: Optional[UUID] = None,
+    semester_id: Optional[UUID] = None,
+    department_id: Optional[UUID] = None,
+    program_id: Optional[UUID] = None,
+    college_id: Optional[UUID] = None,
+    session: Optional[int] = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_roles(*_LIST_ROLES)),
+):
+    """Students the caller may see (AU.1 scope), every filter combined with AND, paginated. Filters are applied in
+    SQL: department / programme / college / academic year (the assigned AcademicCalendar) / session (admission year)
+    are the student's own columns; semester = students with a Course Registration OR an Enrollment in it. `q`
+    searches name, email and roll number. ABC ID is never searched or returned here."""
+    conditions = await _conditions(user, db, q=q, academic_year_id=academic_year_id, semester_id=semester_id,
+                                   department_id=department_id, program_id=program_id, college_id=college_id, session=session)
     total = (await db.execute(select(func.count()).select_from(User).where(*conditions))).scalar_one()
     students = (await db.execute(
-        select(User).where(*conditions).options(*_LOAD)
-        .order_by(User.student_roll.asc().nulls_last(), User.first_name, User.id)
-        .offset((page - 1) * page_size).limit(page_size)
+        select(User).where(*conditions).options(*_LOAD).order_by(*_ORDER).offset((page - 1) * page_size).limit(page_size)
     )).scalars().all()
     latest = await _latest_semesters(db, [u.id for u in students])
     names = await _college_names(db)
     return {
-        "items": [_student_dict(u, latest.get(u.id), names) for u in students],
+        "items": [_for_viewer(_student_dict(u, latest.get(u.id), names), user) for u in students],
         "total": total, "page": page, "page_size": page_size,
     }
 
 
-async def _get_student(db: AsyncSession, student_id: UUID) -> User:
+@router.get("/filter-options")
+async def filter_options(db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_LIST_ROLES))):
+    """The filter lists for the caller's role (AU.2): an Incharge sees only in-scope Programmes and the Colleges
+    offering them; an HOD only their own Department. Sessions are the admission years present in the caller's scope."""
+    programs = select(Program).order_by(Program.name)
+    if user.active_role in INCHARGE_SCOPE_ROLES:
+        programs = programs.where(incharge_scope_clause(incharge_scopes_held(user)))
+    program_rows = (await db.execute(programs)).scalars().all()
+    colleges = select(College).order_by(College.name)
+    if user.active_role in INCHARGE_SCOPE_ROLES:
+        colleges = colleges.where(College.id.in_(select(CollegeProgram.college_id).where(CollegeProgram.program_id.in_([p.id for p in program_rows]))))
+    departments = select(Department).order_by(Department.name)
+    if user.active_role == UserRole.HOD:
+        departments = departments.where(Department.id == user.active_department_id)
+    scope = await _scope_conditions(user, db)
+    sessions = (await db.execute(select(User.admission_year).where(student_user_clause(), User.admission_year.is_not(None), *scope)
+                                 .distinct().order_by(User.admission_year.desc()))).scalars().all()
+    calendars = (await db.execute(select(AcademicCalendar).order_by(AcademicCalendar.academic_year.desc()))).scalars().all()
+    semesters = (await db.execute(select(Semester).order_by(Semester.start_date))).scalars().all()
+    return {
+        "colleges": [{"id": str(c.id), "name": c.name} for c in (await db.execute(colleges)).scalars().all()],
+        "academic_years": [{"id": str(c.id), "name": c.academic_year} for c in calendars],
+        "sessions": [str(y) for y in sessions],
+        "semesters": [{"id": str(m.id), "name": m.name, "academic_year_id": str(m.calendar_id)} for m in semesters],
+        "programmes": [{"id": str(p.id), "name": p.name} for p in program_rows],
+        "departments": [{"id": str(d.id), "name": d.name} for d in (await db.execute(departments)).scalars().all()],
+        "department_fixed": user.active_role == UserRole.HOD,
+        "can_edit": user.active_role == UserRole.SUPER_ADMIN,
+    }
+
+
+@router.get("/export")
+async def export_students(
+    q: Optional[str] = None, academic_year_id: Optional[UUID] = None, semester_id: Optional[UUID] = None,
+    department_id: Optional[UUID] = None, program_id: Optional[UUID] = None, college_id: Optional[UUID] = None,
+    session: Optional[int] = None, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_LIST_ROLES)),
+):
+    """The current filtered list as .xlsx (AU.5) — same scope, filters and order as the list, all pages."""
+    import io
+    from fastapi.responses import Response
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    conditions = await _conditions(user, db, q=q, academic_year_id=academic_year_id, semester_id=semester_id,
+                                   department_id=department_id, program_id=program_id, college_id=college_id, session=session)
+    students = (await db.execute(select(User).where(*conditions).options(*_LOAD).order_by(*_ORDER))).scalars().all()
+    latest = await _latest_semesters(db, [u.id for u in students])
+    names = await _college_names(db)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Students"
+    headers = ["SL No", "College", "Department", "Programme", "Roll No", "Name", "Gender", "Session", "Academic Year", "Semester", "Email", "Status"]
+    personal = user.active_role in _PERSONAL_ROLES
+    if personal:
+        headers += ["Mobile", "Date of Birth", "Blood Group", "Father's Name", "Address"]
+    ws.append(headers)
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+    for i, u in enumerate(students, 1):
+        row = [i, names.get(u.college_id) if u.college_id else None, u.department.name if u.department else None,
+               u.program.name if u.program else None, u.student_roll, u.full_name, u.gender, u.admission_year,
+               u.academic_calendar.academic_year if u.academic_calendar else None, latest.get(u.id), u.email,
+               "Active" if u.is_active else "Inactive"]
+        if personal:
+            row += [u.mobile, u.date_of_birth.isoformat() if u.date_of_birth else None, u.blood_group, u.father_name, u.address]
+        ws.append(row)
+    for col in ws.columns:
+        ws.column_dimensions[col[0].column_letter].width = min(max(len(str(c.value or "")) for c in col) + 2, 50)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="students.xlsx"'})
+
+
+async def _get_student(db: AsyncSession, student_id: UUID, viewer: Optional[User] = None) -> User:
     # populate_existing: after an edit the session still holds the student with its old
     # (already-loaded) programme / department / academic-year relationships — re-read them.
     student = (await db.execute(
-        select(User).where(User.id == student_id, student_user_clause()).options(*_LOAD).execution_options(populate_existing=True)
+        select(User).where(User.id == student_id, student_user_clause(), *(await _scope_conditions(viewer, db) if viewer else []))
+        .options(*_LOAD).execution_options(populate_existing=True)
     )).scalar_one_or_none()
     if not student:
         raise HTTPException(404, "Student not found.")
@@ -300,9 +403,53 @@ async def _render(db: AsyncSession, student_id: UUID) -> dict:
 @router.get("/{student_id}")
 async def get_student(
     student_id: UUID, db: AsyncSession = Depends(get_db),
-    _: User = Depends(require_roles(*_READ_ROLES)),
+    user: User = Depends(require_roles(*_LIST_ROLES)),
 ):
-    return await _render(db, student_id)
+    await _get_student(db, student_id, user)   # 404 outside the caller's scope
+    return _for_viewer(await _render(db, student_id), user)
+
+
+@router.get("/{student_id}/overview")
+async def student_overview(student_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_LIST_ROLES))):
+    """View Details / View Committee (AU.3): the profile plus the Advisory Committee members and the current status of
+    the student's PPW, Synopsis, Thesis and Progress Report. Read-only; same scope as the list."""
+    from app.models.ppw import Ppw
+    from app.models.progress_report import ProgressReport
+    from app.models.research import AdvisoryCommittee, CommitteeMember
+    from app.models.synopsis import Synopsis
+    from app.models.thesis import Thesis
+    student = await _get_student(db, student_id, user)
+    latest = await _latest_semesters(db, [student.id])
+    profile = _for_viewer(_student_dict(student, latest.get(student.id), await _college_names(db)), user)
+    committee = (await db.execute(select(AdvisoryCommittee).options(
+        selectinload(AdvisoryCommittee.members).selectinload(CommitteeMember.faculty).selectinload(User.department))
+        .where(AdvisoryCommittee.student_id == student.id))).scalar_one_or_none()
+    role_order = {"major_advisor": 0, "co_major_advisor": 1, "member_major": 2, "member_minor": 3, "supporting": 4, "member_others": 5}
+
+    def newest(model):
+        return select(model).where(model.student_id == student.id).order_by(model.created_at.desc()).limit(1)
+    ppw = (await db.execute(select(Ppw).where(Ppw.student_id == student.id))).scalar_one_or_none()
+    synopsis = (await db.execute(newest(Synopsis))).scalar_one_or_none()
+    thesis = (await db.execute(newest(Thesis))).scalar_one_or_none()
+    report = (await db.execute(newest(ProgressReport))).scalar_one_or_none()
+    label = lambda v: v.replace("_", " ").capitalize() if v else None  # noqa: E731
+    return {
+        **profile,
+        "committee": None if not committee else {
+            "status": committee.status, "status_label": label(committee.status), "research_title": committee.research_title,
+            "members": [{"role": m.role.replace("_", " ").title(),
+                         "name": m.faculty.full_name if m.faculty else m.external_name,
+                         "department": m.faculty.department.name if m.faculty and m.faculty.department else m.external_institute,
+                         "accepted": m.accepted}
+                        for m in sorted(committee.members, key=lambda m: role_order.get(m.role, 9))],
+        },
+        "workflows": [
+            {"module": "PPW", "status": label(ppw.status) if ppw else None},
+            {"module": "Synopsis", "status": label(synopsis.status) if synopsis else None},
+            {"module": f"Thesis ({thesis.thesis_type})" if thesis else "Thesis", "status": label(thesis.status) if thesis else None},
+            {"module": "Progress Report", "status": label(report.status) if report else None},
+        ],
+    }
 
 
 @router.patch("/{student_id}")

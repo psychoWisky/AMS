@@ -3,11 +3,13 @@ import { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { toast } from "sonner";
-import { GraduationCap, Search, Loader2, Pencil, KeyRound, ChevronLeft, ChevronRight } from "lucide-react";
+import { GraduationCap, Search, Loader2, Pencil, KeyRound, ChevronLeft, ChevronRight, FileSpreadsheet, Users, Eye } from "lucide-react";
 import { ChangePasswordModal } from "@/components/ui/change-password-modal";
+import { StudentOverviewModal } from "@/components/ui/student-overview";
 
-// Super Admin's global student management (route access: see lib/navigation.ts;
-// every endpoint below is independently Super Admin-only on the backend).
+// All Student Details (BUSINESS_LOGIC.md AU): Super Admin (edit), VC / DPGS / Registrar / Controller of Examinations
+// (all students, read-only), Incharge Academic Cell (programme scope) and HOD (own department). The backend scopes
+// every list, export and detail; the filter lists come from GET /students/filter-options for the caller's role.
 // There is no separate Student table — a student is a user account. A student's
 // Academic Year is their assigned Academic Calendar (`academic_year_id`, editable
 // here, options from GET /academic/calendars); it is separate from Admission Year.
@@ -23,12 +25,17 @@ interface Student {
   department_id: string | null; department_name: string | null;
   college_id: string | null; college_name: string | null;
   academic_year_id: string | null; academic_year: string | null;
-  is_active: boolean; latest_semester: string | null;
+  is_active: boolean; latest_semester: string | null; session: string | null;
 }
+interface FilterOptions {
+  colleges: Opt[]; academic_years: Opt[]; sessions: string[]; semesters: (Opt & { academic_year_id: string })[];
+  programmes: Opt[]; departments: Opt[]; department_fixed: boolean; can_edit: boolean;
+}
+type Filters = { college_id: string; academic_year_id: string; session: string; semester_id: string; program_id: string; department_id: string };
+const NO_FILTERS: Filters = { college_id: "", academic_year_id: "", session: "", semester_id: "", program_id: "", department_id: "" };
 interface StudentPage { items: Student[]; total: number; page: number; page_size: number; }
 interface Opt { id: string; name: string; }
 interface Calendar { id: string; academic_year: string; }
-interface Semester { id: string; name: string; calendar_id?: string; }
 interface Programme { id: string; name: string; code: string; }
 
 const PAGE_SIZE = 25;
@@ -72,12 +79,11 @@ export default function StudentsPage() {
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [q, setQ] = useState("");
-  const [academicYearId, setAcademicYearId] = useState("");
-  const [semesterId, setSemesterId] = useState("");
-  const [departmentId, setDepartmentId] = useState("");
-  const [programId, setProgramId] = useState("");
-  const [collegeId, setCollegeId] = useState("");
+  const [draft, setDraft] = useState<Filters>(NO_FILTERS);       // the filter panel
+  const [applied, setApplied] = useState<Filters | null>(null);  // set by "Get Students"; null = not fetched yet
   const [page, setPage] = useState(1);
+  const [overview, setOverview] = useState<{ student: Student; committeeOnly: boolean } | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [editing, setEditing] = useState<Student | null>(null);
   const [resetPwStudent, setResetPwStudent] = useState<Student | null>(null);
   const [form, setForm] = useState<Form>(EMPTY_FORM);
@@ -88,27 +94,33 @@ export default function StudentsPage() {
     const t = setTimeout(() => { setQ(search.trim()); setPage(1); }, 300);
     return () => clearTimeout(t);
   }, [search]);
-  const changeFilter = (setter: (v: string) => void) => (v: string) => { setter(v); setPage(1); };
+  const setResultFilter = (key: keyof Filters) => (v: string) => { setApplied((a) => ({ ...(a ?? NO_FILTERS), [key]: v })); setPage(1); };
+
+  const { data: options } = useQuery<FilterOptions>({
+    queryKey: ["ams-students-filter-options"],
+    queryFn: async () => (await api.get("/students/filter-options")).data,
+  });
+  const canEdit = !!options?.can_edit;
 
   const { data: calendars = [] } = useQuery<Calendar[]>({
     queryKey: ["ams-calendars"],
     queryFn: async () => (await api.get("/academic/calendars")).data,
-  });
-  const { data: semesters = [] } = useQuery<Semester[]>({
-    queryKey: ["ams-students-semesters", academicYearId],
-    queryFn: async () => (await api.get(academicYearId ? `/academic/calendars/${academicYearId}/semesters` : "/academic/semesters")).data,
+    enabled: canEdit,   // only the Super Admin's Edit dialog uses these
   });
   const { data: departments = [] } = useQuery<Opt[]>({
     queryKey: ["ams-departments"],
     queryFn: async () => (await api.get("/departments")).data,
+    enabled: canEdit,   // only the Super Admin's Edit dialog uses these
   });
   const { data: programmes = [] } = useQuery<Programme[]>({
     queryKey: ["ams-programs"],
     queryFn: async () => (await api.get("/departments/programs")).data,
+    enabled: canEdit,   // only the Super Admin's Edit dialog uses these
   });
   const { data: colleges = [] } = useQuery<Opt[]>({
     queryKey: ["ams-colleges-active"],
     queryFn: async () => (await api.get("/admin/colleges")).data,
+    enabled: canEdit,   // only the Super Admin's Edit dialog uses these
   });
   // The Edit dialog's Department options follow the chosen Programme (Department<->Programme association).
   const { data: formDepartments = [] } = useQuery<Opt[]>({
@@ -136,16 +148,30 @@ export default function StudentsPage() {
   const relationChanged = form.college_id !== initial.college_id || form.program_id !== initial.program_id;
   const pairNotMapped = !!(offeredProgrammeIds && form.program_id && !offeredProgrammeIds.has(form.program_id));
 
-  const params = {
-    q: q || undefined, academic_year_id: academicYearId || undefined, semester_id: semesterId || undefined,
-    department_id: departmentId || undefined, program_id: programId || undefined, college_id: collegeId || undefined,
-    page, page_size: PAGE_SIZE,
-  };
+  const filterParams = Object.fromEntries(Object.entries({ ...(applied ?? NO_FILTERS), q }).filter(([, v]) => v));
+  const params = { ...filterParams, page, page_size: PAGE_SIZE };
   const { data, isLoading, isError, isFetching } = useQuery<StudentPage>({
     queryKey: ["ams-students", params],
     queryFn: async () => (await api.get("/students", { params })).data,
     placeholderData: (previous) => previous,
+    enabled: applied !== null,
   });
+
+  async function exportExcel() {
+    setExporting(true);
+    try {
+      const res = await api.get("/students/export", { params: filterParams, responseType: "blob" });
+      const url = window.URL.createObjectURL(res.data);
+      const a = document.createElement("a");
+      a.href = url; a.download = "students.xlsx";
+      document.body.appendChild(a); a.click(); a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch {
+      toast.error("Could not export the student list.");
+    } finally {
+      setExporting(false);
+    }
+  }
   const students = data?.items ?? [];
   const total = data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -202,6 +228,16 @@ export default function StudentsPage() {
       </select>
     </div>
   );
+  const panelSelect = (label: string, key: keyof Filters, opts: Opt[]) => (
+    <label className="block">
+      <span className="block text-sm font-semibold text-gray-700 mb-1">{label}</span>
+      <select value={draft[key]} onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value, ...(key === "academic_year_id" ? { semester_id: "" } : {}) }))}
+        className="w-full border border-gray-300 rounded-xl px-3 py-2.5 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E] bg-white">
+        <option value="">All</option>
+        {opts.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+      </select>
+    </label>
+  );
   const filterSelect = (label: string, value: string, onChange: (v: string) => void, options: { value: string; label: string }[], disabled = false) => (
     <select value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled} aria-label={label}
       className="border border-gray-200 rounded-xl px-3 py-2.5 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E] bg-white max-w-[220px] disabled:opacity-50">
@@ -214,20 +250,45 @@ export default function StudentsPage() {
     <div className="p-6 w-full">
       <div className="mb-6">
         <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><GraduationCap size={24} className="text-[#0D6E6E]" />Students</h1>
-        <p className="text-gray-700 text-base mt-1">All students — search, filter by academic placement, and edit their full profile</p>
+        <p className="text-gray-700 text-base mt-1">
+          {canEdit ? "All students — search, filter, view details and edit profiles" : "Student details for your account's scope — choose filters and get the list"}
+        </p>
       </div>
 
-      <div className="flex flex-wrap gap-3 mb-4">
+      <section className="bg-white rounded-2xl border border-gray-200 p-5 mb-5">
+        <h2 className="font-bold text-gray-800 mb-3">Registered Student List</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {panelSelect("College", "college_id", options?.colleges ?? [])}
+          {panelSelect("Academic Year", "academic_year_id", options?.academic_years ?? [])}
+          {panelSelect("Session Year", "session", (options?.sessions ?? []).map((y) => ({ id: y, name: y })))}
+          {panelSelect("Semester", "semester_id", (options?.semesters ?? []).filter((m) => !draft.academic_year_id || m.academic_year_id === draft.academic_year_id))}
+          {panelSelect("Programme", "program_id", options?.programmes ?? [])}
+          {options?.department_fixed
+            ? <div><span className="block text-sm font-semibold text-gray-700 mb-1">Department</span><p className="px-3 py-2.5 rounded-xl bg-gray-50 border border-gray-200">{options.departments[0]?.name ?? "—"}</p></div>
+            : panelSelect("Department", "department_id", options?.departments ?? [])}
+        </div>
+        <button onClick={() => { setApplied(draft); setPage(1); }}
+          className="mt-4 px-5 py-2.5 bg-[#0D6E6E] text-white rounded-xl font-semibold hover:bg-[#178F8F] flex items-center gap-2">
+          <Users size={16} /> Get Students
+        </button>
+      </section>
+
+      {applied === null ? (
+        <p className="text-center text-gray-600 py-10">Choose filters (all optional) and select <span className="font-semibold">Get Students</span>.</p>
+      ) : (
+      <>
+      <div className="flex flex-wrap items-center gap-3 mb-4">
         <div className="relative">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, roll no., email…"
             className="pl-9 pr-3 py-2.5 border border-gray-200 rounded-xl text-base w-72 focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
         </div>
-        {filterSelect("Academic Year", academicYearId, (v) => { changeFilter(setAcademicYearId)(v); setSemesterId(""); }, calendars.map((c) => ({ value: c.id, label: c.academic_year })))}
-        {filterSelect("Semester", semesterId, changeFilter(setSemesterId), semesters.map((s) => ({ value: s.id, label: s.name })))}
-        {filterSelect("Department", departmentId, changeFilter(setDepartmentId), departments.map((d) => ({ value: d.id, label: d.name })))}
-        {filterSelect("Programme", programId, changeFilter(setProgramId), programmes.map((p) => ({ value: p.id, label: p.name })))}
-        {filterSelect("College", collegeId, changeFilter(setCollegeId), colleges.map((c) => ({ value: c.id, label: c.name })))}
+        {!options?.department_fixed && filterSelect("Department", applied.department_id, setResultFilter("department_id"), (options?.departments ?? []).map((d) => ({ value: d.id, label: d.name })))}
+        {filterSelect("Programme", applied.program_id, setResultFilter("program_id"), (options?.programmes ?? []).map((p) => ({ value: p.id, label: p.name })))}
+        <button onClick={exportExcel} disabled={exporting || total === 0}
+          className="ml-auto flex items-center gap-2 px-4 py-2.5 bg-green-700 text-white rounded-xl text-sm font-semibold hover:bg-green-800 disabled:opacity-50">
+          {exporting ? <Loader2 size={16} className="animate-spin" /> : <FileSpreadsheet size={16} />} Export to Excel
+        </button>
       </div>
 
       <div className="bg-white rounded-2xl border border-gray-200 overflow-auto max-h-[65vh]">
@@ -240,24 +301,36 @@ export default function StudentsPage() {
         ) : (
           <table className="w-full text-sm">
             <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10">
-              <tr>{["Name", "Roll No", "Programme", "Department", "College", "Academic Year", "Semester", "Status", "Action"].map((h) => (
-                <th key={h} className="text-left px-4 py-3 font-semibold text-gray-700 whitespace-nowrap">{h}</th>
+              <tr>{["SL No", "College", "Department", "Programme", "Roll No", "Name", "Gender", "Session", "Semester", "Advisory Committee", "Status", "Action"].map((h) => (
+                <th key={h} className="text-left px-3 py-3 font-semibold text-gray-700 whitespace-nowrap">{h}</th>
               ))}</tr>
             </thead>
             <tbody>
               {students.map((s, i) => (
                 <tr key={s.id} className={i % 2 === 0 ? "bg-white" : "bg-gray-50/50"}>
-                  <td className="px-4 py-3 font-medium">{s.full_name}<p className="text-xs text-gray-500 font-normal">{s.email}</p></td>
-                  <td className="px-4 py-3 font-mono text-[#0D6E6E] whitespace-nowrap">{s.student_roll ?? "—"}</td>
-                  <td className="px-4 py-3 text-gray-700">{s.program_name ?? "—"}</td>
-                  <td className="px-4 py-3 text-gray-700">{s.department_name ?? "—"}</td>
-                  <td className="px-4 py-3 text-gray-700">{s.college_name ?? "—"}</td>
-                  <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{s.academic_year ?? <span className="text-gray-400">Not assigned</span>}</td>
-                  <td className="px-4 py-3 text-gray-700">{s.latest_semester ?? "—"}</td>
-                  <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${s.is_active ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-600"}`}>{s.is_active ? "Active" : "Inactive"}</span></td>
-                  <td className="px-4 py-3 whitespace-nowrap">
-                    <button onClick={() => openEdit(s)} title="Edit student" className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"><Pencil size={16} /></button>
-                    <button onClick={() => setResetPwStudent(s)} title="Reset password" className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"><KeyRound size={16} /></button>
+                  <td className="px-3 py-3 text-gray-600">{(page - 1) * PAGE_SIZE + i + 1}</td>
+                  <td className="px-3 py-3 text-gray-700">{s.college_name ?? "—"}</td>
+                  <td className="px-3 py-3 text-gray-700">{s.department_name ?? "—"}</td>
+                  <td className="px-3 py-3 text-gray-700">{s.program_name ?? "—"}</td>
+                  <td className="px-3 py-3 font-mono text-[#0D6E6E] whitespace-nowrap">{s.student_roll ?? "—"}</td>
+                  <td className="px-3 py-3 font-medium">{s.full_name}<p className="text-xs text-gray-500 font-normal">{s.email}</p></td>
+                  <td className="px-3 py-3 text-gray-700">{s.gender ?? "—"}</td>
+                  <td className="px-3 py-3 text-gray-700">{s.session ?? "—"}</td>
+                  <td className="px-3 py-3 text-gray-700">{s.latest_semester ?? "—"}</td>
+                  <td className="px-3 py-3">
+                    <button onClick={() => setOverview({ student: s, committeeOnly: true })} className="text-[#0D6E6E] font-semibold hover:underline whitespace-nowrap">View Committee</button>
+                  </td>
+                  <td className="px-3 py-3"><span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${s.is_active ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-600"}`}>{s.is_active ? "Active" : "Inactive"}</span></td>
+                  <td className="px-3 py-3 whitespace-nowrap">
+                    <button onClick={() => setOverview({ student: s, committeeOnly: false })} className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#0D6E6E] text-[#0D6E6E] rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">
+                      <Eye size={13} /> View Details
+                    </button>
+                    {canEdit && (
+                      <>
+                        <button onClick={() => openEdit(s)} title="Edit student" className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg ml-1"><Pencil size={16} /></button>
+                        <button onClick={() => setResetPwStudent(s)} title="Reset password" className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"><KeyRound size={16} /></button>
+                      </>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -276,6 +349,10 @@ export default function StudentsPage() {
             className="p-2 border border-gray-200 rounded-lg disabled:opacity-40 hover:bg-gray-50"><ChevronRight size={16} /></button>
         </div>
       </div>
+      </>
+      )}
+
+      {overview && <StudentOverviewModal studentId={overview.student.id} committeeOnly={overview.committeeOnly} onClose={() => setOverview(null)} />}
 
       {editing && (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
