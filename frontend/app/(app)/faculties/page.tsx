@@ -3,11 +3,12 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { toast } from "sonner";
-import { UserCog, Plus, Search, Loader2, Mail, Upload, Pencil, UserMinus } from "lucide-react";
+import { UserCog, Plus, Search, Loader2, Mail, Upload, Pencil, UserMinus, Building2 } from "lucide-react";
 import { UserBulkUploadModal } from "@/components/ui/user-bulk-upload-modal";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { useUser } from "@/stores/auth.store";
+import { useActiveDepartmentId, useUser } from "@/stores/auth.store";
 import type { DeletionRequest } from "@/components/ui/user-removal";
+import { AddFromOtherCollegeModal, apiError, type MembershipRequest } from "@/components/ui/faculty-membership";
 
 interface Faculty {
   id: string; email: string; full_name: string; title: string | null;
@@ -16,8 +17,11 @@ interface Faculty {
   employee_id?: string | null; date_of_birth?: string | null; gender?: string | null;
   blood_group?: string | null; father_name?: string | null; address?: string | null;
   college_id?: string | null;
+  department_id?: string | null;        // HOME department
+  department_name?: string | null;
+  home_college_name?: string | null;    // College/Outstation of the home department
 }
-interface DesignationOpt { id: string; name: string; is_active: boolean; }
+interface DesignationOpt { id: string; name: string; is_active: boolean; sort_order?: number | null; }
 interface CollegeOpt { id: string; name: string; }
 
 const TITLES = ["Dr.", "Mr", "Mrs", "Miss"];
@@ -50,6 +54,38 @@ const REQUEST_STATUS: Record<string, string> = {
 export default function FacultiesPage() {
   const qc = useQueryClient();
   const me = useUser();
+  const activeDeptId = useActiveDepartmentId();
+  // Faculty added from another College/Outstation (BUSINESS_LOGIC.md AP): their HOME department is elsewhere, so this
+  // HOD sees them read-only and can only ask the Super Admin to remove them from the department.
+  const isAdded = (f: Faculty) => !!f.department_id && f.department_id !== activeDeptId;
+  const [showAddOther, setShowAddOther] = useState(false);
+  const [memberRemoveTarget, setMemberRemoveTarget] = useState<Faculty | null>(null);
+  const [memberRemark, setMemberRemark] = useState("");
+  const [cancelMembership, setCancelMembership] = useState<MembershipRequest | null>(null);
+  const { data: membershipRequests = [] } = useQuery<MembershipRequest[]>({
+    queryKey: ["ams-faculty-membership-requests", "hod"],
+    queryFn: async () => (await api.get("/faculty-membership/requests")).data,
+  });
+  const pendingMembership = new Map(membershipRequests.filter((r) => r.status === "pending").map((r) => [r.faculty_id, r]));
+  const requestMemberRemoval = useMutation({
+    mutationFn: () => api.post("/faculty-membership/requests", { kind: "remove", faculty_id: memberRemoveTarget?.id, remark: memberRemark.trim() }),
+    onSuccess: () => {
+      toast.success("Request sent to the Super Admin.");
+      setMemberRemoveTarget(null); setMemberRemark("");
+      qc.invalidateQueries({ queryKey: ["ams-faculty-membership-requests"] });
+    },
+    onError: (e) => toast.error(apiError(e, "Could not send the request.")),
+  });
+  const cancelMembershipRequest = useMutation({
+    mutationFn: (id: string) => api.post(`/faculty-membership/requests/${id}/cancel`),
+    onSuccess: () => { toast.success("Request cancelled."); setCancelMembership(null); qc.invalidateQueries({ queryKey: ["ams-faculty-membership-requests"] }); },
+    onError: () => { setCancelMembership(null); toast.error("Could not cancel the request."); },
+  });
+  // Designation-wise order (Super Admin sets each designation's display order in Administration).
+  const { data: allDesignations = [] } = useQuery<DesignationOpt[]>({
+    queryKey: ["ams-all-designations"],
+    queryFn: async () => (await api.get("/admin/designations")).data,
+  });
   // Faculty removal requests (BUSINESS_LOGIC.md AO) — the HOD requests, the Super Admin decides.
   const [removeTarget, setRemoveTarget] = useState<Faculty | null>(null);
   const [removeReason, setRemoveReason] = useState("");
@@ -152,6 +188,14 @@ export default function FacultiesPage() {
   const filtered = faculty.filter((f) =>
     !search || f.full_name.toLowerCase().includes(search.toLowerCase()) || f.email.toLowerCase().includes(search.toLowerCase())
   );
+  // Groups in designation display order (no order / unknown designation / none last), names A–Z within each.
+  const orderOf = new Map(allDesignations.map((d) => [d.name.toLowerCase(), d.sort_order ?? Number.MAX_SAFE_INTEGER]));
+  const groupKey = (f: Faculty) => f.designation?.trim() || "No designation";
+  const rank = (name: string) => name === "No designation" ? Number.MAX_SAFE_INTEGER + 1 : orderOf.get(name.toLowerCase()) ?? Number.MAX_SAFE_INTEGER;
+  const groups = [...new Set(filtered.map(groupKey))]
+    .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+    .map((name) => ({ name, members: filtered.filter((f) => groupKey(f) === name).sort((a, b) => a.full_name.localeCompare(b.full_name)) }));
+  const ordered = groups.flatMap((g) => g.members);
 
   function submit() {
     if (!form.first_name || !form.last_name || !form.email || !form.date_of_birth || !form.gender || !form.mobile || !form.address || !form.designation) {
@@ -176,6 +220,10 @@ export default function FacultiesPage() {
           <button onClick={() => setShowBulkUpload(true)}
             className="flex items-center gap-2 px-4 py-2.5 border border-[#0D6E6E] text-[#0D6E6E] rounded-xl font-semibold text-base hover:bg-[#E6F4F4]">
             <Upload size={16} /> Bulk Upload
+          </button>
+          <button onClick={() => setShowAddOther(true)}
+            className="flex items-center gap-2 px-4 py-2.5 border border-[#0D6E6E] text-[#0D6E6E] rounded-xl font-semibold text-base hover:bg-[#E6F4F4]">
+            <Building2 size={16} /> Add from other College/Outstation
           </button>
           <button onClick={() => setShowCreate(true)}
             className="flex items-center gap-2 px-4 py-2.5 bg-[#0D6E6E] text-white rounded-xl font-semibold text-base hover:bg-[#178F8F]">
@@ -203,29 +251,55 @@ export default function FacultiesPage() {
               ))}</tr>
             </thead>
             <tbody>
-              {filtered.map((f, i) => (
-                <tr key={f.id} className={i % 2 === 0 ? "bg-white" : "bg-gray-50/50"}>
-                  <td className="px-4 py-3 text-gray-600">{i + 1}</td>
-                  <td className="px-4 py-3 font-medium text-gray-900">{f.title ? `${f.title} ` : ""}{f.full_name}</td>
-                  <td className="px-4 py-3 text-gray-700">{f.email}</td>
-                  <td className="px-4 py-3 text-gray-700">{f.designation ?? "—"}</td>
-                  <td className="px-4 py-3 text-gray-700">{f.mobile ?? "—"}</td>
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-1">
-                      <button onClick={() => openEdit(f)} title="Edit faculty" className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"><Pencil size={16} /></button>
-                      {pendingByFaculty.has(f.id) ? (
-                        <>
-                          <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-xs font-semibold">Removal requested</span>
-                          <button onClick={() => setCancelTarget(pendingByFaculty.get(f.id)!)} className="px-2 py-1 text-xs font-semibold text-gray-600 hover:underline">Cancel</button>
-                        </>
-                      ) : f.id !== me?.id && (
-                        <button onClick={() => { setRemoveTarget(f); setRemoveReason(""); }} title="Request removal (decided by the Super Admin)"
-                          className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg"><UserMinus size={16} /></button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
+              {groups.map((g) => [
+                <tr key={`g-${g.name}`} className="bg-[#E6F4F4]/60 border-y border-gray-200">
+                  <td colSpan={6} className="px-4 py-2 font-bold text-[#0D6E6E]">{g.name} <span className="font-normal text-gray-600">({g.members.length})</span></td>
+                </tr>,
+                ...g.members.map((f) => {
+                  const added = isAdded(f);
+                  const membership = pendingMembership.get(f.id);
+                  return (
+                    <tr key={f.id} className="bg-white border-b border-gray-50">
+                      <td className="px-4 py-3 text-gray-600">{ordered.indexOf(f) + 1}</td>
+                      <td className="px-4 py-3">
+                        <p className="font-medium text-gray-900">{f.title ? `${f.title} ` : ""}{f.full_name}</p>
+                        {added && <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-xs font-semibold">From {f.home_college_name ?? "another College/Outstation"} · {f.department_name ?? "—"}</span>}
+                      </td>
+                      <td className="px-4 py-3 text-gray-700">{f.email}</td>
+                      <td className="px-4 py-3 text-gray-700">{f.designation ?? "—"}</td>
+                      <td className="px-4 py-3 text-gray-700">{f.mobile ?? "—"}</td>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-1">
+                          {added ? (
+                            membership ? (
+                              <>
+                                <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-xs font-semibold">Removal from department requested</span>
+                                <button onClick={() => setCancelMembership(membership)} className="px-2 py-1 text-xs font-semibold text-gray-600 hover:underline">Cancel</button>
+                              </>
+                            ) : (
+                              <button onClick={() => { setMemberRemoveTarget(f); setMemberRemark(""); }} title="Request removal from your department (decided by the Super Admin)"
+                                className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg"><UserMinus size={16} /></button>
+                            )
+                          ) : (
+                            <>
+                              <button onClick={() => openEdit(f)} title="Edit faculty" className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"><Pencil size={16} /></button>
+                              {pendingByFaculty.has(f.id) ? (
+                                <>
+                                  <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-xs font-semibold">Removal requested</span>
+                                  <button onClick={() => setCancelTarget(pendingByFaculty.get(f.id)!)} className="px-2 py-1 text-xs font-semibold text-gray-600 hover:underline">Cancel</button>
+                                </>
+                              ) : f.id !== me?.id && (
+                                <button onClick={() => { setRemoveTarget(f); setRemoveReason(""); }} title="Request removal (decided by the Super Admin)"
+                                  className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg"><UserMinus size={16} /></button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                }),
+              ])}
             </tbody>
           </table>
         )}
@@ -253,6 +327,56 @@ export default function FacultiesPage() {
             </tbody>
           </table>
         </div>
+      )}
+
+      {membershipRequests.length > 0 && (
+        <div className="mt-6 bg-white rounded-2xl border border-gray-200 overflow-auto">
+          <h2 className="px-4 pt-4 pb-2 font-bold text-gray-900">Faculty from other Colleges/Outstations — requests</h2>
+          <table className="w-full text-sm">
+            <thead className="bg-gray-50 border-y border-gray-200">
+              <tr>{["Request", "Faculty", "College/Outstation", "Remark", "Status", "Super Admin remark", "Requested"].map((h) => (
+                <th key={h} className="text-left px-4 py-2.5 font-semibold text-gray-700">{h}</th>
+              ))}</tr>
+            </thead>
+            <tbody>
+              {membershipRequests.map((r) => (
+                <tr key={r.id} className="border-b border-gray-50 last:border-0 align-top">
+                  <td className="px-4 py-2.5">{r.kind === "add" ? "Add" : "Remove"}</td>
+                  <td className="px-4 py-2.5 font-medium text-gray-900">{r.faculty_name ?? "—"}</td>
+                  <td className="px-4 py-2.5 text-gray-700">{r.faculty_home_college ?? "—"}</td>
+                  <td className="px-4 py-2.5 text-gray-700 whitespace-pre-wrap">{r.remark}</td>
+                  <td className="px-4 py-2.5">{REQUEST_STATUS[r.status] ?? r.status}</td>
+                  <td className="px-4 py-2.5 text-gray-700">{r.decision_remark ?? "—"}</td>
+                  <td className="px-4 py-2.5 text-gray-500">{r.created_at ? new Date(r.created_at).toLocaleDateString() : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {showAddOther && <AddFromOtherCollegeModal onClose={() => { setShowAddOther(false); qc.invalidateQueries({ queryKey: ["ams-faculty-membership-requests"] }); }} />}
+      {memberRemoveTarget && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6 space-y-3">
+            <h3 className="text-xl font-bold">Remove {memberRemoveTarget.full_name} from your department</h3>
+            <p className="text-sm text-gray-600">Only their Faculty role in your department is removed; their account and home department are not affected. The Super Admin decides.</p>
+            <label className="block text-sm font-semibold text-gray-700" htmlFor="member-remark">Remark *</label>
+            <textarea id="member-remark" rows={3} value={memberRemark} onChange={(e) => setMemberRemark(e.target.value)}
+              className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
+            <div className="flex gap-3 justify-end">
+              <button onClick={() => setMemberRemoveTarget(null)} className="px-4 py-2 border border-gray-200 rounded-xl text-sm font-semibold text-gray-700 hover:bg-gray-50">Cancel</button>
+              <button onClick={() => requestMemberRemoval.mutate()} disabled={!memberRemark.trim() || requestMemberRemoval.isPending}
+                className="px-4 py-2 bg-red-600 text-white rounded-xl text-sm font-semibold hover:bg-red-700 disabled:opacity-50">
+                {requestMemberRemoval.isPending ? "Sending…" : "Send request"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {cancelMembership && (
+        <ConfirmDialog title="Cancel request?" message={`The request for ${cancelMembership.faculty_name ?? "this faculty member"} will be withdrawn.`}
+          confirmLabel="Yes, Cancel Request" onConfirm={() => cancelMembershipRequest.mutate(cancelMembership.id)} onCancel={() => setCancelMembership(null)} />
       )}
 
       {removeTarget && (

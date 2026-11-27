@@ -73,10 +73,12 @@ class CollegeUpdate(BaseModel):
 
 class DesignationIn(BaseModel):
     name: str
+    sort_order: Optional[int] = None   # display order in designation-wise faculty lists (lower first; empty = last)
 
 class DesignationUpdate(BaseModel):
     name: Optional[str] = None
     is_active: Optional[bool] = None
+    sort_order: Optional[int] = None
 
 class RoleIn(BaseModel):
     code: str
@@ -558,8 +560,9 @@ async def list_designations(active: Optional[bool] = None, db: AsyncSession = De
     q = select(Designation)
     if active is not None:
         q = q.where(Designation.is_active == active)
-    result = await db.execute(q.order_by(Designation.name))
-    return [{"id": str(d.id), "name": d.name, "is_active": d.is_active, "created_at": d.created_at.isoformat()} for d in result.scalars().all()]
+    result = await db.execute(q.order_by(Designation.sort_order.asc().nulls_last(), Designation.name))
+    return [{"id": str(d.id), "name": d.name, "is_active": d.is_active, "sort_order": d.sort_order,
+             "created_at": d.created_at.isoformat()} for d in result.scalars().all()]
 
 
 @admin_router.post("/designations", status_code=201)
@@ -571,7 +574,7 @@ async def create_designation(
     existing = await db.execute(select(Designation).where(func.lower(Designation.name) == name.lower()))
     if existing.scalar_one_or_none():
         raise HTTPException(400, "A designation with this name already exists.")
-    d = Designation(name=name)
+    d = Designation(name=name, sort_order=body.sort_order)
     db.add(d); await db.commit(); await db.refresh(d)
     return {"id": str(d.id), "message": "Designation created."}
 
@@ -584,6 +587,8 @@ async def update_designation(
     d = await db.get(Designation, designation_id)
     if not d: raise HTTPException(404, "Designation not found.")
     updates = body.model_dump(exclude_none=True)
+    if "sort_order" in body.model_fields_set and body.sort_order is None:
+        updates["sort_order"] = None   # explicitly clearing the order is allowed
     if "name" in updates:
         name = _normalize_designation_name(updates["name"])
         dup = await db.execute(select(Designation).where(func.lower(Designation.name) == name.lower(), Designation.id != designation_id))

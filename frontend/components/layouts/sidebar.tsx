@@ -43,9 +43,10 @@ export function AMSSidebar({ collapsed, onToggle }: { collapsed: boolean; onTogg
   // Multi-role/multi-department task — the label a user actually needs to
   // tell "HOD — Agriculture" apart from "HOD — Veterinary"; department-less
   // (global) assignments show just the role name.
-  function assignmentLabel(a: { role: string; department_name: string | null }): string {
+  function assignmentLabel(a: { role: string; department_name: string | null; college_name?: string | null }): string {
     const roleLabel = ROLES[a.role as keyof typeof ROLES] ?? a.role;
-    return a.department_name ? `${roleLabel} — ${a.department_name}` : roleLabel;
+    if (!a.department_name) return roleLabel;
+    return `${roleLabel} — ${a.department_name}${a.college_name ? ` (${a.college_name})` : ""}`;
   }
 
   async function switchRole(assignmentId: string) {

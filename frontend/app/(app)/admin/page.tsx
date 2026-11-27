@@ -24,7 +24,7 @@ interface ProgramCollegeLink { association_id: string; college_id: string; colle
 // associations above (no chain is derived); managed from either side.
 interface DepartmentCollegeLink { association_id: string; college_id: string; college_name: string; college_code: string; }
 interface CollegeDepartmentLink { association_id: string; department_id: string; department_name: string; department_code: string; }
-interface DesignationRow { id: string; name: string; is_active: boolean; created_at: string; }
+interface DesignationRow { id: string; name: string; is_active: boolean; sort_order: number | null; created_at: string; }
 // Roll Number Configuration (configurable roll-number generation task) — College + Programme -> code.
 interface RollConfigRow {
   id: string; college_id: string; college_name: string; college_code: string;
@@ -309,7 +309,8 @@ export default function AdminPage() {
   // ── Designations ─────────────────────────────────────────────────────────
   const [showDesigForm, setShowDesigForm] = useState(false);
   const [editDesig, setEditDesig] = useState<DesignationRow | null>(null);
-  const [desigForm, setDesigForm] = useState({ name: "" });
+  // sort_order: display order in the HOD's designation-wise faculty list (lower first; blank = last).
+  const [desigForm, setDesigForm] = useState({ name: "", sort_order: "" });
 
   const { data: designations = [], isLoading: desigLoading } = useQuery<DesignationRow[]>({
     queryKey: ["ams-admin-designations"],
@@ -319,8 +320,8 @@ export default function AdminPage() {
 
   const saveDesignation = useMutation({
     mutationFn: () => editDesig
-      ? api.patch(`/admin/designations/${editDesig.id}`, { name: desigForm.name })
-      : api.post("/admin/designations", desigForm),
+      ? api.patch(`/admin/designations/${editDesig.id}`, { name: desigForm.name, sort_order: desigForm.sort_order === "" ? null : Number(desigForm.sort_order) })
+      : api.post("/admin/designations", { name: desigForm.name, sort_order: desigForm.sort_order === "" ? null : Number(desigForm.sort_order) }),
     onSuccess: () => { toast.success(editDesig ? "Designation updated." : "Designation created."); qc.invalidateQueries({ queryKey: ["ams-admin-designations"] }); closeDesigForm(); },
     onError: (e: unknown) => toast.error((e as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? "Failed."),
   });
@@ -331,8 +332,8 @@ export default function AdminPage() {
     onError: (e: unknown) => toast.error((e as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? "Failed."),
   });
 
-  function closeDesigForm() { setShowDesigForm(false); setEditDesig(null); setDesigForm({ name: "" }); }
-  function openEditDesig(d: DesignationRow) { setEditDesig(d); setDesigForm({ name: d.name }); setShowDesigForm(true); }
+  function closeDesigForm() { setShowDesigForm(false); setEditDesig(null); setDesigForm({ name: "", sort_order: "" }); }
+  function openEditDesig(d: DesignationRow) { setEditDesig(d); setDesigForm({ name: d.name, sort_order: d.sort_order == null ? "" : String(d.sort_order) }); setShowDesigForm(true); }
 
   // ── Roles ────────────────────────────────────────────────────────────────
   // MASTER DATA ONLY (role-management task) — a "custom" (non-system) role
@@ -678,11 +679,12 @@ export default function AdminPage() {
               <div className="text-center py-16 text-gray-600"><BadgeCheck size={40} className="mx-auto mb-3 opacity-30" /><p>No designations added yet.</p></div>
             ) : (
               <table className="w-full text-sm">
-                <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10"><tr>{["Name", "Status", "Action"].map((h) => <th key={h} className="text-left px-4 py-3 font-semibold text-gray-700">{h}</th>)}</tr></thead>
+                <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10"><tr>{["Name", "Display Order", "Status", "Action"].map((h) => <th key={h} className="text-left px-4 py-3 font-semibold text-gray-700">{h}</th>)}</tr></thead>
                 <tbody>
                   {designations.map((d, i) => (
                     <tr key={d.id} className={i % 2 === 0 ? "bg-white" : "bg-gray-50/50"}>
                       <td className="px-4 py-3 font-medium flex items-center gap-2"><BadgeCheck size={14} className="text-gray-400" />{d.name}</td>
+                      <td className="px-4 py-3 text-gray-700">{d.sort_order ?? "—"}</td>
                       <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${d.is_active ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-600"}`}>{d.is_active ? "Active" : "Inactive"}</span></td>
                       <td className="px-4 py-3">
                         <div className="flex gap-1.5">
@@ -852,7 +854,9 @@ export default function AdminPage() {
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6">
             <h3 className="text-xl font-bold mb-4">{editDesig ? "Edit Designation" : "Add Designation"}</h3>
             <div className="space-y-3">
-              <div><label className="block text-base font-semibold text-gray-700 mb-1">Name *</label><input value={desigForm.name} onChange={(e) => setDesigForm({ name: e.target.value })} placeholder="e.g. Professor" className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" /></div>
+              <div><label className="block text-base font-semibold text-gray-700 mb-1">Name *</label><input value={desigForm.name} onChange={(e) => setDesigForm((f) => ({ ...f, name: e.target.value }))} placeholder="e.g. Professor" className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" /></div>
+              <div><label className="block text-base font-semibold text-gray-700 mb-1">Display Order</label><input type="number" min={1} value={desigForm.sort_order} onChange={(e) => setDesigForm((f) => ({ ...f, sort_order: e.target.value }))} placeholder="e.g. 1 for Professor (blank = listed last)" className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
+                <p className="text-xs text-gray-500 mt-1">Faculty lists are grouped by designation in this order (lowest first).</p></div>
             </div>
             <div className="flex gap-3 mt-5">
               <button onClick={closeDesigForm} className="flex-1 py-2.5 border border-gray-200 rounded-xl text-base font-medium hover:bg-gray-50">Cancel</button>

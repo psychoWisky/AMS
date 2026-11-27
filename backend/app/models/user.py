@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, date, timezone
 from enum import Enum
-from sqlalchemy import String, Boolean, DateTime, Date, ForeignKey, Text, Enum as SAEnum, UniqueConstraint
+from sqlalchemy import String, Boolean, DateTime, Date, ForeignKey, Integer, Text, Enum as SAEnum, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID
 from app.db.base import Base
@@ -200,6 +200,8 @@ class Designation(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Display order for designation-wise faculty lists (migration 0068): lower first, NULL last. Set by Super Admin.
+    sort_order: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 

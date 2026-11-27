@@ -10,6 +10,7 @@ import { ChangePasswordModal } from "@/components/ui/change-password-modal";
 import { UserBulkUploadModal } from "@/components/ui/user-bulk-upload-modal";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { DeletionRequestsPanel, RemovalModal } from "@/components/ui/user-removal";
+import { MembershipRequestsPanel } from "@/components/ui/faculty-membership";
 
 interface User {
   id: string; email: string; full_name: string; role: string; designation: string | null;
@@ -29,7 +30,7 @@ interface User {
 interface DepartmentOpt { id: string; name: string; code: string; }
 // Multi-role/multi-department task (this revision) — one persisted
 // UserRoleAssignment row, exactly as GET /auth/users/{id}/roles returns it.
-interface RoleAssignmentRow { id: string; role: string; department_id: string | null; department_name: string | null; }
+interface RoleAssignmentRow { id: string; role: string; department_id: string | null; department_name: string | null; college_name?: string | null; }
 // Programme<->Department many-to-many redesign — Program no longer carries a
 // single department_id (see backend GET /departments/programs); Department
 // options for a chosen Programme come from GET /departments?program_id=...
@@ -50,7 +51,7 @@ const PROFILE_EDIT_FIELDS = ["title", "employee_id", "date_of_birth", "gender", 
 // department lives on the user record) and reads plain.
 function assignmentLabel(a: RoleAssignmentRow): string {
   const roleLabel = ROLES[a.role as keyof typeof ROLES] ?? a.role;
-  if (a.department_name) return `${roleLabel} — ${a.department_name}`;
+  if (a.department_name) return `${roleLabel} — ${a.department_name}${a.college_name ? ` (${a.college_name})` : ""}`;
   return a.role === "student" ? roleLabel : `${roleLabel} — Global`;
 }
 
@@ -379,6 +380,7 @@ export default function UsersPage() {
       </div>
 
       {isSuperAdmin && <DeletionRequestsPanel />}
+      {isSuperAdmin && <MembershipRequestsPanel />}
 
       {/* Create modal */}
       {showCreate && (

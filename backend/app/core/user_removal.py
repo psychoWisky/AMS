@@ -204,3 +204,32 @@ async def hard_delete_user(db: AsyncSession, target_id: UUID, actor: User, reque
         user_agent=request.headers.get("user-agent") if request else None,
     ))
     return snapshot
+
+
+async def blocking_in_department(db: AsyncSession, user_id: UUID, department_id: UUID) -> list[dict]:
+    """Current work tied to ONE department — checked before removing someone's FACULTY role in that department
+    (BUSINESS_LOGIC.md AP): Advisory Committee seats for that department's students (approval stages and signatures
+    follow from those seats), and teaching / Research Course instruction in that department's open offerings."""
+    out: list[dict] = []
+    student = User.__table__.alias("student")
+    committee = (await db.execute(
+        select(func.concat(student.c.first_name, " ", student.c.last_name)).select_from(CommitteeMember)
+        .join(AdvisoryCommittee, AdvisoryCommittee.id == CommitteeMember.committee_id)
+        .join(student, student.c.id == AdvisoryCommittee.student_id)
+        .where(CommitteeMember.faculty_id == user_id, student.c.department_id == department_id)
+    )).scalars().all()
+    if committee:
+        out.append({"label": "Advisory Committee member / Major Advisor in this department", "count": len(committee), "details": committee[:10]})
+    teaching = (await db.execute(
+        select(func.count()).select_from(OfferingFaculty).join(CourseOffering, CourseOffering.id == OfferingFaculty.offering_id)
+        .where(OfferingFaculty.faculty_id == user_id, CourseOffering.department_id == department_id, CourseOffering.status != "closed")
+    )).scalar_one()
+    if teaching:
+        out.append({"label": "Teaching this department's course offerings that are not closed", "count": teaching, "details": []})
+    instructing = (await db.execute(
+        select(func.count()).select_from(StudentEnrollment).join(CourseOffering, CourseOffering.id == StudentEnrollment.offering_id)
+        .where(StudentEnrollment.instructor_id == user_id, CourseOffering.department_id == department_id, CourseOffering.status != "closed")
+    )).scalar_one()
+    if instructing:
+        out.append({"label": "Research Course instructor in this department's open offerings", "count": instructing, "details": []})
+    return out

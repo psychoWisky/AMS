@@ -15,6 +15,7 @@ export interface RoleAssignment {
   role: string;
   department_id: string | null;
   department_name: string | null;
+  college_name?: string | null;   // College/Outstation of the department (BUSINESS_LOGIC.md AP)
 }
 
 interface AuthUser {

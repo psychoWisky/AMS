@@ -24,7 +24,8 @@ from app.core import profile_fields as pf
 from app.core.config import settings
 from app.core.email import enqueue_email
 from app.core.bulk_upload import bulk_cell_to_str, parse_bulk_upload_file
-from app.models.user import User, UserRole, RefreshToken, UserRoleAssignment, Designation, Department, College
+from app.models.user import User, UserRole, RefreshToken, UserRoleAssignment, Designation, Department, DepartmentCollege, College
+from sqlalchemy import inspect as sa_inspect
 from app.models.audit import AuditLog
 from app.core.roll_number import canonical_roll_error, find_numeric_equivalent, register_manual_roll
 from app.core.role_exclusivity import SAP_EXCLUSIVE_ROLES, assert_role_compatible, is_exclusivity_violation, lock_and_get_held_roles
@@ -369,14 +370,7 @@ def _user_dict(u: User, *, include_abc_id: bool = False) -> dict:
         # `assigned_role_assignments` instead.
         "assigned_roles": sorted({a.role.value for a in assignments}),
         "active_role": active.role.value,
-        "assigned_role_assignments": [
-            {
-                "id": str(a.id), "role": a.role.value,
-                "department_id": str(a.department_id) if a.department_id else None,
-                "department_name": a.department.name if getattr(a, "department", None) else None,
-            }
-            for a in assignments
-        ],
+        "assigned_role_assignments": [_assignment_dict(a) for a in assignments],
         "active_role_assignment_id": str(active.id) if getattr(active, "id", None) else None,
         "active_department_id": str(active.department_id) if active.department_id else None,
         "designation": u.designation,
@@ -1026,9 +1020,10 @@ async def list_users(
     q = (
         select(User).where(staff_user_clause())
         .options(
-            selectinload(User.department),
+            selectinload(User.department).selectinload(Department.college_links).selectinload(DepartmentCollege.college),
             selectinload(User.college),
-            selectinload(User.role_assignments).selectinload(UserRoleAssignment.department),
+            selectinload(User.role_assignments).selectinload(UserRoleAssignment.department)
+            .selectinload(Department.college_links).selectinload(DepartmentCollege.college),
         )
     )
     if not (include_inactive and user.active_role == UserRole.SUPER_ADMIN):
@@ -1071,6 +1066,8 @@ async def list_users(
         d["active_role_assignment_id"] = None
         d["active_department_id"] = None
         d["department_name"] = u.department.name if u.department else None
+        # Home College/Outstation: the home department's mapping (BUSINESS_LOGIC.md AP), else the profile College.
+        d["home_college_name"] = department_college_name(u.department) or (u.college.name if u.college else None)
         users_out.append(d)
     return users_out
 
@@ -1125,11 +1122,20 @@ class ReplaceRoleRequest(BaseModel):
         return v or None
 
 
+def department_college_name(dept: Optional[Department]) -> Optional[str]:
+    """College/Outstation(s) a department is mapped to, ONLY if already eager-loaded (never a lazy load in async)."""
+    if dept is None or "college_links" in sa_inspect(dept).unloaded:
+        return None
+    return ", ".join(sorted({link.college.name for link in dept.college_links if link.college})) or None
+
+
 def _assignment_dict(a: UserRoleAssignment) -> dict:
+    dept = getattr(a, "department", None)
     return {
         "id": str(a.id), "role": a.role.value,
         "department_id": str(a.department_id) if a.department_id else None,
-        "department_name": a.department.name if getattr(a, "department", None) else None,
+        "department_name": dept.name if dept else None,
+        "college_name": department_college_name(dept),
     }
 
 
@@ -1648,6 +1654,10 @@ async def update_faculty(
     )).scalar_one_or_none()
     if not is_faculty_here:
         raise HTTPException(status_code=403, detail="You may only edit Faculty in your own department.")
+    # BUSINESS_LOGIC.md AP — one account is shared across departments/colleges: only the HOD of the faculty
+    # member's HOME department may edit it; a department that added them from another College/Outstation is read-only.
+    if target.department_id != user.active_department_id:
+        raise HTTPException(status_code=403, detail="Only the HOD of this faculty member's home department can edit their details.")
 
     if body.email is not None:
         new_email = body.email.lower()

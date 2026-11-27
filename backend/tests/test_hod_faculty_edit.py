@@ -205,16 +205,15 @@ async def t_hod_cannot_edit_a_student_or_another_hod():
 
 
 async def t_hod_scoped_correctly_for_multi_department_faculty():
-    """fac_multi holds FACULTY in BOTH D1 and D2 — hod1 (active dept D1) may
-    edit them; hod2 (active dept D2) may ALSO edit them (same person, two
-    legitimate department memberships) — but neither can affect the other
-    department's standing, and the edit itself is a plain profile field."""
+    """fac_multi holds FACULTY in BOTH D1 and D2, home department D1. BUSINESS_LOGIC.md AP (supersedes the earlier
+    "either HOD may edit" rule): one account is shared across departments, so ONLY the HOD of the home department
+    (hod1) may edit it; hod2 sees them but is read-only."""
     r = await _call("PATCH", f"/auth/faculty/{U['fac_multi']}", TOK["hod1"], json={"first_name": "ViaHod1"})
     assert r.status_code == 200, r.text
     assert (await _db_user("fac_multi")).first_name == "ViaHod1"
     r = await _call("PATCH", f"/auth/faculty/{U['fac_multi']}", TOK["hod2"], json={"first_name": "ViaHod2"})
-    assert r.status_code == 200, r.text
-    assert (await _db_user("fac_multi")).first_name == "ViaHod2"
+    assert r.status_code == 403 and "home department" in r.json()["detail"], r.text
+    assert (await _db_user("fac_multi")).first_name == "ViaHod1"
 
 
 async def t_role_department_is_active_abc_id_are_not_accepted():
@@ -390,7 +389,7 @@ async def main() -> None:
             "HOD FACULTY EDIT: HOD edits a Faculty member's full profile in their own department": t_hod_edits_own_department_faculty,
             "HOD FACULTY EDIT: HOD cannot edit another department's faculty": t_hod_cannot_edit_another_departments_faculty,
             "HOD FACULTY EDIT: HOD cannot edit a Student or another HOD, even in their own department": t_hod_cannot_edit_a_student_or_another_hod,
-            "HOD FACULTY EDIT: a multi-department Faculty is editable by either department's HOD": t_hod_scoped_correctly_for_multi_department_faculty,
+            "HOD FACULTY EDIT: a multi-department Faculty is editable only by their home department's HOD": t_hod_scoped_correctly_for_multi_department_faculty,
             "HOD FACULTY EDIT: role/department_id/is_active/abc_id are silently ignored, not applied": t_role_department_is_active_abc_id_are_not_accepted,
             "HOD FACULTY EDIT: blocked for Faculty/Student/unauthenticated": t_faculty_student_unauthenticated_cannot_call_endpoint,
             "HOD FACULTY EDIT: duplicate email -> 409; unknown target -> 404": t_email_uniqueness_and_unknown_target,
