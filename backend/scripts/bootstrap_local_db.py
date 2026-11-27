@@ -5,7 +5,8 @@ created already exist. This script reproduces that bootstrap for a fresh local `
 
   1. `seed.py` (demo users, departments, programmes, courses);
   2. `create_all` over EVERY model (seed.py imports only some of them);
-  3. the master data the HTTP test suites look up by code (department LPM, programmes MVSc / PhD(F) / MFSc / Ph.D(V));
+  3. the master data the HTTP test suites look up by code (department LPM, programmes MVSc / PhD(F) / MFSc / Ph.D(V))
+     and one `ams_roles` system row per role;
   4. the single-holder role index, which exists only in migrations;
   5. `alembic stamp head`.
 
@@ -27,7 +28,7 @@ import app.models as models_pkg
 import seed
 from app.core.config import settings
 from app.db.base import Base
-from app.models.user import Department, Program
+from app.models.user import Department, Program, Role, UserRole
 
 SINGLE_HOLDER_ROLES = (
     "'INCHARGE_ACADEMIC_CELL_PG_VETERINARY', 'INCHARGE_ACADEMIC_CELL_UG_VETERINARY', "
@@ -57,6 +58,11 @@ async def main() -> None:
     async with async_sessionmaker(engine)() as db:
         if not (await db.execute(select(Department).where(Department.code == "LPM"))).scalar_one_or_none():
             db.add(Department(name="Livestock Production & Management", code="LPM", stream="veterinary"))
+        # ams_roles is seeded by migrations (0005 and later), which this bootstrap skips: one system row per UserRole.
+        existing = set((await db.execute(select(Role.code))).scalars().all())
+        for r in UserRole:
+            if r.name not in existing:
+                db.add(Role(code=r.name, name=r.value.replace("_", " ").title(), is_system=True))
         for name, code, level, faculty in PROGRAMMES:
             if not (await db.execute(select(Program).where(Program.code == code))).scalar_one_or_none():
                 db.add(Program(name=name, code=code, level=level, faculty=faculty))

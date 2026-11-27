@@ -29,6 +29,7 @@ from app.models.audit import AuditLog
 from app.core.roll_number import canonical_roll_error, find_numeric_equivalent, register_manual_roll
 from app.core.role_exclusivity import SAP_EXCLUSIVE_ROLES, assert_role_compatible, is_exclusivity_violation, lock_and_get_held_roles
 from app.core.super_admin_guard import count_other_active_super_admins, is_active_super_admin, lock_actor_and_target
+from app.core.user_removal import assert_can_deactivate, hard_delete_user, removal_impact
 # Programme<->Department many-to-many redesign — shared validation, whenever
 # both fields are supplied together they must form a real association.
 # Neither field becomes mandatory by importing this (Faculty/HOD keep working
@@ -792,6 +793,8 @@ async def update_user(
     if admin.active_role == UserRole.SUPER_ADMIN and (body.is_active is False or body.role is not None):
         await lock_actor_and_target(db, admin.id, target.id)
         await db.refresh(target)
+    if body.is_active is False and target.is_active:
+        await assert_can_deactivate(db, target.id)   # BUSINESS_LOGIC.md AO — current work must be reassigned first
 
     # SAP Phase 1 — SAP_ADMIN is exclusive, in both directions, across the legacy `User.role` AND every
     # assignment. This legacy single-role field both sets `User.role` directly (the field loop below) and
@@ -952,10 +955,33 @@ def _role_holder_condition(role: Optional[UserRole], department_id: Optional[UUI
     return User.id.in_(select(ra.user_id).where(*conditions))
 
 
+@router.get("/users/{user_id}/removal-impact")
+async def get_removal_impact(
+    user_id: UUID, db: AsyncSession = Depends(get_db), admin: User = Depends(require_roles(UserRole.SUPER_ADMIN)),
+):
+    """Dependency alerts shown before Deactivate / Delete (BUSINESS_LOGIC.md AO)."""
+    target = await db.get(User, user_id)
+    if not target:
+        raise HTTPException(404, "User not found.")
+    return await removal_impact(db, target, admin)
+
+
+@router.delete("/users/{user_id}")
+async def delete_user(
+    user_id: UUID, request: Request, db: AsyncSession = Depends(get_db), admin: User = Depends(require_roles(UserRole.SUPER_ADMIN)),
+):
+    """Hard delete — only for an account with no blocking work and no records; otherwise 409 (deactivate instead)."""
+    snapshot = await hard_delete_user(db, user_id, admin, request)
+    await db.commit()
+    return {"message": f"{snapshot['name']} was deleted."}
+
+
 @router.get("/users")
 async def list_users(
     role: Optional[str] = None,
     department_id: Optional[UUID] = None,
+    college_id: Optional[UUID] = None,
+    include_inactive: bool = False,   # Super Admin only (Show inactive toggle) — ignored for every other role
     db: AsyncSession = Depends(get_db),
     # DPGS/VC remain global, read-only here (Section 10/32), unchanged. The
     # 4 scoped Incharge Academic Cell roles are additionally narrowed below
@@ -998,13 +1024,17 @@ async def list_users(
     # Students are excluded in SQL (not filtered in the browser): this is the
     # staff/system-user directory. Student accounts live under /students.
     q = (
-        select(User).where(User.is_active == True, staff_user_clause())
+        select(User).where(staff_user_clause())
         .options(
             selectinload(User.department),
             selectinload(User.college),
             selectinload(User.role_assignments).selectinload(UserRoleAssignment.department),
         )
     )
+    if not (include_inactive and user.active_role == UserRole.SUPER_ADMIN):
+        q = q.where(User.is_active == True)  # noqa: E712
+    if college_id:
+        q = q.where(User.college_id == college_id)
     condition = _role_holder_condition(role_enum, scope_department_id)
     if condition is not None:
         q = q.where(condition)

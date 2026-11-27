@@ -4,10 +4,12 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { useRole } from "@/stores/auth.store";
 import { toast } from "sonner";
-import { Users, Plus, Search, Loader2, Pencil, KeyRound, Upload, ShieldCheck, Repeat } from "lucide-react";
+import { Users, Plus, Search, Loader2, Pencil, KeyRound, Upload, ShieldCheck, Repeat, Trash2, RotateCcw } from "lucide-react";
 import { ROLES, ADMIN_ROLES, levelLabel, INCHARGE_ROLES } from "@/lib/utils";
 import { ChangePasswordModal } from "@/components/ui/change-password-modal";
 import { UserBulkUploadModal } from "@/components/ui/user-bulk-upload-modal";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { DeletionRequestsPanel, RemovalModal } from "@/components/ui/user-removal";
 
 interface User {
   id: string; email: string; full_name: string; role: string; designation: string | null;
@@ -17,6 +19,8 @@ interface User {
   title?: string | null; employee_id?: string | null; date_of_birth?: string | null; gender?: string | null;
   blood_group?: string | null; father_name?: string | null; address?: string | null;
   college_id?: string | null;
+  college_name?: string | null;
+  is_active?: boolean;
   // Every persisted role assignment, role + department kept as a pair (see
   // GET /auth/users). `role`/`department_name` above are only the user's
   // legacy primary role / home department.
@@ -89,6 +93,12 @@ export default function UsersPage() {
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
+  const [deptFilter, setDeptFilter] = useState("");
+  const [collegeFilter, setCollegeFilter] = useState("");
+  const [showInactive, setShowInactive] = useState(false);
+  const [removeUser, setRemoveUser] = useState<User | null>(null);
+  const [reactivateUser, setReactivateUser] = useState<User | null>(null);
+  const isSuperAdmin = role === "super_admin";
   const [showCreate, setShowCreate] = useState(false);
   const [editUser, setEditUser] = useState<User | null>(null);
   const [editForm, setEditForm] = useState(EMPTY_EDIT_FORM);
@@ -110,8 +120,13 @@ export default function UsersPage() {
   const [sapReason, setSapReason] = useState("");
 
   const { data: users = [], isLoading } = useQuery<User[]>({
-    queryKey: ["ams-users"],
-    queryFn: async () => (await api.get("/auth/users")).data,
+    queryKey: ["ams-users", showInactive],
+    queryFn: async () => (await api.get("/auth/users", { params: showInactive ? { include_inactive: true } : undefined })).data,
+  });
+  const reactivate = useMutation({
+    mutationFn: (u: User) => api.patch(`/auth/users/${u.id}`, { is_active: true }),
+    onSuccess: () => { toast.success("Account reactivated."); setReactivateUser(null); qc.invalidateQueries({ queryKey: ["ams-users"] }); },
+    onError: () => { setReactivateUser(null); toast.error("Could not reactivate the account."); },
   });
 
   // Full, unfiltered Department list — used whenever no Programme is
@@ -120,13 +135,11 @@ export default function UsersPage() {
   const { data: departments = [] } = useQuery<DepartmentOpt[]>({
     queryKey: ["ams-departments"],
     queryFn: async () => (await api.get("/departments")).data,
-    enabled: showCreate || !!editUser || !!rolesUser,
   });
 
   const { data: colleges = [] } = useQuery<{ id: string; name: string }[]>({
     queryKey: ["ams-colleges-active"],
     queryFn: async () => (await api.get("/admin/colleges")).data,
-    enabled: showCreate || !!editUser,
   });
 
   const { data: programs = [] } = useQuery<ProgramOpt[]>({
@@ -258,6 +271,9 @@ export default function UsersPage() {
     // A user matches a role filter if ANY of their assignments has that role
     // (the legacy primary `u.role` is only a fallback for a response without assignments).
     (!roleFilter || (u.assigned_role_assignments ? u.assigned_role_assignments.some((a) => a.role === roleFilter) : u.role === roleFilter)) &&
+    // Department: any role assignment in that department (multi-department faculty), else the home department.
+    (!deptFilter || u.department_id === deptFilter || (u.assigned_role_assignments ?? []).some((a) => a.department_id === deptFilter)) &&
+    (!collegeFilter || u.college_id === collegeFilter) &&
     (!search || u.full_name.toLowerCase().includes(search.toLowerCase()) || u.email.toLowerCase().includes(search.toLowerCase()))
   );
 
@@ -333,8 +349,8 @@ export default function UsersPage() {
       </div>
 
       {/* Filters */}
-      <div className="flex gap-3 mb-5">
-        <div className="relative flex-1 max-w-xs">
+      <div className="flex flex-wrap gap-3 mb-5">
+        <div className="relative flex-1 min-w-[220px] max-w-xs">
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-600" />
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search users…"
             className="w-full pl-9 pr-4 py-2.5 border border-gray-200 rounded-xl text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
@@ -344,7 +360,25 @@ export default function UsersPage() {
           <option value="">All Roles</option>
           {ROLE_OPTIONS.map((r) => <option key={r} value={r}>{ROLES[r as keyof typeof ROLES]}</option>)}
         </select>
+        <select value={deptFilter} onChange={(e) => setDeptFilter(e.target.value)} aria-label="Department"
+          className="border border-gray-200 rounded-xl px-3 py-2.5 text-base focus:outline-none max-w-xs">
+          <option value="">All Departments</option>
+          {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+        </select>
+        <select value={collegeFilter} onChange={(e) => setCollegeFilter(e.target.value)} aria-label="College"
+          className="border border-gray-200 rounded-xl px-3 py-2.5 text-base focus:outline-none max-w-xs">
+          <option value="">All Colleges</option>
+          {colleges.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+        {isSuperAdmin && (
+          <label className="flex items-center gap-2 text-base text-gray-700 whitespace-nowrap">
+            <input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} className="h-4 w-4 accent-[#0D6E6E]" />
+            Show inactive
+          </label>
+        )}
       </div>
+
+      {isSuperAdmin && <DeletionRequestsPanel />}
 
       {/* Create modal */}
       {showCreate && (
@@ -665,8 +699,8 @@ export default function UsersPage() {
             </thead>
             <tbody>
               {filtered.map((u, i) => (
-                <tr key={u.id} className={i % 2 === 0 ? "bg-white" : "bg-gray-50/50"}>
-                  <td className="px-4 py-3 font-medium">{u.full_name}</td>
+                <tr key={u.id} className={u.is_active === false ? "bg-gray-100 text-gray-500" : i % 2 === 0 ? "bg-white" : "bg-gray-50/50"}>
+                  <td className="px-4 py-3 font-medium">{u.full_name}{u.is_active === false && <span className="ml-2 px-1.5 py-0.5 rounded bg-gray-300 text-gray-700 text-xs font-semibold">Inactive</span>}</td>
                   <td className="px-4 py-3 text-gray-700">{u.email}</td>
                   <td className="px-4 py-3"><span className="px-2 py-0.5 bg-[#E6F4F4] text-[#0D6E6E] rounded text-sm font-semibold">{ROLES[u.role as keyof typeof ROLES] ?? u.role}</span></td>
                   <td className="px-4 py-3 text-gray-700">{u.designation ?? "—"}</td>
@@ -699,6 +733,13 @@ export default function UsersPage() {
                           onClick={() => { setSapUser(u); setSapTarget("faculty"); setSapDept(""); setSapReason(""); }}
                           title="SAP roles (Administrator / Finance & Accounts)"
                           className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"><Repeat size={16} /></button>
+                        {isSuperAdmin && (u.is_active === false ? (
+                          <button onClick={() => setReactivateUser(u)} title="Reactivate account"
+                            className="p-1.5 text-green-700 hover:bg-green-50 rounded-lg"><RotateCcw size={16} /></button>
+                        ) : (
+                          <button onClick={() => setRemoveUser(u)} title="Deactivate or delete (shows dependencies first)"
+                            className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg"><Trash2 size={16} /></button>
+                        ))}
                       </div>
                     </td>
                   )}
@@ -708,6 +749,12 @@ export default function UsersPage() {
           </table>
         )}
       </div>
+      {removeUser && <RemovalModal userId={removeUser.id} onClose={() => setRemoveUser(null)} />}
+      {reactivateUser && (
+        <ConfirmDialog title="Reactivate account?" message={`${reactivateUser.full_name} will be able to log in again.`}
+          confirmLabel="Yes, Reactivate" confirmClassName="bg-green-600 hover:bg-green-700 text-white"
+          onConfirm={() => reactivate.mutate(reactivateUser)} onCancel={() => setReactivateUser(null)} />
+      )}
     </div>
   );
 }

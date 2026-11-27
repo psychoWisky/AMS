@@ -3,8 +3,11 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { toast } from "sonner";
-import { UserCog, Plus, Search, Loader2, Mail, Upload, Pencil } from "lucide-react";
+import { UserCog, Plus, Search, Loader2, Mail, Upload, Pencil, UserMinus } from "lucide-react";
 import { UserBulkUploadModal } from "@/components/ui/user-bulk-upload-modal";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { useUser } from "@/stores/auth.store";
+import type { DeletionRequest } from "@/components/ui/user-removal";
 
 interface Faculty {
   id: string; email: string; full_name: string; title: string | null;
@@ -40,8 +43,36 @@ const EMPTY_EDIT_FORM = {
   address: "", college_id: "",
 };
 
+const REQUEST_STATUS: Record<string, string> = {
+  pending: "Pending with Super Admin", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled",
+};
+
 export default function FacultiesPage() {
   const qc = useQueryClient();
+  const me = useUser();
+  // Faculty removal requests (BUSINESS_LOGIC.md AO) — the HOD requests, the Super Admin decides.
+  const [removeTarget, setRemoveTarget] = useState<Faculty | null>(null);
+  const [removeReason, setRemoveReason] = useState("");
+  const [cancelTarget, setCancelTarget] = useState<DeletionRequest | null>(null);
+  const { data: removalRequests = [] } = useQuery<DeletionRequest[]>({
+    queryKey: ["ams-faculty-deletion-requests", "hod"],
+    queryFn: async () => (await api.get("/faculty-deletion-requests")).data,
+  });
+  const pendingByFaculty = new Map(removalRequests.filter((r) => r.status === "pending" && r.faculty_id).map((r) => [r.faculty_id as string, r]));
+  const requestRemoval = useMutation({
+    mutationFn: () => api.post("/faculty-deletion-requests", { faculty_id: removeTarget?.id, reason: removeReason.trim() }),
+    onSuccess: () => {
+      toast.success("Removal request sent to the Super Admin.");
+      setRemoveTarget(null); setRemoveReason("");
+      qc.invalidateQueries({ queryKey: ["ams-faculty-deletion-requests"] });
+    },
+    onError: (e: unknown) => toast.error((e as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? "Could not send the request."),
+  });
+  const cancelRemoval = useMutation({
+    mutationFn: (id: string) => api.post(`/faculty-deletion-requests/${id}/cancel`),
+    onSuccess: () => { toast.success("Request cancelled."); setCancelTarget(null); qc.invalidateQueries({ queryKey: ["ams-faculty-deletion-requests"] }); },
+    onError: () => { setCancelTarget(null); toast.error("Could not cancel the request."); },
+  });
   const [search, setSearch] = useState("");
   const [showCreate, setShowCreate] = useState(false);
   const [showBulkUpload, setShowBulkUpload] = useState(false);
@@ -180,7 +211,18 @@ export default function FacultiesPage() {
                   <td className="px-4 py-3 text-gray-700">{f.designation ?? "—"}</td>
                   <td className="px-4 py-3 text-gray-700">{f.mobile ?? "—"}</td>
                   <td className="px-4 py-3">
-                    <button onClick={() => openEdit(f)} title="Edit faculty" className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"><Pencil size={16} /></button>
+                    <div className="flex items-center gap-1">
+                      <button onClick={() => openEdit(f)} title="Edit faculty" className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"><Pencil size={16} /></button>
+                      {pendingByFaculty.has(f.id) ? (
+                        <>
+                          <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-xs font-semibold">Removal requested</span>
+                          <button onClick={() => setCancelTarget(pendingByFaculty.get(f.id)!)} className="px-2 py-1 text-xs font-semibold text-gray-600 hover:underline">Cancel</button>
+                        </>
+                      ) : f.id !== me?.id && (
+                        <button onClick={() => { setRemoveTarget(f); setRemoveReason(""); }} title="Request removal (decided by the Super Admin)"
+                          className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg"><UserMinus size={16} /></button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -188,6 +230,54 @@ export default function FacultiesPage() {
           </table>
         )}
       </div>
+
+      {removalRequests.length > 0 && (
+        <div className="mt-6 bg-white rounded-2xl border border-gray-200 overflow-auto">
+          <h2 className="px-4 pt-4 pb-2 font-bold text-gray-900">Faculty removal requests</h2>
+          <table className="w-full text-sm">
+            <thead className="bg-gray-50 border-y border-gray-200">
+              <tr>{["Faculty", "Reason", "Status", "Super Admin remark", "Requested"].map((h) => (
+                <th key={h} className="text-left px-4 py-2.5 font-semibold text-gray-700">{h}</th>
+              ))}</tr>
+            </thead>
+            <tbody>
+              {removalRequests.map((r) => (
+                <tr key={r.id} className="border-b border-gray-50 last:border-0 align-top">
+                  <td className="px-4 py-2.5 font-medium text-gray-900">{r.faculty_name}</td>
+                  <td className="px-4 py-2.5 text-gray-700 whitespace-pre-wrap">{r.reason}</td>
+                  <td className="px-4 py-2.5">{REQUEST_STATUS[r.status] ?? r.status}{r.decision ? ` — account ${r.decision}` : ""}</td>
+                  <td className="px-4 py-2.5 text-gray-700">{r.decision_remark ?? "—"}</td>
+                  <td className="px-4 py-2.5 text-gray-500">{r.created_at ? new Date(r.created_at).toLocaleDateString() : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {removeTarget && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6 space-y-3">
+            <h3 className="text-xl font-bold">Request removal of {removeTarget.full_name}</h3>
+            <p className="text-sm text-gray-600">The Super Admin reviews the request and the faculty member&apos;s current work and records, then deactivates or deletes the account, or rejects the request.</p>
+            <label className="block text-sm font-semibold text-gray-700" htmlFor="removal-reason">Reason *</label>
+            <textarea id="removal-reason" rows={4} value={removeReason} onChange={(e) => setRemoveReason(e.target.value)}
+              placeholder="Why should this faculty member be removed?"
+              className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
+            <div className="flex gap-3 justify-end">
+              <button onClick={() => setRemoveTarget(null)} className="px-4 py-2 border border-gray-200 rounded-xl text-sm font-semibold text-gray-700 hover:bg-gray-50">Cancel</button>
+              <button onClick={() => requestRemoval.mutate()} disabled={!removeReason.trim() || requestRemoval.isPending}
+                className="px-4 py-2 bg-red-600 text-white rounded-xl text-sm font-semibold hover:bg-red-700 disabled:opacity-50">
+                {requestRemoval.isPending ? "Sending…" : "Send request"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {cancelTarget && (
+        <ConfirmDialog title="Cancel removal request?" message={`The request to remove ${cancelTarget.faculty_name} will be withdrawn.`}
+          confirmLabel="Yes, Cancel Request" onConfirm={() => cancelRemoval.mutate(cancelTarget.id)} onCancel={() => setCancelTarget(null)} />
+      )}
 
       {showCreate && (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
