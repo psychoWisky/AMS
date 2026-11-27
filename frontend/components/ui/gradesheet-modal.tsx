@@ -14,7 +14,7 @@ const THEORY_COMPONENTS = [
 
 interface Props {
   mode: "create" | "edit";
-  offering: Pick<OfferingInfo, "id" | "course_number" | "credit">;
+  offering: Pick<OfferingInfo, "id" | "course_number" | "credit"> & { credit_type?: string };
   students?: { id: string; name: string; roll_no: string | null }[];
   sheets?: SheetRow[];
   sheetId?: string;
@@ -46,7 +46,9 @@ export function GradesheetStructureModal({ mode, offering, students = [], sheets
   const marksOk = cents(theoryTotal) > 0 || cents(practicalTotal) > 0;
   const passOk = cents(theoryPass) <= cents(theoryTotal) && cents(practicalPass) <= cents(practicalTotal);
   const subsetOk = mode === "edit" || type === "new" || subset.size > 0;
-  const valid = theoryOk && marksOk && passOk && subsetOk;
+  // BUSINESS_LOGIC.md AX.3 — a non-credit course is graded S / US / I with no marks structure
+  const nonCredit = offering.credit_type === "Non-credit";
+  const valid = nonCredit ? subsetOk : theoryOk && marksOk && passOk && subsetOk;
 
   const save = useMutation({
     mutationFn: async () => {
@@ -120,6 +122,11 @@ export function GradesheetStructureModal({ mode, offering, students = [], sheets
             </div>
           )}
 
+          {nonCredit ? (
+            <p className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
+              Non-credit course: no marks structure. You will grade each student <b>S</b> (Satisfactory), <b>US</b> (Unsatisfactory) or <b>I</b> (Incomplete). These grades are not counted in the GPA.
+            </p>
+          ) : (<>
           <div className="border border-gray-200 rounded-xl p-4 space-y-3">
             <h4 className="font-bold text-gray-900">Theory</h4>
             <div className="grid grid-cols-2 gap-4">
@@ -156,6 +163,7 @@ export function GradesheetStructureModal({ mode, offering, students = [], sheets
           </div>
           {!marksOk && <p className="text-sm text-red-600">Configure Total Theory Marks and/or Total Practical Marks.</p>}
           {!passOk && <p className="text-sm text-red-600">Pass marks cannot exceed the corresponding total.</p>}
+          </>)}
         </div>
         <div className="flex justify-end gap-3 px-6 py-4 border-t border-gray-100">
           <button onClick={onClose} disabled={save.isPending} className="px-5 py-2.5 border border-gray-200 rounded-xl font-semibold text-gray-700 hover:bg-gray-50">Close</button>

@@ -700,6 +700,13 @@ async def t_full_approval_chain_and_related():
     d_sa = await _detail(sid, S["SA"])
     assert (d_sa["advisory_remark"], d_sa["overall_progress"], d_sa["student_conduct"]) == (
         "ZZTEST Good steady progress.", "ZZTEST On track.", "ZZTEST Excellent.")
+    # AW.2 — the approved report's PDF is frozen: stored on first generation, then served unchanged
+    frozen = _UPLOAD_ROOT / str(sid) / "approved_report.pdf"
+    r1 = await _call("GET", f"/progress-reports/{sid}/document", TOK["s_px"])
+    assert r1.status_code == 200 and frozen.is_file(), "frozen file written after approval"
+    frozen.write_bytes(frozen.read_bytes() + b"%ZZTEST-FROZEN")
+    r2 = await _call("GET", f"/progress-reports/{sid}/document", TOK["dpgs"])
+    assert r2.content.endswith(b"%ZZTEST-FROZEN"), "served from the frozen file, not re-rendered"
     # AW.4/AW.5 — submission times; the historical list is scoped like the detail
     assert len(d_sa["submissions"]) == 1 and d_sa["submissions"][0]["submitted_at"] == d_sa["submitted_at"]
     for who, tok in (("SA", S["SA"]), ("dpgs", TOK["dpgs"]), ("hod1", TOK["hod1"]), ("incharge", TOK["incharge"]), ("ma1", TOK["ma1"])):

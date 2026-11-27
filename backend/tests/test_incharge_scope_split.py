@@ -679,6 +679,19 @@ async def t_scope_match_dpgs_dual_stream_department_never_matches():
         assert _offering_incharge_scope_match(scope, offering) is False, scope
 
 
+async def t_scope_match_stream_case_and_student_fallback():
+    """AX.11 — streams compare case-insensitively ("veterinary", "fisheries"); a department with no single stream is
+    decided by the students' own programmes (previously such a sheet reached NO Incharge)."""
+    assert _offering_incharge_scope_match({("PG", "Veterinary")}, _offering_stub("veterinary", "PG")) is True
+    assert _offering_incharge_scope_match({("PG", "Fishery")}, _offering_stub("fisheries", "PG")) is True
+    vet_pg = SimpleNamespace(program=SimpleNamespace(level="PG", faculty="Veterinary"))
+    for stream in (None, "", "Veterinary/Fishery"):
+        offering = _offering_stub(stream, "PG")
+        assert _offering_incharge_scope_match({("PG", "Veterinary")}, offering, [vet_pg]) is True, stream
+        assert _offering_incharge_scope_match({("PG", "Fishery")}, offering, [vet_pg]) is False, stream
+        assert _offering_incharge_scope_match({("PG", "Veterinary")}, offering) is False, "no students -> no match"
+
+
 async def t_scope_match_missing_department():
     offering = _offering_stub(None, "PG")
     assert _offering_incharge_scope_match({("PG", "Veterinary")}, offering) is False
@@ -884,6 +897,7 @@ async def main() -> None:
             "Scope match: Fishery department": t_scope_match_fishery_department,
             "Scope match: DPGS dual-stream department never matches": t_scope_match_dpgs_dual_stream_department_never_matches,
             "Scope match: missing department": t_scope_match_missing_department,
+            "Scope match: stream case-insensitive + no-stream department decided by students (AX.11)": t_scope_match_stream_case_and_student_fallback,
             "Scope match: invalid programme level": t_scope_match_invalid_programme_level,
             "Scope match: PhD grouped as PG": t_scope_match_phd_grouped_as_pg,
             "Scope match: same course, different-faculty offerings isolated": t_scope_match_same_course_different_faculty_offerings_isolated,

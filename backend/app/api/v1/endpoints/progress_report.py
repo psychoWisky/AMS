@@ -831,6 +831,14 @@ async def progress_report_document(
     await _authorize_view(r, user, db)
     if not r.submitted_at:
         raise HTTPException(400, "The Progress Report PDF is generated once the report is submitted.")
+    filename = urllib.parse.quote(f"Progress-Report-{(r.student_roll_snapshot or str(r.id)).replace('/', '-')}.pdf", safe="")
+    disposition = {"Content-Disposition": f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{filename}"}
+    # AW.2 — an approved report's PDF is frozen: stored the first time it is produced after final approval and served
+    # from that file ever after. The record itself can no longer change once approved, so this equals the
+    # approval-time document.
+    frozen = _proceedings_dir(r.id) / "approved_report.pdf"
+    if r.status == "approved" and frozen.is_file():
+        return Response(frozen.read_bytes(), media_type="application/pdf", headers=disposition)
     cycle = _latest_cycle(r)
     session_year, session_semester = _session_labels(r.semester_completed)
     dept = await resolve_student_department_id(r.student_id, db)
@@ -854,9 +862,10 @@ async def progress_report_document(
         raise HTTPException(503, "PDF generation service is currently unavailable.")
     except ChromiumRenderFailed:
         raise HTTPException(422, "Unable to generate the Progress Report document.")
-    filename = urllib.parse.quote(f"Progress-Report-{(r.student_roll_snapshot or str(r.id)).replace('/', '-')}.pdf", safe="")
-    return Response(pdf, media_type="application/pdf",
-                    headers={"Content-Disposition": f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{filename}"})
+    if r.status == "approved":
+        frozen.parent.mkdir(parents=True, exist_ok=True)
+        frozen.write_bytes(pdf)
+    return Response(pdf, media_type="application/pdf", headers=disposition)
 
 
 # ── Major Advisor fields (separate from approval; Major-Advisor-only) ────────

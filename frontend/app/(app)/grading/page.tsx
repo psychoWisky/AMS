@@ -8,6 +8,7 @@ import { api } from "@/services/api";
 import { useRole } from "@/stores/auth.store";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { GradesheetStructureModal } from "@/components/ui/gradesheet-modal";
+import { PastGradesheetsButton } from "@/components/ui/past-gradesheets";
 import {
   ApprovalHistory, AttendanceBadge, GRADESHEET_TYPE_LABELS, GradesheetStatusBadge, PdfPreviewModal, SignatoryPanel,
   apiErrorMessage, formatDateTime,
@@ -54,6 +55,7 @@ function GradingHome({ role }: { role: string | null }) {
       <div className="mb-6">
         <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><BarChart3 size={24} className="text-[#0D6E6E]" />{isInstructor ? "Course Gradesheet Management" : "Gradesheet Approvals"}</h1>
         <p className="text-gray-700 text-base mt-1">{isInstructor ? "Gradesheets for the courses assigned to you" : "Course-wise gradesheets awaiting your review, approval (signature) or revert"}</p>
+        <div className="mt-3"><PastGradesheetsButton /></div>
       </div>
       {isInstructor && <AssignedCourses />}
       {isCoe && (
@@ -232,7 +234,8 @@ function ManageOffering({ offeringId, onBack }: { offeringId: string; onBack: ()
 
 // ── Gradesheet details / data entry / approval ───────────────────────────────
 
-interface Edit { marks: Record<string, string>; attendance: string; remark: string; absent: boolean }
+interface Edit { marks: Record<string, string>; attendance: string; remark: string; absent: boolean; su: string }
+const SU_LABEL: Record<string, string> = { S: "S — Satisfactory", US: "US — Unsatisfactory", I: "I — Incomplete" };
 const parseNum = (v: string): number | null => (v.trim() === "" ? null : Number(v));
 function buildEdits(d: GradesheetDetail): Record<string, Edit> {
   const next: Record<string, Edit> = {};
@@ -240,11 +243,14 @@ function buildEdits(d: GradesheetDetail): Record<string, Edit> {
     next[e.student_id] = {
       marks: Object.fromEntries(d.structure.components.map((c) => [c.code, e.component_marks[c.code] === null || e.component_marks[c.code] === undefined ? "" : String(e.component_marks[c.code])])),
       attendance: e.attendance_percent === null ? "" : String(e.attendance_percent), remark: e.remark ?? "", absent: e.is_absent,
+      su: e.grade_letter && ["S", "US", "I"].includes(e.grade_letter) ? e.grade_letter : "",
     };
   });
   return next;
 }
 const fmt = (n: number | null | undefined, d = 2) => (n === null || n === undefined ? "—" : Number.isInteger(n) ? String(n) : n.toFixed(d).replace(/\.?0+$/, ""));
+// BUSINESS_LOGIC.md AX.4 — the grade with its points, e.g. "A+ (9)"; S / US / I carry no points
+const gradeText = (letter: string | null, points: number | null) => (letter ? (points === null || points === undefined ? letter : `${letter} (${fmt(points)})`) : "—");
 
 function SheetDetailView({ sheetId }: { sheetId: string }) {
   const router = useRouter();
@@ -284,6 +290,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
   };
 
   const comps = d?.structure.components ?? [];
+  const su = d?.grading_mode === "su";
   const theory = comps.filter((c) => c.component_type === "theory");
   const practical = comps.filter((c) => c.component_type === "practical");
 
@@ -291,6 +298,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
     mutationFn: () => api.put(`/grading/sheets/${sheetId}/entries`, {
       entries: d!.entries.map((e) => {
         const ed = edits[e.student_id];
+        if (su) return { student_id: e.student_id, remark: ed.remark, attendance_percent: parseNum(ed.attendance), su_grade: ed.su || null };
         return {
           student_id: e.student_id, is_absent: ed.absent, remark: ed.remark, attendance_percent: parseNum(ed.attendance),
           component_marks: Object.fromEntries(comps.map((c) => [c.code, parseNum(ed.marks[c.code] ?? "")])),
@@ -386,9 +394,9 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
             <div key={l}><p className="text-gray-600">{l}</p><p className="font-semibold">{v ?? "—"}</p></div>
           ))}
         </div>
-        <p className="text-sm text-gray-700 mt-3">
+        {su ? <p className="text-sm text-gray-700 mt-3">Non-credit course — graded S / US / I (not counted in the GPA).</p> : <p className="text-sm text-gray-700 mt-3">
           Theory {fmt(d.structure.total_theory_marks)} (pass {fmt(d.structure.theory_pass_marks)}) · Practical {fmt(d.structure.total_practical_marks)} (pass {fmt(d.structure.practical_pass_marks)})
-        </p>
+        </p>}
       </div>
 
       <div className="bg-white rounded-2xl border border-gray-200 p-5 mb-5">
@@ -396,6 +404,41 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
           <h2 className="text-base font-bold text-gray-900">Student Grades</h2>
           {editable && dirty && <span className="text-sm text-amber-700 font-semibold">Unsaved changes — save to recalculate grades</span>}
         </div>
+        {su ? (
+          <div className="overflow-auto max-h-[70vh]">
+            <table className="w-full text-sm border-collapse">
+              <thead className="bg-gray-50 sticky top-0 z-10"><tr>
+                {["SL NO", "Roll No", "Name", "Grade (S / US / I)", "Attendance %", "Remark"].map((h) => <th key={h} className={cell}>{h}</th>)}
+              </tr></thead>
+              <tbody>
+                {d.entries.map((e, i) => {
+                  const ed = edits[e.student_id];
+                  if (!ed) return null;
+                  return (
+                    <tr key={e.id} className={i % 2 === 0 ? "bg-white" : "bg-gray-50/60"}>
+                      <td className={cell}>{i + 1}</td><td className={`${cell} font-mono`}>{e.student_roll ?? "—"}</td><td className={`${cell} text-left`}>{e.student_name ?? "—"}</td>
+                      <td className={cell}>
+                        {editable ? (
+                          <select value={ed.su} onChange={(ev) => setEdit(e.student_id, { su: ev.target.value })} aria-label={`Grade for ${e.student_name ?? "student"}`}
+                            className="border border-gray-200 rounded-md px-2 py-1 focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]">
+                            <option value="">Select…</option>{Object.entries(SU_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                          </select>
+                        ) : <span className={`font-bold ${e.grade_letter === "US" ? "text-red-600" : e.grade_letter === "I" ? "text-amber-700" : "text-[#0D6E6E]"}`}>{e.grade_letter ? SU_LABEL[e.grade_letter] ?? e.grade_letter : "—"}</span>}
+                      </td>
+                      <td className={cell}>
+                        {editable ? <input type="number" min={0} max={100} step="0.01" value={ed.attendance} onChange={(ev) => setEdit(e.student_id, { attendance: ev.target.value })} className={inp} />
+                          : <AttendanceBadge percent={e.attendance_percent} />}
+                      </td>
+                      <td className={`${cell} text-left`}>
+                        {editable ? <input value={ed.remark} onChange={(ev) => setEdit(e.student_id, { remark: ev.target.value })} className="w-40 border border-gray-200 rounded-md px-2 py-1 focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" /> : (e.remark ?? "")}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
         <div className="overflow-auto max-h-[70vh]">
           <table className="w-full text-sm border-collapse">
             <thead className="bg-gray-50 sticky top-0 z-10">
@@ -433,7 +476,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
                     {practical.map(markCell)}
                     <td className={`${cell} font-semibold`}>{show(editable ? lv?.grand : e.grand_total)}</td>
                     <td className={cell}>{ed.absent || e.is_absent ? "—" : (editable ? lv?.pct : e.marks_percent) == null ? "—" : (editable ? lv!.pct! : e.marks_percent!).toFixed(2)}</td>
-                    <td className={`${cell} font-bold ${e.grade_letter === "F" ? "text-red-600" : "text-[#0D6E6E]"}`}>{e.grade_letter ?? "—"}</td>
+                    <td className={`${cell} font-bold ${e.grade_letter === "F" ? "text-red-600" : "text-[#0D6E6E]"}`}>{gradeText(e.grade_letter, e.grade_points)}</td>
                     <td className={cell}>
                       {editable ? <input type="number" min={0} max={100} step="0.01" value={ed.attendance} onChange={(ev) => setEdit(e.student_id, { attendance: ev.target.value })} className={inp} />
                         : <AttendanceBadge percent={e.attendance_percent} />}
@@ -448,6 +491,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
             </tbody>
           </table>
         </div>
+        )}
         <p className="text-xs text-gray-500 mt-2">Attendance: below 75% red · 75%–85% yellow · above 85% green. AB = absent. Grades are calculated by the server when you save.</p>
       </div>
 
@@ -460,7 +504,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
 
       {showPdf && <PdfPreviewModal title={`Gradesheet — ${d.course.course_number}`} path={`/grading/sheets/${sheetId}/document`} filename={`Gradesheet-${d.course.course_number}.pdf`} onClose={() => setShowPdf(false)} />}
       {showStructure && (
-        <GradesheetStructureModal mode="edit" sheetId={sheetId} offering={{ id: d.offering_id, course_number: d.course.course_number, credit: d.course.credit }} initial={{ ...d.structure }}
+        <GradesheetStructureModal mode="edit" sheetId={sheetId} offering={{ id: d.offering_id, course_number: d.course.course_number, credit: d.course.credit, credit_type: d.course.credit_type }} initial={{ ...d.structure }}
           onClose={() => setShowStructure(false)} onSaved={() => { setShowStructure(false); refresh(); }} />
       )}
       {confirm === "submit" && <ConfirmDialog title="Submit for approval?" message="Submitting signs the gradesheet as its preparer and locks it for editing until it is approved or reverted." confirmLabel="Submit" confirmClassName="bg-indigo-600 hover:bg-indigo-700 text-white" onConfirm={() => submit.mutate()} onCancel={() => setConfirm(null)} />}

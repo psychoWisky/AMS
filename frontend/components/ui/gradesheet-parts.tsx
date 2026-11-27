@@ -48,6 +48,7 @@ export interface GradesheetDetail {
   id: string; offering_id: string; gradesheet_type: string; related_sheet_id: string | null;
   status: string; is_locked: boolean; teacher: string | null;
   created_at: string | null; submitted_at: string | null; finalized_at: string | null;
+  grading_mode?: "su" | "marks";
   course: { college: string | null; degree: string | null; department: string | null; course_number: string; course_title: string; credit: string; credit_type: string; semester: string | null; session: string | null };
   students: { total: number; male: number; female: number };
   structure: { total_theory_marks: number; theory_pass_marks: number; total_practical_marks: number; practical_pass_marks: number; components: ComponentDef[] };

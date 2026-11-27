@@ -103,40 +103,16 @@
         {% if practical %}<td>{% if e.is_absent %}AB{% elif e.component_marks["practical"] is not none %}{{ "%g"|format(e.component_marks["practical"]) }}{% else %}—{% endif %}</td>{% endif %}
         <td>{% if e.is_absent %}AB{% elif e.grand_total is not none %}{{ "%g"|format(e.grand_total) }}{% else %}—{% endif %}</td>
         <td>{% if e.is_absent %}—{% elif e.marks_percent is not none %}{{ "%.2f"|format(e.marks_percent) }}{% else %}—{% endif %}</td>
-        <td>{{ e.grade_letter or "—" }}</td>
+        <td>{{ e.grade_letter or "—" }}{% if e.grade_points is not none %} ({{ "%g"|format(e.grade_points) }}){% endif %}</td>
         <td class="{% if e.attendance_band %}att-{{ e.attendance_band }}{% endif %}">{% if e.attendance_percent is not none %}{{ "%.2f"|format(e.attendance_percent) }}{% else %}—{% endif %}</td>
         <td class="left">{{ e.remark or "" }}</td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
-  <p class="muted">Attendance: below 75% red, 75%–85% yellow, above 85% green. AB = absent.</p>
+  <p class="muted">Attendance: below 75% red, 75%–85% yellow, above 85% green. AB = absent. S / US / I = Satisfactory / Unsatisfactory / Incomplete (non-credit; not counted in GPA).</p>
 
-  <p class="section-heading">Signatories</p>
-  {% if signatories %}
-  <table class="sign">
-    <thead><tr><th style="width:26%">Role</th><th style="width:30%">Name</th><th>Signature status</th></tr></thead>
-    <tbody>
-      {% for s in signatories.instructors %}
-      <tr>
-        <td>Course Instructor{% if s.stage_type == "creator" %} (Prepared by){% endif %}</td>
-        <td>{{ s.name or "—" }}</td>
-        <td>{% if s.status == "approved" %}Signed {{ s.signed_at_display }}{% elif s.status == "deemed_approved" %}Not signed — auto-forwarded after 24 hours ({{ s.signed_at_display }}){% elif s.status == "reverted" %}Reverted {{ s.signed_at_display }}{% else %}Pending{% endif %}</td>
-      </tr>
-      {% endfor %}
-      {% for label, s in [("HOD", signatories.hod), ("Incharge Academic Cell", signatories.incharge), ("DPGS", signatories.dpgs), ("Controller of Examination", signatories.coe)] %}
-      <tr>
-        <td>{{ label }}</td>
-        <td>{{ (s.name if s else None) or "—" }}</td>
-        <td>{% if s and s.status == "approved" %}Signed {{ s.signed_at_display }}{% elif s and s.status == "reverted" %}Reverted {{ s.signed_at_display }}{% else %}Pending{% endif %}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  {% else %}
-  <p class="muted">Not yet submitted for approval — no signatures recorded.</p>
-  {% endif %}
-
-  <p class="footer-note">System-generated on {{ generated_at.strftime("%d/%m/%Y %H:%M") }} UTC. Signature timestamps are in IST.</p>
+  {# BUSINESS_LOGIC.md AX.8 — no signatories / approval information on the gradesheet PDF. #}
+  <p class="footer-note">System-generated on {{ generated_at.strftime("%d/%m/%Y %H:%M") }} UTC.</p>
 </body>
 </html>

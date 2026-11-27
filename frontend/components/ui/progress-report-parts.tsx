@@ -49,18 +49,20 @@ export interface ProgressReportDetail {
   record_changes?: { by: string | null; at: string | null; changes: { field: string; old: unknown; new: unknown }[] }[];
 }
 
+// Same format as the PDF (BUSINESS_LOGIC.md AW): 26-Nov-2026 / 26-Nov-2026 12:24 AM IST, always in Indian time.
+const IST = (iso: string, opts: Intl.DateTimeFormatOptions) =>
+  Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", ...opts }).formatToParts(new Date(iso)).map((p) => [p.type, p.value]));
+
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) return "—";
-  const d = new Date(iso);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+  const p = IST(iso, { day: "2-digit", month: "short", year: "numeric" });
+  return `${p.day}-${p.month}-${p.year}`;
 }
 
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "—";
-  const d = new Date(iso);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const p = IST(iso, { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: true });
+  return `${p.day}-${p.month}-${p.year} ${p.hour}:${p.minute} ${String(p.dayPeriod).toUpperCase()} IST`;
 }
 
 export function apiErrorMessage(e: unknown, fallback: string): string {
@@ -112,7 +114,7 @@ export function StageTimeline({ stages }: { stages: ProgressReportStage[] }) {
         <tbody>
           {stages.map((s) => (
             <tr key={s.sequence} className="border-b border-gray-50 last:border-0">
-              <td className="px-4 py-2.5 font-semibold">{s.role_label}{!s.requires_otp && <span className="block text-xs font-normal text-gray-500">Workflow approval (not a signatory)</span>}</td>
+              <td className="px-4 py-2.5 font-semibold">{s.role_label}</td>
               <td className="px-4 py-2.5 text-gray-700">{s.assigned_to ?? "—"}</td>
               <td className="px-4 py-2.5"><StageBadge stage={s} /></td>
               <td className="px-4 py-2.5 text-gray-700">{s.status === "approved" || s.status === "reverted" ? s.acted_by : "—"}</td>

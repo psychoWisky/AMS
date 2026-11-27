@@ -68,25 +68,32 @@ _STAGE_ROLE = {
 _CREDIT_TYPE_LABEL = {"credit": "Credit", "non_credit": "Non-credit"}
 
 
-def _offering_incharge_scope_match(scopes: set[tuple[str, str]], offering: CourseOffering) -> bool:
-    """Incharge Academic Cell scope-split task (this revision) — a
-    Gradesheet is per-OFFERING, not per-student, and an offering isn't
-    owned by one Programme, so `Program.faculty` can't apply here. This is
-    a deliberate, narrow exception: the faculty axis comes from the
-    offering's OWN `department.stream` (empirically reliable for every real
-    academic department — confirmed zero cross-contamination against the
-    production data; only the non-teaching DPGS administrative department
-    is dual-stream, and no gradesheet is ever created against it), and the
-    programme-group axis from `course.program_level` (the same field
-    `course_level_matches` already uses elsewhere in this codebase)."""
+_STREAM_FACULTY = {"veterinary": "Veterinary", "fishery": "Fishery", "fisheries": "Fishery"}
+
+
+def _offering_incharge_scope_match(scopes: set[tuple[str, str]], offering: CourseOffering, students=()) -> bool:
+    """Which Incharge Academic Cell sees a (per-offering) gradesheet. When the offering's department has ONE
+    Veterinary/Fishery stream (any case / "fisheries"), the (course level group, stream) pair decides, as before.
+    BUSINESS_LOGIC.md AX.11 (2026-11-28): otherwise — a department with no stream or a dual stream (e.g. the
+    departments offering Compulsory courses), which previously matched NO Incharge and left the sheet stuck — the
+    sheet goes to every Incharge whose scope covers at least one of its students' own programmes."""
     course = offering.course if offering else None
     department = offering.department if offering else None
-    if not course or not department or not department.stream:
-        return False
-    group = programme_group(course.program_level)
-    if group is None:
-        return False
-    return (group, department.stream) in scopes
+    group = programme_group(course.program_level) if course else None
+    stream = _STREAM_FACULTY.get((department.stream or "").strip().lower()) if department else None
+    if group and stream:
+        return (group, stream) in scopes
+    return any(incharge_can_access_program(scopes, getattr(st, "program", None)) for st in students if st)
+
+
+def _sheet_students(sheet: GradeSheet) -> list:
+    return [e.student for e in sheet.entries if e.student]
+
+
+async def _offering_students(db: AsyncSession, offering: CourseOffering) -> list:
+    return (await db.execute(select(User).options(selectinload(User.program)).join(
+        StudentEnrollment, StudentEnrollment.student_id == User.id).where(
+        StudentEnrollment.offering_id == offering.id, StudentEnrollment.status == "approved"))).scalars().all()
 
 
 # ── Schemas ──────────────────────────────────────────────────────────────────
@@ -117,6 +124,7 @@ class EntryIn(BaseModel):
     attendance_percent: Optional[Decimal] = None
     remark: Optional[str] = None
     is_absent: bool = False
+    su_grade: Optional[str] = None   # AX.3 — non-credit courses: "S" / "US" / "I" (no marks)
 
 
 class EntriesIn(BaseModel):
@@ -237,7 +245,7 @@ _SHEET_OPTIONS = (
     selectinload(GradeSheet.offering).selectinload(CourseOffering.semester),
     selectinload(GradeSheet.offering).selectinload(CourseOffering.calendar),
     selectinload(GradeSheet.components),
-    selectinload(GradeSheet.entries).selectinload(GradeEntry.student),
+    selectinload(GradeSheet.entries).selectinload(GradeEntry.student).selectinload(User.program),
     selectinload(GradeSheet.entries).selectinload(GradeEntry.marks),
     selectinload(GradeSheet.cycles).selectinload(GradesheetCycle.stages).selectinload(GradesheetStage.approver),
     selectinload(GradeSheet.cycles).selectinload(GradesheetCycle.stages).selectinload(GradesheetStage.assigned_user),
@@ -286,7 +294,7 @@ async def _authorize_offering_view(db: AsyncSession, offering: CourseOffering, u
         return "reviewer"
     if role in (UserRole.DPGS, UserRole.CONTROLLER_OF_EXAMINATION):
         return "reviewer"
-    if role in INCHARGE_SCOPE_ROLES and _offering_incharge_scope_match(incharge_scopes_held(user), offering):
+    if role in INCHARGE_SCOPE_ROLES and _offering_incharge_scope_match(incharge_scopes_held(user), offering, await _offering_students(db, offering)):
         return "reviewer"
     raise HTTPException(404, "Course offering not found.")
 
@@ -307,7 +315,7 @@ async def _authorize_view(db: AsyncSession, sheet: GradeSheet, user: User) -> st
         return "reviewer"
     if role in (UserRole.DPGS, UserRole.CONTROLLER_OF_EXAMINATION) and submitted:
         return "reviewer"
-    if role in INCHARGE_SCOPE_ROLES and submitted and _offering_incharge_scope_match(incharge_scopes_held(user), offering):
+    if role in INCHARGE_SCOPE_ROLES and submitted and _offering_incharge_scope_match(incharge_scopes_held(user), offering, _sheet_students(sheet)):
         return "reviewer"
     raise _not_found()
 
@@ -336,14 +344,16 @@ def _can_edit_data(sheet: GradeSheet, user: User) -> bool:
     return _is_research(sheet.offering)  # instructor-ship of the offering is checked by the caller
 
 
-def _may_act(user: User, stage: GradesheetStage, offering: CourseOffering) -> bool:
+def _may_act(user: User, stage: GradesheetStage, sheet: GradeSheet) -> bool:
+    offering = sheet.offering
     if stage.stage_type in ("creator", "instructor"):
-        return stage.assigned_user_id == user.id and user.active_role in (UserRole.FACULTY, UserRole.HOD)
+        # AX.9 — an HOD who teaches the course approves as an instructor from their FACULTY profile only (the Super
+        # Admin gives such an HOD a Faculty role); the HOD profile acts only on the HOD stage.
+        return stage.assigned_user_id == user.id and user.active_role == UserRole.FACULTY
     if stage.stage_type == "incharge":
-        # Incharge Academic Cell scope-split task (this revision).
         if user.active_role not in INCHARGE_SCOPE_ROLES:
             return False
-        return _offering_incharge_scope_match(incharge_scopes_held(user), offering)
+        return _offering_incharge_scope_match(incharge_scopes_held(user), offering, _sheet_students(sheet))
     role = _STAGE_ROLE.get(stage.stage_type)
     if user.active_role != role:
         return False
@@ -361,12 +371,12 @@ def _open_cycle(sheet: GradeSheet) -> Optional[GradesheetCycle]:
     return c if c and c.status == "open" else None
 
 
-def _actor_stage(cycle: GradesheetCycle, user: User, offering: CourseOffering) -> Optional[GradesheetStage]:
+def _actor_stage(cycle: GradesheetCycle, user: User, sheet: GradeSheet) -> Optional[GradesheetStage]:
     seq = flow.current_sequence(cycle)
     if seq is None:
         return None
     for s in cycle.stages:
-        if s.status == "pending" and s.sequence == seq and _may_act(user, s, offering):
+        if s.status == "pending" and s.sequence == seq and _may_act(user, s, sheet):
             return s
     return None
 
@@ -403,7 +413,22 @@ async def _required_instructor_ids(db: AsyncSession, sheet: GradeSheet) -> set:
     return ids
 
 
+SU_GRADES = ("S", "US", "I")   # Satisfactory / Unsatisfactory / Incomplete — never counted in GPA (AX.3)
+
+
+def _is_su_sheet(sheet: GradeSheet) -> bool:
+    """AX.3 — a NON-CREDIT course's gradesheet is graded S / US / I by the teacher, with no marks. Sheets that already
+    carry marks components (created before this rule) keep marks-based grading."""
+    course = sheet.offering.course if sheet.offering else None
+    return bool(course and course.credit_type == "non_credit" and not sheet.components)
+
+
 def _outcome_for(sheet: GradeSheet, entry: GradeEntry) -> dict:
+    if _is_su_sheet(sheet):
+        letter = entry.grade_letter if entry.grade_letter in SU_GRADES else None
+        zero = Decimal("0")
+        return {"theory_total": zero, "practical_total": zero, "grand_total": zero, "max_total": zero, "marks_percent": None,
+                "grade_letter": letter, "grade_points": None, "complete": letter is not None}
     comps = [{"code": c.code, "component_type": c.component_type, "max_marks": c.max_marks} for c in sheet.components]
     by_id = {c.id: c.code for c in sheet.components}
     marks = {by_id[m.component_id]: m.marks for m in entry.marks if m.component_id in by_id}
@@ -529,7 +554,7 @@ async def _permissions(db: AsyncSession, sheet: GradeSheet, user: User, access: 
     editable = sheet.status in GRADESHEET_EDITABLE_STATUSES
     is_creator = sheet.created_by == user.id and user.active_role == UserRole.FACULTY
     cycle = _open_cycle(sheet)
-    stage = _actor_stage(cycle, user, sheet.offering) if cycle else None
+    stage = _actor_stage(cycle, user, sheet) if cycle else None
     awaiting = None
     if cycle:
         seq = flow.current_sequence(cycle)
@@ -537,7 +562,7 @@ async def _permissions(db: AsyncSession, sheet: GradeSheet, user: User, access: 
             awaiting = flow.STAGE_LABELS[next(s.stage_type for s in cycle.stages if s.sequence == seq and s.status == "pending")]
     return {
         "can_edit_data": bool(is_instructor and _can_edit_data(sheet, user)),
-        "can_edit_structure": bool(is_creator and editable),
+        "can_edit_structure": bool(is_creator and editable and not _is_su_sheet(sheet)),
         "can_submit": bool(is_creator and editable),
         "can_approve": stage is not None,
         "can_revert": stage is not None,
@@ -554,6 +579,7 @@ async def _sheet_detail(db: AsyncSession, sheet: GradeSheet, user: User, access:
         "id": str(sheet.id), "offering_id": str(sheet.offering_id),
         "gradesheet_type": sheet.gradesheet_type, "related_sheet_id": str(sheet.related_sheet_id) if sheet.related_sheet_id else None,
         "status": sheet.status, "is_locked": sheet.is_locked,
+        "grading_mode": "su" if _is_su_sheet(sheet) else "marks",
         "teacher": sheet.creator.full_name if sheet.creator else None,
         "created_at": _iso(sheet.created_at), "submitted_at": _iso(sheet.submitted_at), "finalized_at": _iso(sheet.finalized_at),
         "course": info, "students": _student_summary(sheet),
@@ -654,7 +680,8 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
         raise HTTPException(404, "Course offering not found.")
     if body.gradesheet_type not in GRADESHEET_TYPES:
         raise HTTPException(400, f"Gradesheet type must be one of: {', '.join(GRADESHEET_TYPES)}.")
-    specs = _validate_structure(body)
+    non_credit = offering.course.credit_type == "non_credit"
+    specs = [] if non_credit else _validate_structure(body)   # AX.3 — non-credit: S / US / I, no marks structure
 
     related_id = None
     if body.related_sheet_id:
@@ -683,8 +710,10 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
 
     sheet = GradeSheet(
         offering_id=offering.id, sheet_type="final", gradesheet_type=body.gradesheet_type, related_sheet_id=related_id,
-        total_theory_marks=round2(body.total_theory_marks), theory_pass_marks=round2(body.theory_pass_marks),
-        total_practical_marks=round2(body.total_practical_marks), practical_pass_marks=round2(body.practical_pass_marks),
+        total_theory_marks=Decimal("0") if non_credit else round2(body.total_theory_marks),
+        theory_pass_marks=Decimal("0") if non_credit else round2(body.theory_pass_marks),
+        total_practical_marks=Decimal("0") if non_credit else round2(body.total_practical_marks),
+        practical_pass_marks=Decimal("0") if non_credit else round2(body.practical_pass_marks),
         status="draft", created_by=user.id,
     )
     db.add(sheet)
@@ -734,6 +763,8 @@ async def update_structure(sheet_id: UUID, body: StructureIn, db: AsyncSession =
         raise _not_found()
     if sheet.status not in GRADESHEET_EDITABLE_STATUSES:
         raise HTTPException(409, "The gradesheet structure can only be changed while it is in draft or reverted state.")
+    if _is_su_sheet(sheet):
+        raise HTTPException(400, "A non-credit course is graded S / US / I and has no marks structure.")
     specs = _validate_structure(body)
     existing = {c.code: c for c in sheet.components}
     new_codes = {s["code"] for s in specs}
@@ -780,11 +811,18 @@ async def save_entries(sheet_id: UUID, body: EntriesIn, db: AsyncSession = Depen
 
     comps = {c.code: c for c in sheet.components}
     entries = {e.student_id: e for e in sheet.entries}
+    su = _is_su_sheet(sheet)
     for item in body.entries:
         entry = entries.get(item.student_id)
         if entry is None:
             raise HTTPException(400, "A submitted student is not part of this gradesheet.")
         await _authorize_entry(db, sheet.offering, item.student_id, user)
+        if su and (item.component_marks or ("is_absent" in item.model_fields_set and item.is_absent)):
+            raise HTTPException(400, "A non-credit course is graded S / US / I only — no marks or absence.")
+        if su and item.su_grade not in (None, *SU_GRADES):
+            raise HTTPException(400, "The grade must be S (Satisfactory), US (Unsatisfactory) or I (Incomplete).")
+        if not su and item.su_grade is not None:
+            raise HTTPException(400, "S / US / I grades apply only to non-credit courses.")
         for code, value in item.component_marks.items():
             comp = comps.get(code)
             if comp is None:
@@ -811,6 +849,8 @@ async def save_entries(sheet_id: UUID, body: EntriesIn, db: AsyncSession = Depen
             entry.remarks = (item.remark or "").strip() or None
         if "is_absent" in provided:
             entry.is_absent = item.is_absent
+        if su and "su_grade" in provided:
+            entry.grade_letter, entry.grade_points = item.su_grade, None
         entry.updated_by = user.id
         _recompute_entry(sheet, entry)
     await db.commit()
@@ -830,13 +870,15 @@ async def submit_sheet(sheet_id: UUID, request: Request, db: AsyncSession = Depe
     sheet = await _load_sheet(db, sheet_id)
     if sheet.status not in GRADESHEET_EDITABLE_STATUSES:
         raise HTTPException(409, "This gradesheet has already been submitted.")
-    if not sheet.components:
+    su = _is_su_sheet(sheet)
+    if not sheet.components and not su:
         raise HTTPException(400, "Configure the gradesheet components before submitting.")
     if not sheet.entries:
         raise HTTPException(400, "The gradesheet has no students.")
     incomplete = [(e.student.student_roll or e.student.full_name) for e in sheet.entries if not _outcome_for(sheet, e)["complete"]]
     if incomplete:
-        raise HTTPException(400, f"Marks are missing for {len(incomplete)} student(s) (or mark them absent): {', '.join(incomplete[:8])}{'…' if len(incomplete) > 8 else ''}.")
+        what = "Select S / US / I" if su else "Marks are missing"
+        raise HTTPException(400, f"{what} for {len(incomplete)} student(s){'' if su else ' (or mark them absent)'}: {', '.join(incomplete[:8])}{'…' if len(incomplete) > 8 else ''}.")
 
     at = flow.now()
     number = max((c.cycle_number for c in sheet.cycles), default=0) + 1
@@ -862,13 +904,13 @@ async def _resolve_actor(db: AsyncSession, sheet_id: UUID, user: User) -> tuple[
     if cycle is None:
         raise HTTPException(409, "This gradesheet is not awaiting approval.")
     changed = flow.apply_deadline(sheet, cycle)
-    stage = _actor_stage(cycle, user, sheet.offering)
+    stage = _actor_stage(cycle, user, sheet)
     if stage is None:
         # Work out the error BEFORE releasing the row lock (commit/rollback expire loaded state).
         pending = [s for s in cycle.stages if s.status == "pending"]
         seq = flow.current_sequence(cycle)
         waiting = next((flow.STAGE_LABELS[s.stage_type] for s in pending if s.sequence == seq), "an earlier stage")
-        has_future_stage = any(_may_act(user, s, sheet.offering) for s in pending)
+        has_future_stage = any(_may_act(user, s, sheet) for s in pending)
         await db.commit()  # persists a lazy forward (if any) and releases the row lock
         if has_future_stage:
             raise HTTPException(409, f"It is not your turn yet: this gradesheet is awaiting {waiting}.")
@@ -943,6 +985,7 @@ async def inbox(
     role = user.active_role
     base = select(GradeSheet).options(
         selectinload(GradeSheet.creator),
+        selectinload(GradeSheet.entries).selectinload(GradeEntry.student).selectinload(User.program),
         selectinload(GradeSheet.offering).selectinload(CourseOffering.course),
         selectinload(GradeSheet.offering).selectinload(CourseOffering.department),
         selectinload(GradeSheet.offering).selectinload(CourseOffering.semester),
@@ -960,7 +1003,7 @@ async def inbox(
         for s in (await db.execute(base.where(GradeSheet.status == "approved").order_by(GradeSheet.finalized_at.desc()))).scalars().all():
             found[s.id] = s
     elif scope == "pending":
-        if role in (UserRole.FACULTY, UserRole.HOD):
+        if role == UserRole.FACULTY:   # AX.9 — never under the HOD profile
             instr = base.join(GradesheetCycle, GradesheetCycle.sheet_id == GradeSheet.id).join(
                 GradesheetStage, GradesheetStage.cycle_id == GradesheetCycle.id).where(
                 GradesheetCycle.status == "open", GradesheetStage.stage_type == "instructor",
@@ -984,7 +1027,7 @@ async def inbox(
             # relationship (eager-loaded above) in Python.
             scopes = incharge_scopes_held(user)
             for s in (await db.execute(base.where(GradeSheet.status == "incharge_pending"))).scalars().all():
-                if _offering_incharge_scope_match(scopes, s.offering):
+                if _offering_incharge_scope_match(scopes, s.offering, _sheet_students(s)):
                     found[s.id] = s
     else:
         raise HTTPException(400, "scope must be 'pending' or 'finalized'.")
@@ -993,6 +1036,41 @@ async def inbox(
 
 
 # ── PDF ──────────────────────────────────────────────────────────────────────
+
+@router.get("/history")
+async def past_gradesheets(
+    calendar_id: Optional[UUID] = None, semester_id: Optional[UUID] = None, db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_roles(UserRole.FACULTY, UserRole.HOD, *INCHARGE_SCOPE_ROLES, UserRole.DPGS,
+                                       UserRole.CONTROLLER_OF_EXAMINATION, UserRole.SUPER_ADMIN)),
+):
+    """BUSINESS_LOGIC.md AX.10 — every SUBMITTED gradesheet (any status, any cycle) the caller may view, with the same
+    rule as opening one: instructors their own offerings, HOD the department, Incharge their scope, DPGS / CoE /
+    Super Admin all. Each row carries its latest decision.
+    shortcut: authorizes per sheet in Python — fine for one university's volume; add SQL scoping if it grows."""
+    q = select(GradeSheet).options(*_SHEET_OPTIONS).join(CourseOffering, CourseOffering.id == GradeSheet.offering_id).where(
+        GradeSheet.submitted_at.is_not(None))
+    if calendar_id:
+        q = q.where(CourseOffering.calendar_id == calendar_id)
+    if semester_id:
+        q = q.where(CourseOffering.semester_id == semester_id)
+    rows = []
+    for sheet in (await db.execute(q.order_by(GradeSheet.submitted_at.desc()))).scalars().all():
+        try:
+            await _authorize_view(db, sheet, user)
+        except HTTPException:
+            continue
+        acted = [st for c in sheet.cycles for st in c.stages if st.stage_type != "creator" and st.status in ("approved", "deemed_approved", "reverted") and st.acted_at]
+        last = max(acted, key=lambda st: st.acted_at, default=None)
+        rows.append({
+            **_sheet_row(sheet), "finalized_at": _iso(sheet.finalized_at), "submissions": len(sheet.cycles),
+            "last_decision": {
+                "action": {"approved": "Approved", "deemed_approved": "Auto-forwarded", "reverted": "Returned"}[last.status],
+                "by": (last.approver.full_name if last.approver else None) or flow.STAGE_LABELS[last.stage_type],
+                "at": _iso(last.acted_at), "remark": last.remark,
+            } if last else None,
+        })
+    return rows
+
 
 @router.get("/sheets/{sheet_id}/document")
 async def gradesheet_document(sheet_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):

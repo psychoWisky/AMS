@@ -240,11 +240,11 @@ async def _setup() -> None:
         specs = {
             "c1": ("Molecular Diagnostics", 2, 1, d1), "c2": ("Veterinary Genetics", 2, 0, d1),
             "c3": ("Advanced Immunology", 2, 0, d1), "c_d2": ("Fisheries Nutrition", 2, 0, d2),
-            "c_res": ("Research Work", 4, 0, d1),
+            "c_res": ("Research Work", 4, 0, d1), "c_nc": ("Seminar", 1, 0, d1),
         }
         for key, (title, th, pr, dept) in specs.items():
             c = Course(course_number=f"ZZ{key.upper()}-{_TAG}", title=f"ZZTEST {title}", department_id=dept.id, credit_theory=th, credit_practical=pr,
-                       course_type="both" if pr else "theory", program_level="PG", category="research" if key == "c_res" else "core", credit_type="credit", created_by=S["ADMIN"])
+                       course_type="both" if pr else "theory", program_level="PG", category="research" if key == "c_res" else "core", credit_type="non_credit" if key == "c_nc" else "credit", created_by=S["ADMIN"])
             db.add(c)
             await db.flush()
             CRS[key] = c.id
@@ -253,6 +253,7 @@ async def _setup() -> None:
             "o1": ("c1", S["SEM1"], d1, ["fac_a", "fac_b"]), "o2": ("c2", S["SEM1"], d1, ["fac_a", "fac_b"]),
             "o3": ("c3", S["SEM2"], d1, ["fac_a"]), "o_d2": ("c_d2", S["SEM1"], d2, ["fac_d2"]),
             "o_res": ("c_res", S["SEM3"], d1, []),        # Research Course: no OfferingFaculty, per-student instructors
+            "o_nc": ("c_nc", S["SEM3"], d1, ["fac_a", "hod1"]),   # AX.3 non-credit (S / US / I); AX.9 an HOD who teaches it
         }
         for key, (ck, sem, dept, facs) in plan.items():
             o = CourseOffering(calendar_id=S["CAL"].id, semester_id=sem.id, course_id=CRS[ck], department_id=dept.id, status="published", created_by=S["ADMIN"])
@@ -261,7 +262,7 @@ async def _setup() -> None:
             OFF[key] = o.id
             for i, fk in enumerate(facs):
                 db.add(OfferingFaculty(offering_id=o.id, faculty_id=U[fk], role="primary" if i == 0 else "secondary"))
-        enrol = {"o1": ["s1", "s2", "s3"], "o2": ["s1", "s2"], "o3": ["s1"], "o_d2": ["s_other"], "o_res": ["s2", "s3"]}
+        enrol = {"o1": ["s1", "s2", "s3"], "o2": ["s1", "s2"], "o3": ["s1"], "o_d2": ["s_other"], "o_res": ["s2", "s3"], "o_nc": ["s_other"]}
         research_instructor = {"s2": "fac_a", "s3": "fac_b"}
         for ok, students in enrol.items():
             for sk in students:
@@ -966,22 +967,67 @@ async def t_gradesheet_pdf_contains_course_marks_components_and_signatories():
                    "Marks %", "Attendance %", "Remark", f"ZZGS-1-{_TAG}", f"ZZGS-3-{_TAG}", "GSS2", "Excellent", "100.00", "82.00", "89.50",
                    "90.00", "80.00", "70.00", "A+", "Total Students", "Male 1, Female 2"):
         assert needle in flat, f"missing in Gradesheet PDF: {needle!r}"
-    for needle in ("Course Instructor (Prepared by)", "GSFAC_A", "GSFAC_B", "HOD", "GSHOD1", "Incharge Academic Cell", "GSINCHARGE", "DPGS", "GSDPGS",
-                   "Controller of Examination", "GSCOE", "IST"):
-        assert needle in flat, f"missing signatory content in PDF: {needle!r}"
-    assert flat.count("Signed ") >= 6, "every signatory carries a signed-at timestamp"
-    assert "Pending" not in flat.split("Signatories")[1], "a fully approved sheet has no pending signatory"
-    assert "Approved" in flat
-    # a draft/partially approved sheet shows pending signatories instead
+    # AX.4 — the grade shows its points, e.g. "A+ (9)"
+    assert "A+ (9)" in flat, "grade letter with its points"
+    # AX.8 — no signatories / approval information on the PDF at all
+    for gone in ("Signatories", "Signed ", "Course Instructor (Prepared by)", "GSHOD1", "GSINCHARGE", "GSDPGS", "GSCOE", "Not yet submitted"):
+        assert gone not in flat, f"approval information must not be on the PDF: {gone!r}"
     txt2 = " ".join(_pdf_text(await _call("GET", f"/grading/sheets/{SHEET['o1_revised']}/document", TOK["fac_a"])).split())
-    assert "Not yet submitted" in txt2 and "Revised" in txt2
+    assert "Revised" in txt2 and "Signatories" not in txt2
     for who in ("s1", "fac_c", "hod2"):
         assert (await _call("GET", f"/grading/sheets/{SHEET['o1_new']}/document", TOK[who])).status_code == 404, who
 
 
 async def t_deemed_approval_shown_in_pdf_signatories():
+    """AX.8 — the PDF carries no approval information, so a deemed approval is not on it either."""
     txt = " ".join(_pdf_text(await _call("GET", f"/grading/sheets/{SHEET['o2_new']}/document", TOK["coe"])).split())
-    assert "Not signed" in txt and "auto-forwarded after 24 hours" in txt, "deemed approval must not be presented as a signature"
+    assert "auto-forwarded" not in txt and "Signatories" not in txt
+
+
+async def t_non_credit_su_grades_hod_instructor_and_history():
+    """AX.3 S / US / I for a non-credit course (no marks, not in GPA); AX.9 an HOD who teaches the course approves as
+    an instructor only from a Faculty profile; AX.10 Past Gradesheets is scoped like opening a sheet."""
+    r = await _call("POST", "/grading/sheets", TOK["fac_a"], json={"offering_id": str(OFF["o_nc"])})
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
+    d = await _detail(TOK["fac_a"], sid)
+    assert d["grading_mode"] == "su" and d["structure"]["components"] == [] and d["permissions"]["can_edit_structure"] is False, d["permissions"]
+    assert (await _call("PUT", f"/grading/sheets/{sid}/structure", TOK["fac_a"], json={"total_theory_marks": 100})).status_code == 400
+    entry = lambda **kw: _call("PUT", f"/grading/sheets/{sid}/entries", TOK["fac_a"], json={"entries": [{"student_id": str(U["s_other"]), **kw}]})  # noqa: E731
+    assert (await entry(component_marks={"end_term": 50})).status_code == 400, "no marks on a non-credit sheet"
+    assert (await entry(su_grade="A")).status_code == 400, "only S / US / I"
+    assert (await _call("POST", f"/grading/sheets/{sid}/submit", TOK["fac_a"])).status_code == 400, "every student needs S / US / I"
+    assert (await entry(su_grade="S")).status_code == 200
+    assert (await _detail(TOK["fac_a"], sid))["entries"][0]["grade_letter"] == "S"
+    assert (await _call("POST", f"/grading/sheets/{sid}/submit", TOK["fac_a"])).status_code == 200
+    # AX.9 — hod1 is a co-instructor; as HOD they cannot act on the instructor stage, nor see it in the HOD inbox
+    assert (await _call("POST", f"/grading/sheets/{sid}/approve", TOK["hod1"])).status_code in (403, 409)
+    assert sid not in {x["id"] for x in (await _call("GET", "/grading/inbox", TOK["hod1"])).json()}
+    async with AsyncSessionLocal() as db:   # the Super Admin gives the HOD a Faculty role; they act from that profile
+        a = UserRoleAssignment(user_id=U["hod1"], role=UserRole.FACULTY, department_id=S["D1"].id)
+        db.add(a)
+        await db.flush()
+        rt = uuid.uuid4()
+        db.add(RefreshToken(id=rt, user_id=U["hod1"], token_hash=hashlib.sha256(str(rt).encode()).hexdigest(), device_info=_DEVICE, active_role_assignment_id=a.id))
+        await db.commit()
+    hod_as_faculty = create_access_token(str(U["hod1"]), {"sid": str(rt)})
+    assert sid in {x["id"] for x in (await _call("GET", "/grading/inbox", hod_as_faculty)).json()}
+    r = await _call("POST", f"/grading/sheets/{sid}/approve", hod_as_faculty)
+    assert r.status_code == 200, r.text
+    await _finalize_after_submit(sid)
+    # AX.3 — S is listed on the result but never counted in the GPA
+    r = await _call("POST", "/results/coe/compile", TOK["coe"], json={"semester_id": str(S["SEM3"].id), "items": [{"student_id": str(U["s_other"]), "result_status": "pass"}]})
+    assert r.status_code == 200 and len(r.json()["compiled"]) == 1, r.text
+    async with AsyncSessionLocal() as db:
+        res = (await db.execute(select(StudentSemesterResult).where(StudentSemesterResult.id == uuid.UUID(r.json()["compiled"][0]["result_id"])))).scalar_one()
+        lines = (await db.execute(select(StudentSemesterResultCourse).where(StudentSemesterResultCourse.result_id == res.id))).scalars().all()
+    assert res.total_credits == Decimal("0") and res.gpa is None, (res.total_credits, res.gpa)
+    assert [ln.grade_letter for ln in lines] == ["S"]
+    # AX.10 — past gradesheets
+    for who, expect in (("fac_a", True), ("dpgs", True), ("coe", True), ("fac_c", False), ("hod2", False)):
+        got = {x["id"] for x in (await _call("GET", "/grading/history", TOK[who])).json()}
+        assert (sid in got) is expect, who
+    assert (await _call("GET", "/grading/history", TOK["s_other"])).status_code == 403
 
 
 async def t_grade_card_pdf_content_and_security():
@@ -1045,8 +1091,9 @@ async def main() -> None:
             "Staff visibility of published results (HOD dept, Major Advisor, Incharge/DPGS)": t_staff_visibility_of_published_results,
             "Second semester CGPA = average of semester GPAs (first semester GPA only)": t_second_semester_cgpa_is_average_of_semester_gpas,
             "Compile/publish has no academic-progression side effects": t_no_academic_progression_side_effects,
-            "Gradesheet PDF: course info, components, marks, attendance, grades, signatories + timestamps": t_gradesheet_pdf_contains_course_marks_components_and_signatories,
-            "Gradesheet PDF: deemed approval is not shown as a signature": t_deemed_approval_shown_in_pdf_signatories,
+            "Gradesheet PDF: course info, components, marks, attendance, grade with points; NO signatories (AX.4/AX.8)": t_gradesheet_pdf_contains_course_marks_components_and_signatories,
+            "Gradesheet PDF: no approval information, deemed or otherwise (AX.8)": t_deemed_approval_shown_in_pdf_signatories,
+            "NON-CREDIT S/US/I (not in GPA) + HOD-as-instructor via Faculty profile only + Past Gradesheets scope (AX.3/9/10)": t_non_credit_su_grades_hod_instructor_and_history,
             "Grade Card PDF: content, GPA/CGPA, Pass / Pass with Backlogs, authorization": t_grade_card_pdf_content_and_security,
         }.items():
             await _run(name, fn)
