@@ -84,6 +84,12 @@ export function fmtDate(iso: string | null | undefined): string {
   return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" });
 }
 
+/** A deep-link id (`?open=<id>`) is used only when it is a well-formed UUID; anything else (including path fragments such as `../audit`) is ignored, so it can never be put into an API path. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function uuidOrNull(v: string | null | undefined): string | null {
+  return typeof v === "string" && UUID_RE.test(v) ? v : null;
+}
+
 /** A mandatory remark must contain a non-whitespace character (the backend enforces the same rule). */
 export function remarkOk(s: string | null | undefined): boolean {
   return !!s && s.trim().length > 0;

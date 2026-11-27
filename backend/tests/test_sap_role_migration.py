@@ -450,7 +450,8 @@ async def t_concurrent_conflicting_commits_never_leave_an_inconsistent_state_uns
 # ═══ 3. SAP_FINANCE (0061): single holder, exclusivity, replacement, upgrade / failed-chain rollback / downgrade protection ═══
 
 FIN_MSG = "SAP_FINANCE is exclusive"
-HEAD, PRE = "0065_sap_payment_close_guard", "0060_sap_phase3_reconciliation"
+PRE = "0060_sap_phase3_reconciliation"
+HEAD = H.alembic_head()                    # the real head: later, non-SAP migrations may follow the last SAP revision (0065)
 
 
 def _alembic(*args, **env) -> subprocess.CompletedProcess:

@@ -1,9 +1,10 @@
 "use client";
+import Link from "next/link";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { SAP_PORTALS } from "@/lib/sap/portals";
-import { ADMISSION_STATUS_LABEL, CLEARANCE_STATUS_LABEL, fmtDate, fmtMoney, PAYMENT_STATUS_LABEL } from "@/lib/sap/format";
+import { ADMISSION_STATUS_LABEL, CLEARANCE_STATUS_LABEL, fmtDate, fmtMoney, PAYMENT_STATUS_LABEL, uuidOrNull } from "@/lib/sap/format";
 import { Badge, Btn, Card, Empty, errToast, inputCls, Modal, RemarkDialog, Table, td } from "@/components/sap/ui";
 
 // SAP Administrator — admissions. The default queue is "paid, awaiting admission confirmation". CONFIRMING completes the admission and
@@ -17,7 +18,7 @@ const FILTERS = ["awaiting_confirmation", "applied", "clearance_approved", "need
 
 export default function AdmissionsPage() {
   const [status, setStatus] = useState<string>("awaiting_confirmation");
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(() => (typeof window === "undefined" ? null : uuidOrNull(new URLSearchParams(window.location.search).get("open"))));       // deep link: /sap/admin/admissions?open=<admission id> (only a well-formed UUID is used)
   const list = useQuery<{ total: number; items: Row[] }>({ queryKey: ["sap", "admin", "admissions", status], queryFn: async () => (await api.get("/sap/admin/admissions", { params: { status: status || undefined, limit: 100 } })).data });
   return (
     <div className="max-w-6xl mx-auto">
@@ -87,6 +88,9 @@ function AdmissionModal({ id, onClose }: { id: string; onClose: () => void }) {
                   {(!latestClearance || ["consumed", "rejected", "withdrawn"].includes(latestClearance.status)) && <> <Btn tone="secondary" onClick={() => setDlg("clearance")}>Request Finance clearance</Btn></>}</p>
               )}
               <Btn onClick={() => setDlg("reopen")}>Reopen admission</Btn>
+              {a.payments.filter((p) => p.status === "confirmed").map((p) => (
+                <p key={p.id} className="mt-2">Refund: <Link className="underline text-[#1F3A5F]" href={`/sap/admin/payments?open=${p.id}`}>decide whether payment {p.ref} is refundable</Link> (a confirmed payment of a rejected admission; refunds are always in full).</p>
+              ))}
             </div>
           )}
           {a.reopenings && a.reopenings.length > 0 && (<><h4 className="font-semibold mt-4 mb-1">Reopening history</h4><ul className="text-sm list-disc pl-5">{a.reopenings.map((r) => <li key={r.seq}>#{r.seq} {fmtDate(r.reopened_at)} — “{r.remark}” (rejection {fmtDate(r.rejected_at)}: “{r.rejection_remark ?? "—"}”)</li>)}</ul></>)}

@@ -85,6 +85,22 @@ export function Table({ head, children }: { head: string[]; children: React.Reac
 
 export const td = "py-2 pr-4 align-top";
 
+/** Page navigation for a server-paginated list (`limit` / `offset` of the list APIs): shows the range and the TOTAL of matching records. `page` is zero-based. */
+export function Pager({ page, pageSize, total, onPage }: { page: number; pageSize: number; total: number; onPage: (p: number) => void }) {
+  const last = Math.max(0, Math.ceil(total / pageSize) - 1);
+  const from = total === 0 ? 0 : page * pageSize + 1;
+  const to = Math.min(total, (page + 1) * pageSize);
+  return (
+    <div className="flex items-center justify-between gap-3 mt-3 text-sm text-gray-700" data-testid="pager">
+      <span data-testid="pager-range">{total === 0 ? "No records" : from > total ? `No records on this page (${total} in total)` : `Showing ${from}–${to} of ${total}`}</span>
+      <div className="flex gap-2">
+        <Btn tone="secondary" disabled={page <= 0} onClick={() => onPage(Math.min(page - 1, last))} title="Previous page">Previous</Btn>
+        <Btn tone="secondary" disabled={page >= last} onClick={() => onPage(page + 1)} title="Next page">Next</Btn>
+      </div>
+    </div>
+  );
+}
+
 /** Asks for a remark (mandatory unless `optional`) and runs `onSubmit(remark)`. The backend enforces the same rule. */
 export function RemarkDialog({ title, prompt, confirmLabel, optional, onSubmit, onClose }: {
   title: string; prompt: string; confirmLabel: string; optional?: boolean; onSubmit: (remark: string) => Promise<unknown> | void; onClose: () => void;
@@ -94,7 +110,11 @@ export function RemarkDialog({ title, prompt, confirmLabel, optional, onSubmit, 
   const valid = optional || text.trim().length > 0;
   async function go() {
     setBusy(true);
-    try { await onSubmit(text.trim()); onClose(); } finally { setBusy(false); }
+    try { await onSubmit(text.trim()); onClose(); } catch (e) {
+      // Keep the dialog open so the remark is not lost. Every existing caller reports its own failure (`errToast` in its mutation's onError); an error that nobody reported
+      // is reported HERE, so it can never be swallowed silently - and an error that was already reported is never reported twice.
+      if (!wasReported(e)) errToast(e, "The action could not be completed.");
+    } finally { setBusy(false); }
   }
   return (
     <Modal title={title} onClose={onClose}>
@@ -133,6 +153,14 @@ async function blobError(e: unknown, fallback: string): Promise<string> {
   return sapErrorText(e, fallback);
 }
 
+const REPORTED = new WeakSet<object>();
+
+/** True when `errToast` has already shown this error to the user. */
+export function wasReported(e: unknown): boolean {
+  return typeof e === "object" && e !== null && REPORTED.has(e);
+}
+
 export function errToast(e: unknown, fallback: string) {
+  if (typeof e === "object" && e !== null) REPORTED.add(e);
   toast.error(sapErrorText(e, fallback));
 }

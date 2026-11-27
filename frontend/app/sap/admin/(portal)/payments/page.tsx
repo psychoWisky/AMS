@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { SAP_PORTALS } from "@/lib/sap/portals";
-import { ageOf, ATTEMPT_OUTCOME_LABEL, FINDING_KIND_LABEL, fmtDate, fmtMoney, PAYMENT_STATUS_LABEL, REVIEW_REASON_LABEL } from "@/lib/sap/format";
+import { ageOf, ATTEMPT_OUTCOME_LABEL, FINDING_KIND_LABEL, fmtDate, fmtMoney, PAYMENT_STATUS_LABEL, REVIEW_REASON_LABEL, uuidOrNull } from "@/lib/sap/format";
 import { Badge, Btn, Card, downloadFile, Empty, errToast, Field, inputCls, Modal, RemarkDialog, Table, td } from "@/components/sap/ui";
 
 // SAP Administrator — payments. ONLINE: the server verifies authoritatively (gateway_verified); only THIS page's "Confirm payment"
@@ -42,7 +42,7 @@ const QUEUES = [
 
 export default function PaymentsPage() {
   const [queue, setQueue] = useState<string>("overview");
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(() => (typeof window === "undefined" ? null : uuidOrNull(new URLSearchParams(window.location.search).get("open"))));       // deep link: /sap/admin/payments?open=<payment id> (only a well-formed UUID is used)
   const isList = queue !== "overview" && queue !== "findings";
   const list = useQuery<{ total: number; items: Row[] }>({ queryKey: ["sap", "admin", "payments", queue], enabled: isList, queryFn: async () => (await api.get("/sap/admin/payments", { params: { status: queue || undefined, limit: 100 } })).data });
   return (

@@ -98,6 +98,17 @@ async def decide_eligibility(db: AsyncSession, admin, payment_id, decision: str,
         await db.flush()
         audit(db, admin, "refund.ineligible", "payment", p.id, meta={"remark": remark})
         return None
+    # 1. Cheap gate WITHOUT any further lock: a payment that cannot qualify (not confirmed, not online ...) is refused here. This matters for lock order: `admission.close`
+    #    locks obligation -> admission -> payment (only `created` / `awaiting_evidence` payments), so taking obligation / admission locks while holding such a payment's lock
+    #    could deadlock with it. A CONFIRMED payment is never locked by `close`, so the order below cannot cycle with it.
+    problem = await _problem(db, p)
+    if problem:
+        raise HTTPException(409, problem)
+    # 2. Serialise with a REOPENING of the same admission (payment -> obligation -> admission, the order `confirm` uses; `reopen` takes obligations -> admission): each rule
+    #    reads the other's state ("refundable only while rejected" / "no reopening while a refund exists"), so without a shared lock both could commit.
+    adm_id = (await db.execute(select(FeeObligation.admission_id).where(FeeObligation.id == p.obligation_id).with_for_update())).scalar_one()
+    await db.execute(select(SemesterAdmission.id).where(SemesterAdmission.id == adm_id).with_for_update())
+    # 3. Re-check under the locks: the admission may have been reopened (or the refund situation changed) while this request waited for them.
     problem = await _problem(db, p)
     if problem:
         raise HTTPException(409, problem)
@@ -243,7 +254,8 @@ async def resolve_unknown(db: AsyncSession, finance, refund_id, resolution: str,
         if r1.status != "unknown":
             raise HTTPException(409, f"The gateway has now answered: the refund is {r1.status}. Its answer was applied; no manual resolution is needed.")
     except RefundGatewayUnavailable:
-        pass                                                       # the gateway cannot establish it: this is exactly when the controlled resolution applies
+        await db.refresh(finance)                                  # `check` rolled the session back, which expired the caller's user object
+        # the gateway cannot establish it: this is exactly when the controlled resolution applies
     p, r = await _lock_pair(db, refund_id)
     if r.status != "unknown":
         raise HTTPException(409, f"The refund changed in the meantime (status: {r.status}).")

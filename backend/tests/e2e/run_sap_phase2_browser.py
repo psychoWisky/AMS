@@ -3,6 +3,7 @@
     cd backend
     ./.venv/Scripts/python.exe -m tests.e2e.run_sap_phase2_browser             # the Phase 2 workflow
     ./.venv/Scripts/python.exe -m tests.e2e.run_sap_phase2_browser --finance   # the Phase 4 Finance & Accounts journeys (dedicated ZZTEST identities)
+    ./.venv/Scripts/python.exe -m tests.e2e.run_sap_phase2_browser --admin     # the Phase 5B SAP Administrator queues + student refunded-cycle page
 
 What it does (and refuses to do):
   * creates a DISPOSABLE database (tests/sap_harness.py: loopback only, cloned from the local development schema, dropped at the end) and
@@ -81,9 +82,23 @@ async def _seed_finance() -> dict:
     return {"admin": H.email("adm1"), "finance": H.email("fin1"), "pw": H.PW, "students": students, "tag": H.TAG}
 
 
+async def _seed_admin_ui() -> dict:
+    """SAP Phase 5B administrator-UI journeys (`--admin`): one SAP Administrator, one Finance account and eight students with a payable fee (the last two only fill the queues beyond one page) (expiry, cancellation,
+    refund decision, refund withdrawal, reopening with Finance clearance, and a student whose refunded admission was reopened). Payments, refunds and requests
+    are created through the running stack by the script (its simulator gateway lives in that process)."""
+    await H.setup_world()
+    await H.finance_token()
+    students = {}
+    for key in ("e5a", "e5b", "e5c", "e5d", "e5e", "e5f", "e5g", "e5h"):
+        sc = await H.scenario(key, fee="9000.00")
+        await H.to_payable(sc)
+        students[key] = {"email": H.email(key), "name": f"ZZTEST SP2{key}", "obligation": sc["obligation"], "admission": sc["admission"]}
+    return {"admin": H.email("adm1"), "finance": H.email("fin1"), "pw": H.PW, "students": students, "tag": H.TAG}
+
+
 async def main() -> int:
-    finance = "--finance" in sys.argv
-    print(f"SAP {'Phase 4 Finance' if finance else 'Phase 2'} browser run — disposable database {H.TEST_DB}")
+    finance, admin_ui = "--finance" in sys.argv, "--admin" in sys.argv
+    print(f"SAP {'Phase 5B administrator UI' if admin_ui else 'Phase 4 Finance' if finance else 'Phase 2'} browser run — disposable database {H.TEST_DB}")
     await H.verify_connection()
     procs: list[subprocess.Popen] = []
     rc = 1
@@ -93,7 +108,7 @@ async def main() -> int:
                 raise SystemExit(f"Port {port} is already in use: refusing to start (and never to drive an already-running stack).")
         if not (FRONTEND_DIR / ".next").exists():
             raise SystemExit("The frontend is not built. Run: cd frontend && NEXT_PUBLIC_API_URL=http://localhost:8001/api/v1 npm run build")
-        cfg = await (_seed_finance() if finance else _seed())
+        cfg = await (_seed_admin_ui() if admin_ui else _seed_finance() if finance else _seed())
         cfg_path = Path(tempfile.mkdtemp(prefix="sap_e2e_")) / "config.json"
         cfg_path.write_text(json.dumps(cfg))
         env = {**os.environ, "DATABASE_URL": os.environ["DATABASE_URL"], "ENVIRONMENT": "development", "SAP_PAYMENT_GATEWAY": "simulator",
@@ -105,7 +120,7 @@ async def main() -> int:
         procs.append(subprocess.Popen([npx, "next", "start", "-p", str(WEB_PORT)], cwd=FRONTEND_DIR, env={**os.environ},
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         _wait(f"http://localhost:{WEB_PORT}/sap/login")
-        r = subprocess.run([sys.executable, "-m", "tests.e2e.sap_phase4_finance_browser" if finance else "tests.e2e.sap_phase2_browser"], cwd=BACKEND_DIR, env={**env, "SAP_E2E_CONFIG": str(cfg_path)})
+        r = subprocess.run([sys.executable, "-m", "tests.e2e.sap_phase5_admin_browser" if admin_ui else "tests.e2e.sap_phase4_finance_browser" if finance else "tests.e2e.sap_phase2_browser"], cwd=BACKEND_DIR, env={**env, "SAP_E2E_CONFIG": str(cfg_path)})
         rc = r.returncode
     finally:
         for p in procs:

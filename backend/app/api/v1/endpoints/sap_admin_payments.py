@@ -455,7 +455,7 @@ async def list_finance_requests(kind: Optional[str] = None, status: Optional[str
         q = q.where(FinanceRequest.admission_id == admission_id)
     total = (await db.execute(select(func.count()).select_from(q.subquery()))).scalar_one()
     rows = (await db.execute(q.order_by(FinanceRequest.requested_at.desc()).limit(limit).offset(offset))).scalars().all()
-    return {"total": total, "items": [await views.request_dict(db, r) for r in rows]}
+    return {"total": total, "items": [await views.request_dict(db, r, with_subject=True) for r in rows]}            # with the student / payment / admission context (read-only)
 
 
 @router.post("/finance-requests/{request_id}/withdraw")

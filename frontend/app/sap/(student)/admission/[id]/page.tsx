@@ -16,7 +16,7 @@ const MULTIPART = { headers: { "Content-Type": "multipart/form-data" } };
 const { api } = SAP_PORTALS.student;
 
 interface Pay {
-  message?: string; can_retry?: boolean; under_review?: boolean;
+  message?: string; can_retry?: boolean; under_review?: boolean; refund?: { status: string; completed_at: string | null } | null;
   id: string; ref: string; method: string; status: string; display_status: string; amount: string; currency: string; is_simulated: boolean; created_at: string; expires_at: string | null; can_cancel: boolean; latest_remark: string | null;
   evidence: { version: number; declared_reference: string | null; submitted_at: string; file: { id: string; name: string }; review: { decision: string; remark: string | null } | null }[];
 }
@@ -27,6 +27,8 @@ interface Adm {
     history: { version: number; submitted_at: string; file: { id: string; name: string }; reviews: { decision: string; remark: string | null; reviewed_at: string }[] }[] };
   obligation: { id: string; total: string; currency: string; status: string; payable: boolean; lines: { code: string; name: string; amount: string }[] } | null;
   payments: Pay[];
+  previous_obligations?: { obligation_id: string; total: string; currency: string; paid_at: string | null; payments: Pay[] }[];
+  new_payment_required?: boolean;
 }
 
 export default function AdmissionDetail() {
@@ -71,6 +73,26 @@ export default function AdmissionDetail() {
       <p className="text-gray-700 mb-4">Admission to {a.target_term} · <Badge status={a.status} map={ADMISSION_STATUS_LABEL} /></p>
       {a.decision_remark && <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-sm mb-4">Administrator&apos;s remark: {a.decision_remark}</div>}
       {a.status === "completed" && <div className="bg-green-50 border border-green-200 rounded-xl p-3 text-sm mb-4">Your semester admission has been confirmed.</div>}
+      {a.new_payment_required && !["rejected", "cancelled", "completed"].includes(a.status) && (            // not after a later rejection / cancellation / completion
+        <div role="status" className="bg-blue-50 border border-blue-200 rounded-xl p-4 text-sm mb-4" data-testid="new-payment-required">
+          <p className="font-semibold mb-1">Your admission has been reopened — a new payment is required.</p>
+          <p>Your earlier payment was refunded in full, so it no longer counts towards this admission. To continue, please pay the new fee shown below in step 3. Your earlier payment and its refund stay on record (see &ldquo;Earlier payment (refunded)&rdquo;).</p>
+        </div>
+      )}
+      {a.previous_obligations && a.previous_obligations.length > 0 && (
+        <Card title="Earlier payment (refunded)">
+          <p className="text-sm text-gray-600 mb-3">These payments were refunded. They are kept for your records and are <b>not</b> counted for the current fee.</p>
+          {a.previous_obligations.map((o, i) => (
+            <div key={o.obligation_id} className="border border-gray-200 rounded-xl p-3 mb-2" data-testid="previous-cycle">
+              <p className="mb-1">Fee {a.previous_obligations!.length > 1 ? `#${i + 1} ` : ""}<b>{fmtMoney(o.total, o.currency)}</b>{o.paid_at ? ` · paid ${fmtDate(o.paid_at)}` : ""} <span className="inline-block text-xs font-semibold px-2 py-0.5 rounded-full bg-gray-100 text-gray-700">Refunded</span></p>
+              {o.payments.map((p) => (
+                <p key={p.id} className="text-sm text-gray-700">{p.method === "online" ? "Online" : "Offline"} payment {p.ref} — {fmtMoney(p.amount, p.currency)}{" "}
+                  {p.refund?.status === "refunded" ? `(refunded${p.refund.completed_at ? ` ${fmtDate(p.refund.completed_at)}` : ""})` : ""}</p>
+              ))}
+            </div>
+          ))}
+        </Card>
+      )}
 
       <Card title="1. Clearance form">
         <p className="mb-3"><Badge status={cl.status} map={CLEARANCE_STATUS_LABEL} /></p>

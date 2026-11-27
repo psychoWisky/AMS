@@ -20,7 +20,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.config import settings
 from app.db.base import Base
 
-HEAD, PREV = "0065_sap_payment_close_guard", "0060_sap_phase3_reconciliation"
+PREV = "0060_sap_phase3_reconciliation"
+HEAD = H.alembic_head()                    # the real head: later, non-SAP migrations may follow the last SAP revision (0065)
 STEPS = {"0064": "0063_sap_refunds", "0063": "0062_sap_gateway_reconciliation", "0062": "0061_sap_finance_role", "0061": PREV}
 
 

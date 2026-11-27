@@ -20,7 +20,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.config import settings
 from app.db.base import Base
 
-HEAD, PREV = "0065_sap_payment_close_guard", "0059_sap_phase2_hardening"
+PREV = "0059_sap_phase2_hardening"
+HEAD = H.alembic_head()                    # the real head: later, non-SAP migrations may follow the last SAP revision (0065)
 NEW_TABLES = ("ams_sap_gateway_attempts", "ams_sap_reconciliation_runs", "ams_sap_reconciliation_findings", "ams_sap_worker_heartbeat", "ams_sap_admission_reopenings")
 
 

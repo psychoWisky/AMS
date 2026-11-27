@@ -197,4 +197,27 @@ const src = Object.fromEntries(files.map((f) => [f.split(path.sep).join("/"), re
   ok("no decorative or placeholder controls");
 }
 
+{ // SAP Phase 5B — administrator Finance-request and refund queues; student view of refunded cycles
+  const fr = read("app", "sap", "admin", "(portal)", "finance-requests", "page.tsx"), rf = read("app", "sap", "admin", "(portal)", "refunds", "page.tsx");
+  const nav = read("lib", "sap", "session-logic.ts");
+  assert.ok(/\/sap\/admin\/finance-requests/.test(nav) && /\/sap\/admin\/refunds/.test(nav), "both queues are linked from the administrator navigation");
+  assert.ok(/api\.get\("\/sap\/admin\/finance-requests"/.test(fr) && /api\.get\("\/sap\/admin\/refunds"/.test(rf), "the queues read the existing list APIs");
+  assert.ok(/SAP_PORTALS\.admin/.test(fr) && /SAP_PORTALS\.admin/.test(rf) && !/\/sap\/(finance|student)\//.test(fr + rf), "queues use only the administrator client and routes");
+  assert.ok(/finance_request_id: req\.id/.test(fr) && /\/close`/.test(fr) && /\/reopen`/.test(fr) && /\/withdraw`/.test(fr + rf), "approvals are used through the EXISTING close / reopen actions, withdrawal through the existing routes");
+  assert.ok(/RemarkDialog/.test(fr) && /RemarkDialog/.test(rf), "every action asks for a remark (mandatory in the dialog; enforced again by the backend)");
+  assert.ok(!/type="number"|name="amount"|refund_amount/.test(rf), "refunds have no amount control (always in full)");
+  assert.ok(!/\/initiate|\/resolve|\/check`/.test(rf), "refund initiation / resolution is Finance & Accounts only: not offered to the administrator");
+  const stu = read("app", "sap", "(student)", "admission", "[id]", "page.tsx");
+  assert.ok(/previous_obligations/.test(stu) && /new_payment_required/.test(stu) && /new payment is required/.test(stu), "the student sees refunded earlier cycles and that a new payment is required");
+  for (const pg of ["payments", "admissions"]) assert.ok(/uuidOrNull\(new URLSearchParams/.test(read("app", "sap", "admin", "(portal)", pg, "page.tsx")), `${pg} deep link is validated as a UUID`);
+  const fmt = read("lib", "sap", "format.ts");
+  const m = fmt.match(/const UUID_RE = (\/.*\/i);/);
+  assert.ok(m, "UUID_RE present");
+  const re = new RegExp(m[1].slice(1, -2), "i");
+  assert.ok(re.test("0b9f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4") && ["../audit", "", "abc", "0b9f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4/x"].every((v) => !re.test(v)), "UUID_RE accepts a UUID only");
+  for (const pg of ["finance-requests", "refunds"]) { const t = read("app", "sap", "admin", "(portal)", pg, "page.tsx"); assert.ok(/offset: page \* PAGE_SIZE/.test(t) && /<Pager/.test(t), `${pg} is paginated`); }
+  assert.ok(/wasReported\(e\)/.test(read("components", "sap", "ui.tsx")), "RemarkDialog reports an unreported error");
+  ok("Phase 5B: admin Finance-request and refund queues (existing APIs, remark dialogs, no amount, no Finance-only actions); student refunded-cycle explanation");
+}
+
 console.log(`\nOK: SAP Phase 2 UI (${n} groups of checks)`);

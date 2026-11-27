@@ -73,6 +73,14 @@ async def _create_test_database(src_url: str) -> str:
 _DROPPED = [False]
 
 
+def alembic_head() -> str:
+    """The head revision of the migration scripts. The SAP chain ends at 0065 but other work (0066+) follows it, so a migration test that says "back at the head"
+    must ask the scripts instead of hard-coding the last SAP revision."""
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    return ScriptDirectory.from_config(Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))).get_current_head()
+
+
 async def drop_test_database() -> None:
     admin = make_url(_source_url()).set(database="postgres")
     conn = await asyncpg.connect(_asyncpg_dsn(admin))

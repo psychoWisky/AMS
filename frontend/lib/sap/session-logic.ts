@@ -75,6 +75,7 @@ export const SAP_NAV: Record<SapPortal, { href: string; label: string }[]> = {
     { href: "/sap/admin", label: "Home" }, { href: "/sap/admin/structures", label: "Structures" }, { href: "/sap/admin/batches", label: "Batches" },
     { href: "/sap/admin/students", label: "Students" }, { href: "/sap/admin/windows", label: "Windows" }, { href: "/sap/admin/clearance", label: "Clearance" },
     { href: "/sap/admin/fees", label: "Fees" }, { href: "/sap/admin/payments", label: "Payments" }, { href: "/sap/admin/admissions", label: "Admissions" },
+    { href: "/sap/admin/finance-requests", label: "Finance requests" }, { href: "/sap/admin/refunds", label: "Refunds" },
     { href: "/sap/admin/audit", label: "Audit" },
   ],
   student: [

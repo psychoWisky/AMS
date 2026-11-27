@@ -19,7 +19,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.config import settings
 from app.db.base import Base
 
-HEAD, BASE = "0065_sap_payment_close_guard", "0052_sap_security_spine"
+BASE = "0052_sap_security_spine"
+HEAD = H.alembic_head()                    # the real head: later, non-SAP migrations may follow the last SAP revision (0065)
 
 
 def alembic(*args, **env) -> subprocess.CompletedProcess:
