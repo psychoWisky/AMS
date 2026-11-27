@@ -141,10 +141,6 @@ def _name_designation(u: Optional[User]) -> str:
     return f"{u.full_name} ({u.designation})" if u.designation else u.full_name
 
 
-def _is_dev_environment() -> bool:
-    return settings.ENVIRONMENT == "development"
-
-
 def _session_labels(semester_completed: Optional[int]) -> tuple[Optional[str], Optional[str]]:
     """Pure function of `semester_completed` — never stored, never client-suppliable.
     session_year = ceil(n / 2); odd n -> First Semester, even n -> Second Semester."""
@@ -870,10 +866,7 @@ async def request_approval_otp(report_id: UUID, db: AsyncSession = Depends(get_d
     db.add(ProgressReportSignature(approval_stage_id=stage.id, user_id=user.id, otp_code=code, otp_expires_at=_now() + timedelta(minutes=_OTP_TTL_MINUTES)))
     await db.commit()
     _send_otp_email(user.email, code)
-    response = {"message": "OTP sent to your email."}
-    if _is_dev_environment():
-        response["dev_otp"] = code
-    return response
+    return {"message": "OTP sent to your email."}   # the OTP itself is never returned
 
 
 async def _consume_otp(stage: ProgressReportApprovalStage, user: User, otp: str, request: Request, db: AsyncSession) -> None:

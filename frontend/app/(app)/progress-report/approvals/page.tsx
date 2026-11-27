@@ -54,7 +54,7 @@ export default function ProgressReportApprovalsPage() {
 
   const requestOtp = useMutation({
     mutationFn: () => api.get(`/progress-reports/${selectedId}/approval/otp`),
-    onSuccess: (res) => { setOtpSent(true); toast.success(res.data?.dev_otp ? `OTP sent. Dev OTP: ${res.data.dev_otp}` : "OTP sent to your email."); },
+    onSuccess: () => { setOtpSent(true); toast.success("OTP sent to your email."); },
     onError: (e) => toast.error(apiErrorMessage(e, "Could not send the OTP.")),
   });
   const approve = useMutation({

@@ -217,10 +217,6 @@ def _name_designation(u: Optional[User]) -> str:
     return f"{_person_name(u)} ({u.designation})" if u.designation else _person_name(u)
 
 
-def _is_dev_environment() -> bool:
-    return settings.ENVIRONMENT.strip().lower() == "development"
-
-
 _LOAD_OPTIONS = (
     selectinload(ExternalExaminerSelection.student).selectinload(User.program),
     selectinload(ExternalExaminerSelection.student).selectinload(User.department),
@@ -744,10 +740,7 @@ async def request_approval_otp(selection_id: UUID, db: AsyncSession = Depends(ge
     db.add(ExternalExaminerSignature(approval_stage_id=stage.id, user_id=user.id, otp_code=code, otp_expires_at=_now() + timedelta(minutes=_OTP_TTL_MINUTES)))
     await db.commit()
     _send_otp_email(user.email, code)
-    response = {"message": "OTP sent to your email."}
-    if _is_dev_environment():
-        response["dev_otp"] = code
-    return response
+    return {"message": "OTP sent to your email."}   # the OTP itself is never returned
 
 
 async def _consume_otp(stage: ExternalExaminerApprovalStage, user: User, otp: str, request: Request, db: AsyncSession) -> None:

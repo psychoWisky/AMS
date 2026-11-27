@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { RevisionPanel } from "@/components/ui/revision-parts";
+import { PpwTrackingButton } from "@/components/ui/ppw-tracking";
 import { toast } from "sonner";
 import { FileSpreadsheet, Plus, X, Loader2, Search, CheckCircle2, Clock, RotateCcw, Download } from "lucide-react";
 import { levelLabel } from "@/lib/utils";
@@ -67,6 +68,7 @@ const STATUS_LABELS: Record<string, string> = {
   draft: "Draft", major_advisor_pending: "Awaiting Major Advisor Approval",
   committee_pending: "Awaiting Advisory Committee Approval", hod_pending: "Awaiting HOD Approval",
   hod_approved: "Approved by HOD", reverted: "Reverted — Needs Correction",
+  incharge_pending: "Awaiting Incharge Academic Cell Approval", dpgs_pending: "Awaiting DPGS Approval", dpgs_approved: "Approved (DPGS)",
 };
 
 interface Department { id: string; name: string; code: string; }
@@ -308,11 +310,12 @@ function PpwEditor({ ppw }: { ppw: Ppw }) {
         <div>
           <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><FileSpreadsheet size={24} className="text-[#0D6E6E]" />PPW — Proposed Programme of Work</h1>
           <p className="text-gray-700 text-base mt-1">
-            Status: <span className={`font-semibold ${ppw.status === "draft" ? "text-amber-700" : ppw.status === "hod_approved" ? "text-green-700" : ppw.status === "reverted" ? "text-red-600" : "text-blue-700"}`}>
+            Status: <span className={`font-semibold ${ppw.status === "draft" ? "text-amber-700" : ["hod_approved", "dpgs_approved"].includes(ppw.status) ? "text-green-700" : ppw.status === "reverted" ? "text-red-600" : "text-blue-700"}`}>
               {STATUS_LABELS[ppw.status] ?? ppw.status}
             </span>
             {ppw.submitted_at && <span className="text-gray-500"> — submitted {new Date(ppw.submitted_at).toLocaleString()}</span>}
           </p>
+          <div className="mt-2"><PpwTrackingButton /></div>
         </div>
         <div className="flex gap-2">
           {isDraft && (

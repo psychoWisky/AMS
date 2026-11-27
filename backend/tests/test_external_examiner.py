@@ -194,6 +194,14 @@ async def _detail(sid, token) -> dict:
     return r.json()
 
 
+async def _emailed_otp(model, token) -> str:
+    """The OTP the API just emailed to this user (it is never returned by the API) — read from the database."""
+    from app.core.security import verify_token
+    async with AsyncSessionLocal() as db:
+        return (await db.execute(select(model.otp_code).where(model.user_id == uuid.UUID(verify_token(token)), model.otp_used == False)  # noqa: E712
+                                 .order_by(model.otp_expires_at.desc()).limit(1))).scalar_one()
+
+
 async def _approve(sid, token, expect=200):
     """Handles both signatory stages (OTP required) and the Incharge stage
     (workflow-only, GET otp returns 400) uniformly, exactly like the caller
@@ -204,7 +212,7 @@ async def _approve(sid, token, expect=200):
         r2 = await _call("POST", f"/external-examiners/{sid}/approval/approve", token, json={})
     else:
         assert r.status_code == 200, r.text
-        r2 = await _call("POST", f"/external-examiners/{sid}/approval/approve", token, json={"otp": r.json()["dev_otp"]})
+        r2 = await _call("POST", f"/external-examiners/{sid}/approval/approve", token, json={"otp": await _emailed_otp(ExternalExaminerSignature, token)})
     assert r2.status_code == expect, (r2.status_code, r2.text)
     return r2
 
@@ -225,7 +233,7 @@ async def _vc_select(sid, token, proposal_ids, expect=200):
 
 async def _setup() -> None:
     email_module.send_email = lambda to, subject, body: True    # OTP email: never really sent
-    settings.ENVIRONMENT = "development"                        # dev_otp available to the tests
+    settings.ENVIRONMENT = "development"
 
     async with AsyncSessionLocal() as db:
         holders = (await db.execute(text(

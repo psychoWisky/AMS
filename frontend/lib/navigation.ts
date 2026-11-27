@@ -111,7 +111,7 @@ export const NAV: NavItem[] = [
   { label: "PPW",              icon: FileSpreadsheet, href: "/ppw",          roles: ["student"] },
   // Incharge Academic Cell / DPGS task — both approve PPWs after HOD
   // (Section 19/20), global (no department restriction).
-  { label: "PPW Approvals",   icon: ClipboardCheck,  href: "/ppw/approvals", roles: ["hod","faculty",...INCHARGE_ROLES,"dpgs"] },
+  { label: "PPW Approvals",   icon: ClipboardCheck,  href: "/ppw/approvals", roles: ["hod","faculty",...INCHARGE_ROLES,"dpgs","super_admin"] },
   // Synopsis (First Synopsis) — the student's own page, and the approver inbox for every role that appears in the
   // approval chain. Both are UX gates only; each backend endpoint authorizes independently from the active session.
   { label: "Synopsis",         icon: ScrollText,      href: "/synopsis",     roles: ["student"] },

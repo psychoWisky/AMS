@@ -71,11 +71,8 @@ _ADMIN_ROLES = (UserRole.SUPER_ADMIN,)
 _GLOBAL_VIEW_ROLES = (UserRole.SUPER_ADMIN, UserRole.DPGS)
 _APPROVER_ROLES = (UserRole.FACULTY, UserRole.HOD, *INCHARGE_SCOPE_ROLES, UserRole.DPGS)
 
-# Dev/test-only OTP convenience (this task's explicit requirement) — accepted
-# ONLY when settings.ENVIRONMENT != "production" (see _is_dev_mode below).
-# Never a production bypass: _is_dev_mode() is re-checked at verification
-# time, not just when the OTP was issued, so a value cached before a
-# production deploy can never grant approval after one.
+# Dev/test-only OTP (BUSINESS_LOGIC.md AT.1): also accepted when settings.ENVIRONMENT != "production", re-checked at
+# verification time. It is NEVER returned by the API or shown in the UI — developers use it from this constant.
 _DEV_OTP = "987317"
 
 
@@ -677,6 +674,78 @@ async def get_my_ppw(db: AsyncSession = Depends(get_db), user: User = Depends(re
     return await _full_ppw_dict(p, db, user)
 
 
+_TRACK_STATUS_LABEL = {
+    "major_advisor_pending": "Major Advisor approval pending", "committee_pending": "Committee approval pending",
+    "hod_pending": "HOD approval pending", "incharge_pending": "Incharge Academic Cell approval pending",
+    "dpgs_pending": "DPGS approval pending", "dpgs_approved": "Approved (DPGS)", "reverted": "Returned for correction",
+    "draft": "Being revised by the student",
+}
+_TRACK_STAGE_LABEL = {"major_advisor": "Major Advisor", "committee_member": "Committee Member", "hod": "HOD",
+                      "incharge_academic_cell": "Incharge Academic Cell", "dpgs": "DPGS"}
+
+
+@router.get("/tracking")
+async def track_ppws(
+    q: Optional[str] = None, department_id: Optional[UUID] = None, program_id: Optional[UUID] = None,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_roles(UserRole.STUDENT, UserRole.SUPER_ADMIN, *_APPROVER_ROLES)),
+):
+    """Approved PPW tracking (BUSINESS_LOGIC.md AT.2): every submitted PPW the caller may view (`_authorize_ppw_view`,
+    the same rule as the detail and PDF). Only DPGS-approved ones carry details (approvers, revisions); the rest are
+    status only. A draft never submitted is left out; one reopened by a revision stays (status "being revised").
+    shortcut: authorizes per row in Python — fine for one university's PPW count; add SQL scoping if it grows."""
+    from app.models.revision import OPEN_REVISION_STATUSES, RevisionRequest
+    from app.core.revisions import STATUS_LABEL as REVISION_STATUS_LABEL
+    query = (select(Ppw).options(*_PPW_LOAD_OPTIONS, selectinload(Ppw.approval_cycles).selectinload(PpwApprovalCycle.stages)
+                                 .selectinload(PpwApprovalStage.approver))
+             .where(Ppw.submitted_at.is_not(None)))
+    if user.active_role == UserRole.STUDENT:
+        query = query.where(Ppw.student_id == user.id)
+    revisions: dict = {}
+    for r in (await db.execute(select(RevisionRequest).where(RevisionRequest.module == "ppw"))).scalars().all():
+        revisions.setdefault(r.target_id, []).append(r)
+    needle = (q or "").strip().lower()
+    rows = []
+    for p in (await db.execute(query)).scalars().all():
+        st = p.student
+        if department_id and (not st or st.department_id != department_id):
+            continue
+        if program_id and (not st or st.program_id != program_id):
+            continue
+        if needle and not any(needle in (v or "").lower() for v in (st.full_name if st else None, st.student_roll if st else None, p.research_title)):
+            continue
+        try:
+            await _authorize_ppw_view(p, user, db)
+        except HTTPException:
+            continue
+        approved = p.status == "dpgs_approved"
+        row = {
+            "ppw_id": str(p.id), "student_name": st.full_name if st else None, "student_roll": st.student_roll if st else None,
+            "department_name": st.department.name if st and st.department else None,
+            "department_id": str(st.department_id) if st and st.department_id else None,
+            "program_name": st.program.name if st and st.program else None,
+            "program_id": str(st.program_id) if st and st.program_id else None,
+            "research_title": p.research_title, "status": p.status, "status_label": _TRACK_STATUS_LABEL.get(p.status, p.status),
+            "approved": approved, "submitted_at": p.submitted_at.isoformat() if p.submitted_at else None,
+        }
+        if approved:
+            cycle = max((c for c in p.approval_cycles if c.status == "approved"), key=lambda c: c.cycle_number, default=None)
+            revs = revisions.get(p.id, [])
+            row.update({
+                "approved_at": cycle.completed_at.isoformat() if cycle and cycle.completed_at else None,
+                "approvers": [{"level": _TRACK_STAGE_LABEL.get(s.stage_type, s.stage_type), "name": s.approver.full_name if s.approver else None,
+                               "at": s.signed_at.isoformat() if s.signed_at else None}
+                              for s in sorted(cycle.stages, key=lambda s: s.sequence) if s.status == "approved"] if cycle else [],
+                "revisions_approved": sum(1 for r in revs if r.status == "approved"),
+                "open_revision": next(({"revision_number": r.revision_number, "status_label": REVISION_STATUS_LABEL.get(r.status, r.status)}
+                                       for r in revs if r.status in OPEN_REVISION_STATUSES), None),
+            })
+        rows.append(row)
+    rows.sort(key=lambda r: r.get("approved_at") or r["submitted_at"] or "", reverse=True)
+    rows.sort(key=lambda r: not r["approved"])   # approved first, newest first within each group
+    return rows
+
+
 @router.get("/pending-approvals")
 async def list_pending_approvals(
     db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_APPROVER_ROLES)),
@@ -1078,19 +1147,14 @@ async def submit_ppw(
 # ── Phase 2: Advisory Committee approval workflow ───────────────────────────
 
 class ApproveIn(BaseModel):
-    # Optional: Incharge Academic Cell approval is a workflow action, never a
-    # document signature (Section 19), so it never requires an OTP. Every
-    # other stage type (major_advisor/committee_member/hod/dpgs) still
-    # requires one — enforced in approve_ppw_stage, not here, since the
-    # requirement depends on which stage the caller actually holds.
-    otp: Optional[str] = None
+    otp: Optional[str] = None   # required for every stage, Incharge included (AT.1); checked in approve_ppw_stage
 
 class RevertIn(BaseModel):
     remark: str
 
 
-def _send_ppw_otp_email(to: str, otp_code: str) -> None:
-    send_email(
+def _send_ppw_otp_email(to: str, otp_code: str) -> bool:
+    return send_email(
         to, "AVFU AMS — PPW Approval OTP",
         f"Your OTP for Programme of Work (PPW) approval is: {otp_code}\n\nThis code is valid for 10 minutes. "
         "If you did not request this, you can safely ignore this email.",
@@ -1118,16 +1182,9 @@ async def request_ppw_approval_otp(
     )
     db.add(sig)
     await db.commit()
-    _send_ppw_otp_email(user.email, otp_code)
-
-    response = {"message": "OTP sent to your email."}
-    if _is_dev_mode():
-        # Dev/test convenience ONLY (Section 5) — never included when
-        # settings.ENVIRONMENT == "production". The real, emailed `otp_code`
-        # above remains valid too; this is an ADDITIONAL accepted value, not a
-        # replacement, and is re-checked at verification time, not just here.
-        response["dev_otp"] = _DEV_OTP
-    return response
+    if not _send_ppw_otp_email(user.email, otp_code) and not _is_dev_mode():
+        raise HTTPException(502, "The OTP email could not be sent. Please try again or contact the administrator.")
+    return {"message": "OTP sent to your email. It is valid for 10 minutes.", "expires_in_minutes": 10}   # the OTP itself is never returned
 
 
 async def _verify_and_consume_otp(stage: PpwApprovalStage, user: User, otp: str, request: Request, db: AsyncSession) -> None:
@@ -1143,11 +1200,7 @@ async def _verify_and_consume_otp(stage: PpwApprovalStage, user: User, otp: str,
     sig = sig_result.scalar_one_or_none()
     if not sig:
         raise HTTPException(400, "No valid OTP found. Please request a new OTP.")
-    # The dev bypass is re-checked live (settings can change between OTP
-    # issuance and verification) and still requires an unexpired, unused,
-    # correctly-scoped PpwSignature row to exist — it is not a standalone
-    # bypass that works without ever requesting an OTP (Section 5's explicit
-    # single-use/expiry/per-stage/per-user requirements still apply).
+    # The dev OTP still needs an unexpired, unused OTP request for this stage and user; it is re-checked live.
     if not (otp == sig.otp_code or (_is_dev_mode() and otp == _DEV_OTP)):
         raise HTTPException(400, "Invalid OTP.")
     sig.otp_used = True
@@ -1174,14 +1227,13 @@ async def approve_ppw_stage(
     # template, which has no Incharge cell at all). Every other stage type
     # (major_advisor/committee_member/hod/dpgs) is unchanged — still a real,
     # OTP-verified signature.
-    if stage.stage_type == "incharge_academic_cell":
-        stage.status = "approved"
-        stage.approver_id = user.id
-    else:
-        await _verify_and_consume_otp(stage, user, body.otp or "", request, db)
-        stage.status = "approved"
-        stage.approver_id = user.id
-        stage.signed_at = now
+    # BUSINESS_LOGIC.md AT.1 (2026-11-27): the Incharge Academic Cell now verifies an OTP like every other stage.
+    # It is still not a document signatory (the PPW document has no Incharge cell); `signed_at` records the
+    # verified approval time.
+    await _verify_and_consume_otp(stage, user, body.otp or "", request, db)
+    stage.status = "approved"
+    stage.approver_id = user.id
+    stage.signed_at = now
     await db.flush()
 
     # Lock the cycle row for the remainder of this transaction so a

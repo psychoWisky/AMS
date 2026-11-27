@@ -66,10 +66,9 @@ export default function AdmitCardPage() {
 
   const requestOtp = useMutation({
     mutationFn: () => api.post("/admit-card/request-otp", { semester_id: semesterId, uid }),
-    onSuccess: (res) => {
+    onSuccess: () => {
       setOtpSent(true);
-      const devOtp = res.data.dev_otp;
-      toast.success(`OTP sent to your email!${devOtp ? ` [DEV: ${devOtp}]` : ""}`);
+      toast.success("OTP sent to your email!");
     },
     onError: (e: unknown) => toast.error((e as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? "Failed to send OTP."),
   });

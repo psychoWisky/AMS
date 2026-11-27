@@ -218,7 +218,7 @@ async def _stages(cycle_id) -> list[SynopsisApprovalStage]:
 
 async def _setup() -> None:
     synopsis_module.send_email = lambda to, subject, body: True     # never send real email
-    settings.ENVIRONMENT = "development"                            # dev_otp available to the tests
+    settings.ENVIRONMENT = "development"
     async with AsyncSessionLocal() as db:
         holders = (await db.execute(text(
             "select count(*) from ams_user_role_assignments where role in "

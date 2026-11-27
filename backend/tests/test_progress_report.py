@@ -149,11 +149,19 @@ async def _submit(student_key: str, expect=200) -> httpx.Response:
     return r
 
 
+async def _emailed_otp(model, token) -> str:
+    """The OTP the API just emailed to this user (it is never returned by the API) — read from the database."""
+    from app.core.security import verify_token
+    async with AsyncSessionLocal() as db:
+        return (await db.execute(select(model.otp_code).where(model.user_id == uuid.UUID(verify_token(token)), model.otp_used == False)  # noqa: E712
+                                 .order_by(model.otp_expires_at.desc()).limit(1))).scalar_one()
+
+
 async def _sign(rid, token) -> httpx.Response:
     r = await _call("GET", f"/progress-reports/{rid}/approval/otp", token)
     if r.status_code != 200:
         return r
-    return await _call("POST", f"/progress-reports/{rid}/approval/approve", token, json={"otp": r.json()["dev_otp"]})
+    return await _call("POST", f"/progress-reports/{rid}/approval/approve", token, json={"otp": await _emailed_otp(ProgressReportSignature, token)})
 
 
 async def _approve_ok(rid, token, note="") -> dict:

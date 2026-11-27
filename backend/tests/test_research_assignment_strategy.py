@@ -42,6 +42,7 @@ from app.main import app
 from app.models.academic import AcademicCalendar, Semester
 from app.models.course import Course, CourseOffering, OfferingFaculty
 from app.models.enrollment import StudentEnrollment, CourseRegistration
+from app.models.external_examiner import ExternalExaminerSignature  # noqa: E402
 from app.models.external_examiner import (
     ExternalExaminer, ExternalExaminerApprovalCycle, ExternalExaminerAssignment,
     ExternalExaminerSelection, ExternalExaminerSelectionResult,
@@ -136,13 +137,21 @@ async def _offering_row(offering_key: str) -> CourseOffering:
 
 # ── External Examiner approval-chain helper (mirrors test_external_examiner.py) ──
 
+async def _emailed_otp(model, token) -> str:
+    """The OTP the API just emailed to this user (it is never returned by the API) — read from the database."""
+    from app.core.security import verify_token
+    async with AsyncSessionLocal() as db:
+        return (await db.execute(select(model.otp_code).where(model.user_id == uuid.UUID(verify_token(token)), model.otp_used == False)  # noqa: E712
+                                 .order_by(model.otp_expires_at.desc()).limit(1))).scalar_one()
+
+
 async def _approve(sid, token, expect=200):
     r = await _call("GET", f"/external-examiners/{sid}/approval/otp", token)
     if r.status_code == 400:
         r2 = await _call("POST", f"/external-examiners/{sid}/approval/approve", token, json={})
     else:
         assert r.status_code == 200, r.text
-        r2 = await _call("POST", f"/external-examiners/{sid}/approval/approve", token, json={"otp": r.json()["dev_otp"]})
+        r2 = await _call("POST", f"/external-examiners/{sid}/approval/approve", token, json={"otp": await _emailed_otp(ExternalExaminerSignature, token)})
     assert r2.status_code == expect, (r2.status_code, r2.text)
     return r2
 

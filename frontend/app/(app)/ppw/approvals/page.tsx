@@ -2,6 +2,8 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
+import { useRole } from "@/stores/auth.store";
+import { PpwTrackingButton } from "@/components/ui/ppw-tracking";
 import { toast } from "sonner";
 import { ClipboardCheck, Loader2, CheckCircle2, RotateCcw, X, Download } from "lucide-react";
 
@@ -52,11 +54,14 @@ function SignatureBadge({ status }: { status: string }) {
 
 export default function PpwApprovalsPage() {
   const qc = useQueryClient();
+  const role = useRole();
+  const isSuperAdmin = role === "super_admin";   // oversight only: no approval stage, sees the tracking list (AT.2)
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const { data: pending = [], isLoading } = useQuery<PendingApproval[]>({
     queryKey: ["ams-ppw-pending-approvals"],
     queryFn: async () => (await api.get("/ppw/pending-approvals")).data,
+    enabled: !isSuperAdmin,
   });
 
   const { data: detail } = useQuery<PpwDetail>({
@@ -73,8 +78,8 @@ export default function PpwApprovalsPage() {
   const requestOtp = useMutation({
     mutationFn: () => api.get(`/ppw/${selectedId}/approval/otp`),
     onSuccess: (res) => {
-      setOtpSent(true);
-      toast.success(res.data?.dev_otp ? `OTP sent. Dev OTP: ${res.data.dev_otp}` : "OTP sent to your email.");
+      setOtpSent(true); setOtp("");
+      toast.success(res.data?.message ?? "OTP sent to your email.");
     },
     onError: (e: unknown) => toast.error((e as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? "Failed to send OTP."),
   });
@@ -141,9 +146,10 @@ export default function PpwApprovalsPage() {
       <div>
         <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><ClipboardCheck size={24} className="text-[#0D6E6E]" />My PPW Approvals</h1>
         <p className="text-gray-600 text-base mt-1">Programme of Work submissions awaiting your approval.</p>
+        <div className="mt-3"><PpwTrackingButton /></div>
       </div>
 
-      {isLoading ? (
+      {isSuperAdmin ? null : isLoading ? (
         <div className="flex justify-center py-16"><Loader2 className="animate-spin text-gray-600" /></div>
       ) : pending.length === 0 ? (
         <div className="bg-white rounded-2xl border border-gray-200 p-12 text-center text-gray-500">Nothing pending your action right now.</div>
@@ -232,25 +238,11 @@ export default function PpwApprovalsPage() {
             {selectedRow && (
               <div className="border-t border-gray-100 mt-4 pt-4">
                 {!showRevert ? (
-                  // Incharge Academic Cell task (Section 19/39) — Incharge's
-                  // action is a plain AMS approval, never a signature: no
-                  // OTP step, no "Sign" wording, unlike every other stage
-                  // type here (Major Advisor/Committee Member/HOD/DPGS all
-                  // remain OTP-verified signatures, unchanged).
-                  selectedRow.stage_type === "incharge_academic_cell" ? (
-                    <>
-                      <p className="text-sm font-semibold text-[#0D6E6E] mb-3">Approve — Incharge Academic Cell</p>
-                      <div className="flex gap-2">
-                        <button onClick={() => approve.mutate()} disabled={approve.isPending}
-                          className="px-4 py-2 bg-green-600 text-white rounded-xl text-sm font-semibold hover:bg-green-700 disabled:opacity-60 flex items-center gap-1.5">
-                          <CheckCircle2 size={14} /> {approve.isPending ? "Approving…" : "Approve"}
-                        </button>
-                        <button onClick={() => setShowRevert(true)} className="px-4 py-2 border border-red-300 text-red-600 rounded-xl text-sm font-semibold hover:bg-red-50">Revert</button>
-                      </div>
-                    </>
-                  ) : (
+                  // BUSINESS_LOGIC.md AT.1 — every stage, Incharge Academic Cell included, approves with an OTP.
                   <>
-                    <p className="text-sm font-semibold text-[#0D6E6E] mb-3">Sign &amp; Approve — {STAGE_LABELS[selectedRow.stage_type] ?? selectedRow.stage_type}</p>
+                    <p className="text-sm font-semibold text-[#0D6E6E] mb-3">
+                      {selectedRow.stage_type === "incharge_academic_cell" ? "Approve with OTP" : "Sign & Approve"} — {STAGE_LABELS[selectedRow.stage_type] ?? selectedRow.stage_type}
+                    </p>
                     {!otpSent ? (
                       <div className="flex gap-2">
                         <button onClick={() => requestOtp.mutate()} disabled={requestOtp.isPending}
@@ -260,18 +252,27 @@ export default function PpwApprovalsPage() {
                         <button onClick={() => setShowRevert(true)} className="px-4 py-2 border border-red-300 text-red-600 rounded-xl text-sm font-semibold hover:bg-red-50">Revert</button>
                       </div>
                     ) : (
+                      <div className="space-y-2">
                       <div className="flex gap-2 items-center flex-wrap">
-                        <input value={otp} onChange={(e) => setOtp(e.target.value)} placeholder="Enter 6-digit OTP"
-                          className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-40" />
-                        <button onClick={() => approve.mutate()} disabled={approve.isPending || !otp}
+                        <input value={otp} onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="Enter 6-digit OTP"
+                          inputMode="numeric" autoComplete="one-time-code" aria-label="6-digit OTP"
+                          className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-40 font-mono tracking-widest" />
+                        <button onClick={() => approve.mutate()} disabled={approve.isPending || otp.length !== 6}
                           className="px-4 py-2 bg-green-600 text-white rounded-xl text-sm font-semibold hover:bg-green-700 disabled:opacity-60 flex items-center gap-1.5">
                           <CheckCircle2 size={14} /> Approve
                         </button>
                         <button onClick={() => setShowRevert(true)} className="px-4 py-2 border border-red-300 text-red-600 rounded-xl text-sm font-semibold hover:bg-red-50">Revert</button>
                       </div>
+                      <p className="text-xs text-gray-600">
+                        The OTP is valid for 10 minutes.{" "}
+                        <button onClick={() => requestOtp.mutate()} disabled={requestOtp.isPending}
+                          className="font-semibold text-[#0D6E6E] hover:underline disabled:opacity-60">
+                          {requestOtp.isPending ? "Sending…" : "Resend OTP"}
+                        </button>
+                      </p>
+                      </div>
                     )}
                   </>
-                  )
                 ) : (
                   <>
                     <p className="text-sm font-semibold text-red-700 mb-2">Revert with remark (required)</p>

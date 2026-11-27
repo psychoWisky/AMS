@@ -189,10 +189,7 @@ async def request_otp(
 
     _send_otp_email(user.email, user.full_name, otp_code, semester.name)
 
-    return {
-        "message": f"OTP sent to {user.email}. Valid for 10 minutes.",
-        "dev_otp": otp_code,  # Remove in production
-    }
+    return {"message": f"OTP sent to {user.email}. Valid for 10 minutes."}   # the OTP itself is never returned
 
 
 @router.post("/generate")
