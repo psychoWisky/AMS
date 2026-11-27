@@ -110,6 +110,19 @@ atexit.register(_drop_at_exit)
 os.environ["DATABASE_URL"] = make_url(_TEST_URL).set(drivername="postgresql+asyncpg").render_as_string(hide_password=False)
 assert_safe_target(os.environ["DATABASE_URL"])                              # before anything connects
 
+
+def _upgrade_clone_to_head() -> None:
+    """The clone carries whatever revision the local development database is at; bring the DISPOSABLE clone to the repository's head so the
+    tests exercise the current schema without the development database itself ever being migrated (a no-op when it is already current)."""
+    import subprocess
+    r = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], capture_output=True, text=True, cwd=BACKEND_DIR,
+                       env={**os.environ, "SMTP_USER": "", "SMTP_PASSWORD": ""}, timeout=900)
+    if r.returncode != 0:
+        raise RuntimeError("could not bring the disposable test database to the migration head: " + (r.stdout + r.stderr)[-1500:])
+
+
+_upgrade_clone_to_head()
+
 import asyncio  # noqa: E402,F811
 import io  # noqa: E402
 import logging  # noqa: E402
@@ -218,6 +231,29 @@ async def admin_token(key="adm1") -> str:
     if key not in U:
         await mk_user(key, UserRole.SAP_ADMIN)
     return TOKENS.get(f"admin:{key}") or await login(key, "admin")
+
+
+async def finance_token(key="fin1") -> str:
+    """The (single) Finance & Accounts account of the disposable database, created on first use."""
+    if key not in U:
+        await mk_user(key, UserRole.SAP_FINANCE)
+    return TOKENS.get(f"finance:{key}") or await login(key, "finance")
+
+
+async def finance_request(sc, kind: str, *, remark="please review", payment_id=None, admission_id=None, decision=None, decision_remark=None) -> str:
+    """SAP Admin raises a Finance request (and, with `decision`, Finance decides it). Returns the request id."""
+    body = {"kind": kind, "remark": remark}
+    if payment_id:
+        body["payment_id"] = str(payment_id)
+    if admission_id:
+        body["admission_id"] = str(admission_id)
+    r = await call("POST", "/sap/admin/finance-requests", sc["admin"], json=body)
+    assert r.status_code == 201, r.text
+    rid = r.json()["id"]
+    if decision:
+        d = await call("POST", f"/sap/finance/requests/{rid}/decision", await finance_token(), json={"decision": decision, "remark": decision_remark})
+        assert d.status_code == 200, d.text
+    return rid
 
 
 async def student_token(key: str) -> str:
@@ -406,6 +442,10 @@ async def teardown() -> None:
             f"delete from ams_sap_payment_evidence where payment_id in ({pays})",
             f"delete from ams_sap_gateway_verifications where payment_id in ({pays})",
             f"delete from ams_sap_payment_status_history where payment_id in ({pays})",
+            f"delete from ams_sap_finance_requests where payment_id in ({pays}) or admission_id in (select id from ams_sap_semester_admissions where student_id = ANY(:u))",
+            f"delete from ams_sap_refund_history where refund_id in (select id from ams_sap_refunds where payment_id in ({pays}))",
+            f"delete from ams_sap_refund_decisions where payment_id in ({pays})",
+            f"delete from ams_sap_refunds where payment_id in ({pays})",
             f"delete from ams_sap_payment_events where payment_id in ({pays}) or (payment_id is null and received_at >= :t0)",
             "delete from ams_sap_payments where student_id = ANY(:u)",
             "delete from ams_sap_fee_obligation_lines where obligation_id in (select id from ams_sap_fee_obligations where student_id = ANY(:u))",

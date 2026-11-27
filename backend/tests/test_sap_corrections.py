@@ -161,10 +161,16 @@ async def t_admin_expire_and_cancel_need_a_remark_and_are_audited():
     assert (await H.call("POST", base, sc["admin"], json={"action": "explode", "remark": "x"})).status_code in (400, 422)
     assert (await H.call("POST", base, sc["token"], json={"action": "expire", "remark": "x"})).status_code in (401, 403), "students cannot"
     r = await H.call("POST", base, sc["admin"], json={"action": "expire", "remark": "stuck at the gateway for two days"})
+    assert r.status_code == 409 and "Finance" in r.text, "manually expiring an unresolved online payment needs Finance & Accounts' confirmation (Phase 4)"
+    rid = await H.finance_request(sc, "expiry_confirmation", payment_id=p["id"], decision="approve")
+    r = await H.call("POST", base, sc["admin"], json={"action": "expire", "remark": "stuck at the gateway for two days", "finance_request_id": rid})
     assert r.status_code == 200 and r.json()["status"] == "expired", r.text
     assert await H.scalar("select count(*) from ams_audit_logs where entity_id = :p and action = 'sap.payment.expire'", p=p["id"]) == 1
     p2 = await online(sc)                                      # slot released
     r = await H.call("POST", f"/sap/admin/payments/{p2['id']}/close", sc["admin"], json={"action": "cancel", "remark": "student asked at the counter"})
+    assert r.status_code == 409 and "Finance" in r.text, "cancelling an unresolved online payment needs Finance & Accounts' confirmation too (AVFU)"
+    rid2 = await H.finance_request(sc, "cancellation_confirmation", payment_id=p2["id"], decision="approve")
+    r = await H.call("POST", f"/sap/admin/payments/{p2['id']}/close", sc["admin"], json={"action": "cancel", "remark": "student asked at the counter", "finance_request_id": rid2})
     assert r.status_code == 200 and r.json()["status"] == "cancelled"
     # a verified payment is never touched by this action
     p3 = await online(sc)

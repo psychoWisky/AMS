@@ -1,4 +1,5 @@
 "use client";
+import { launchCheckout, type CheckoutInstruction } from "@/lib/sap/checkout";
 import { useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -46,11 +47,11 @@ export default function AdmissionDetail() {
     onSuccess: () => { toast.success("Clearance form submitted for review."); setClrNote(""); if (clrFile.current) clrFile.current.value = ""; refresh(); }, onError: (e) => errToast(e, "Upload failed."),
   });
   const payOnline = useMutation({
-    mutationFn: async () => (await api.post(`/sap/student/obligations/${q.data!.obligation!.id}/payments/online`, null, { headers: { "Idempotency-Key": onlineKey.current } })).data as { ref: string; checkout: { kind: string; url: string | null } | null },
+    mutationFn: async () => (await api.post(`/sap/student/obligations/${q.data!.obligation!.id}/payments/online`, null, { headers: { "Idempotency-Key": onlineKey.current } })).data as { ref: string; checkout: CheckoutInstruction | null },
     onSuccess: (r) => {
       onlineKey.current = newIdempotencyKey();
       if (r.checkout?.kind === "simulator") router.push(`/sap/payments/simulator?ref=${encodeURIComponent(r.ref)}`);
-      else if (r.checkout?.url) window.location.assign(r.checkout.url);
+      else if (r.checkout?.url) launchCheckout(r.checkout);
       else router.push(`/sap/payments/return?ref=${encodeURIComponent(r.ref)}`);
     },
     onError: (e) => errToast(e, "Could not start the online payment."),

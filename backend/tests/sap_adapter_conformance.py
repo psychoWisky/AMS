@@ -8,7 +8,8 @@ the official documentation and credentials) can be run through exactly the same 
   * `query_status` for an order it does not know returns a canonical `unknown` status or raises a `GatewayError` - never anything else;
   * for a KNOWN order the answer is a `GatewayStatus` echoing the order reference, with a canonical status and Decimal amount/currency
     shaped like money (validated by the same `client._validate` the application uses);
-  * `initiate_refund` is not implemented (refunds are a later, separately authorised workflow).
+  * REFUNDS (SAP Phase 4): `create_refund` / `query_refund` exist; an unknown refund reference QUERIES as `not_found` (never an exception that could be
+    mistaken for a failure); a non-operational adapter fails CLOSED on both.
 A non-operational stub passes by failing CLOSED: every operation raises `GatewayNotConfigured`."""
 from decimal import Decimal
 
@@ -57,10 +58,18 @@ async def check_adapter_contract(gw: PaymentGateway, known_order_ref: str | None
         assert outcome == "ok" and validated.status in CANONICAL_STATUSES, (st, outcome)
         assert st.amount is None or isinstance(st.amount, Decimal)
         done.append("known order: validated status")
-    try:
-        await gw.initiate_refund()
-    except NotImplementedError:
-        done.append("refunds not implemented")
+    from app.core.sap.gateways.base import REFUND_NOT_FOUND, RefundRequest
+    if not operational:
+        for call in (lambda: gw.create_refund(RefundRequest("REF-CONFORMANCE-1", "X", "T", None, Decimal("1.00"), Decimal("1.00"), "INR")), lambda: gw.query_refund("REF-CONFORMANCE-1")):
+            try:
+                await call()
+            except GatewayNotConfigured:
+                pass
+            else:
+                raise AssertionError("a non-operational adapter must fail closed on refunds")
+        done.append("non-operational adapter fails closed on refunds")
     else:
-        raise AssertionError("refunds must stay unimplemented until AVFU approves a workflow")
+        res = await gw.query_refund("REF-NEVER-CREATED-0001")
+        assert res.status == REFUND_NOT_FOUND, "an unknown refund reference must query as not_found"
+        done.append("unknown refund reference queries as not_found")
     return done

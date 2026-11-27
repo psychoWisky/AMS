@@ -68,6 +68,8 @@ export const ROLES = {
   // SAP Phase 1 — exclusive, multi-holder, departmentless. Display label only: an account is converted to/from this role
   // through the Users page's "SAP Administrator role" action (POST /auth/users/{id}/roles/replace), never as an extra role.
   sap_admin: "SAP Administrator",
+  // SAP Phase 4 — exclusive, SINGLE-holder, departmentless Finance & Accounts role; converted to/from through the same Users-page action.
+  sap_finance: "Finance & Accounts (SAP)",
 };
 
 export const ADMIN_ROLES = ["super_admin", "hod"];

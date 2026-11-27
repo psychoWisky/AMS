@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.dependencies import (
-    SAP_PORTAL_ADMIN, SAP_PORTAL_STUDENT, SAP_SCOPE, get_assigned_role_assignments, get_sap_user, sap_portal_of,
+    SAP_PORTAL_ADMIN, SAP_PORTAL_FINANCE, SAP_PORTAL_STUDENT, SAP_SCOPE, get_assigned_role_assignments, get_sap_user, sap_portal_of,
     validate_sap_pin,
 )
 from app.core.security import create_access_token, create_refresh_token, decode_token, hash_password, verify_password
@@ -35,7 +35,7 @@ from app.models.user import RefreshToken, User, UserRole, UserRoleAssignment
 router = APIRouter(prefix="/sap/auth", tags=["SAP Auth"])
 
 _LOGIN_FAILED = "Incorrect email or password."
-_PORTAL_ROLE = {SAP_PORTAL_ADMIN: UserRole.SAP_ADMIN, SAP_PORTAL_STUDENT: UserRole.STUDENT}
+_PORTAL_ROLE = {SAP_PORTAL_ADMIN: UserRole.SAP_ADMIN, SAP_PORTAL_STUDENT: UserRole.STUDENT, SAP_PORTAL_FINANCE: UserRole.SAP_FINANCE}
 _dummy_hash: Optional[str] = None
 
 
@@ -142,6 +142,12 @@ async def _sap_login(portal: str, payload: SapLoginRequest, request: Request, db
 async def admin_login(payload: SapLoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     """SAP Administrator portal login: an active account holding the exclusive SAP_ADMIN role."""
     return await _sap_login(SAP_PORTAL_ADMIN, payload, request, db)
+
+
+@router.post("/finance/login")
+async def finance_login(payload: SapLoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    """SAP Finance & Accounts portal login: the single active account holding the exclusive SAP_FINANCE role."""
+    return await _sap_login(SAP_PORTAL_FINANCE, payload, request, db)
 
 
 @router.post("/student/login")

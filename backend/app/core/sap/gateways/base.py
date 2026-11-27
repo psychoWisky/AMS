@@ -2,6 +2,7 @@
 (endpoints, signing, payload formats, status codes) may leak past it. Canonical statuses below are SAP's, not any gateway's."""
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import Decimal
 from typing import Mapping, Optional
 
@@ -11,6 +12,14 @@ STATUS_PENDING = "pending"
 STATUS_CANCELLED = "cancelled"
 STATUS_UNKNOWN = "unknown"
 CANONICAL_STATUSES = (STATUS_SUCCESS, STATUS_FAILED, STATUS_PENDING, STATUS_CANCELLED, STATUS_UNKNOWN)
+
+# Canonical REFUND outcomes. `failed` means the gateway DEFINITIVELY refused (no refund exists); `unknown` means SAP cannot tell (timeout, outage,
+# unusable answer) and must NEVER be treated as a failure; `not_found` is only a QUERY answer: the gateway reports no such refund.
+REFUND_SUCCESS = "succeeded"
+REFUND_FAILED = "failed"
+REFUND_UNKNOWN = "unknown"
+REFUND_NOT_FOUND = "not_found"
+CANONICAL_REFUND_STATUSES = (REFUND_SUCCESS, REFUND_FAILED, REFUND_UNKNOWN, REFUND_NOT_FOUND)
 
 
 class GatewayError(Exception):
@@ -66,6 +75,7 @@ class CheckoutRequest:
     description: str
     return_url: str
     callback_url: str
+    valid_until: Optional[datetime] = None        # SAP's own deadline for the attempt (a gateway may apply a shorter/longer validity of its own)
 
 
 @dataclass(frozen=True)
@@ -74,6 +84,9 @@ class CheckoutInstruction:
     kind: str
     url: Optional[str] = None
     fields: Mapping[str, str] = field(default_factory=dict)
+    method: str = "GET"                           # how the browser reaches `url`: "GET" (redirect) or "POST" (an auto-submitted form carrying `fields`)
+    gateway_order_ref: Optional[str] = None       # the gateway's own order id (BillDesk `bdorderid`), persisted on the payment
+    valid_until: Optional[datetime] = None        # until when the gateway order can be paid, when the gateway says so
 
 
 @dataclass(frozen=True)
@@ -99,6 +112,32 @@ class GatewayStatus:
     raw_status: Optional[str] = None
     sanitized: Mapping = field(default_factory=dict)
     raw_sha256: Optional[str] = None
+    transaction_date: Optional[datetime] = None   # the gateway's own transaction date (a refund request needs it)
+    order_closed: Optional[bool] = None           # True: the gateway states the order can no longer be paid; False: still payable; None: it cannot tell
+
+
+@dataclass(frozen=True)
+class RefundRequest:
+    """A FULL refund of one gateway transaction. `merc_refund_ref_no` is SAP's unique, pre-generated reference for this refund (stored BEFORE the call)."""
+    merc_refund_ref_no: str
+    merchant_order_ref: str
+    gateway_txn_ref: str
+    gateway_txn_date: Optional[datetime]
+    txn_amount: Decimal
+    refund_amount: Decimal
+    currency: str
+
+
+@dataclass(frozen=True)
+class RefundResult:
+    merc_refund_ref_no: str
+    status: str                                   # one of CANONICAL_REFUND_STATUSES
+    gateway_refund_id: Optional[str] = None
+    refund_date: Optional[datetime] = None
+    amount: Optional[Decimal] = None
+    raw_status: Optional[str] = None
+    sanitized: Mapping = field(default_factory=dict)
+    raw_sha256: Optional[str] = None
 
 
 class PaymentGateway(ABC):
@@ -115,6 +154,11 @@ class PaymentGateway(ABC):
     @abstractmethod
     async def query_status(self, merchant_order_ref: str) -> GatewayStatus: ...
 
-    # Refunds are a later, separately authorized workflow (migration 0059).
-    async def initiate_refund(self, *args, **kwargs):  # pragma: no cover - deliberately unimplemented
-        raise NotImplementedError("Refunds are not part of the initial SAP release.")
+    @abstractmethod
+    async def create_refund(self, request: RefundRequest) -> RefundResult:
+        """Ask the gateway for a FULL refund. Called AT MOST ONCE per refund (the guarded client never retries it). Raise a `GatewayError`
+        subclass for anything that is not a definitive answer; return `REFUND_FAILED` only when the gateway DEFINITIVELY refused."""
+
+    @abstractmethod
+    async def query_refund(self, merc_refund_ref_no: str) -> RefundResult:
+        """The AUTHORITATIVE answer for a refund SAP asked for: `REFUND_SUCCESS`, `REFUND_FAILED` or `REFUND_NOT_FOUND`. Read-only (retry-safe)."""

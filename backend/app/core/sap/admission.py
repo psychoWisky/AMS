@@ -1,10 +1,10 @@
 """Semester admission: application, status projection, and the administrator's FINAL confirmation.
 
-POLICY (AVFU, Phase 3): a REJECTED admission is final for the student - `uq_sap_admission_active_target` and `uq_sap_admission_student_window`
-count it, so the student cannot apply again for that target/window - EXCEPT that a SAP Administrator may REOPEN it (`reopen`): the SAME admission
-row returns to a non-terminal status with a mandatory remark, an immutable reopening record (`ams_sap_admission_reopenings`) and the original
-rejection preserved (audit log + snapshot). No second admission, obligation or payment is ever created, so the unique indexes are unchanged.
-The exact exceptional-circumstance rules beyond the checks below remain subject to AVFU clarification.
+POLICY (AVFU): a REJECTED admission is final for the student - `uq_sap_admission_active_target` and `uq_sap_admission_student_window` count it, so
+the student cannot apply again for that target/window - EXCEPT that a SAP Administrator may REOPEN it (`reopen`), even after the admission window
+closed: the SAME admission row returns to a non-terminal status with a mandatory remark, an immutable reopening record
+(`ams_sap_admission_reopenings`) and the original rejection preserved. No second admission is ever created. A paid admission additionally needs a
+fresh Finance & Accounts clearance every time; if its payment was refunded the student pays again against a fresh obligation (Phase 4).
 
 Academic progression, semester admission and AMS course enrolment are three different things. This module never touches AMS course
 registrations. Admission is `completed` only by an explicit SAP administrator confirmation (`confirm`), which re-checks everything
@@ -27,7 +27,7 @@ from app.core.sap import clearance, progression, windows
 from app.core.sap.common import need_remark, now
 from app.core.sap.sap_audit import audit
 from app.models.sap import (
-    ADMISSION_TERMINAL, AdmissionEligibility, AdmissionReopening, AdmissionWindow, ClearanceCase, FeeObligation, Payment, PaymentConfirmation, ProgrammeTerm,
+    ADMISSION_TERMINAL, LIVE_OBLIGATION_EXCLUDED, AdmissionEligibility, AdmissionReopening, AdmissionWindow, ClearanceCase, FeeObligation, Payment, PaymentConfirmation, ProgrammeTerm,
     SemesterAdmission, StudentProfile,
 )
 from app.models.user import User
@@ -138,7 +138,7 @@ async def confirm(db: AsyncSession, admin, admission_id) -> tuple[SemesterAdmiss
     first = await get(db, admission_id)
     if first.status == "completed":
         return first, True, None
-    ob = (await db.execute(select(FeeObligation).where(FeeObligation.admission_id == admission_id, FeeObligation.status != "cancelled").with_for_update())).scalar_one_or_none()
+    ob = (await db.execute(select(FeeObligation).where(FeeObligation.admission_id == admission_id, FeeObligation.status.notin_(LIVE_OBLIGATION_EXCLUDED)).with_for_update())).scalar_one_or_none()
     adm = await get(db, admission_id, lock=True)
     if adm.status == "completed":
         return adm, True, None
@@ -179,7 +179,7 @@ async def close(db: AsyncSession, admin, admission_id, kind: str, remark: Option
     if kind not in ("reject", "cancel"):
         raise HTTPException(422, "Unknown action.")
     first = await get(db, admission_id)
-    ob = (await db.execute(select(FeeObligation).where(FeeObligation.admission_id == first.id, FeeObligation.status != "cancelled").with_for_update())).scalar_one_or_none()
+    ob = (await db.execute(select(FeeObligation).where(FeeObligation.admission_id == first.id, FeeObligation.status.notin_(LIVE_OBLIGATION_EXCLUDED)).with_for_update())).scalar_one_or_none()
     adm = await get(db, admission_id, lock=True)
     if adm.status in ADMISSION_TERMINAL:
         raise HTTPException(409, f"The admission is already {adm.status}.")
@@ -202,24 +202,25 @@ async def close(db: AsyncSession, admin, admission_id, kind: str, remark: Option
 
 async def reopen(db: AsyncSession, admin, admission_id, remark: Optional[str]) -> SemesterAdmission:
     """SAP Administrator REOPENS a rejected admission (mandatory remark). The SAME admission returns to the status implied by its clearance and
-    confirmed payment; nothing is deleted or recreated, the obligation and every payment/clearance record are reused as they are, and the
-    original rejection is kept (audit log + the reopening record's snapshot). Everything is re-validated inside the transaction and the
-    admission window must still be OPEN (locked for the duration) - a closed window is never bypassed (409). Concurrent reopenings are serialised by the row locks;
-    the loser sees the admission is no longer rejected. The database guard (0060) refuses any `rejected` -> other change without the record."""
+    confirmed payment; no admission is created, nothing is deleted, the original rejection is kept (audit log + the reopening record's snapshot).
+
+    * It works AFTER THE ADMISSION WINDOW HAS CLOSED (AVFU): only a NEW initial application needs an open window (`apply` is unchanged).
+    * Every reopening of an admission that has a paid payment needs a FRESH Finance & Accounts clearance (`finance_requests`): consumed here exactly
+      once, bound to this very rejection and reopening number, refused when stale; the database guard (0064) refuses the status change without it.
+    * If the original payment was REFUNDED the student must PAY AGAIN: the original obligation is marked `refunded` (history: it, its payment, its
+      confirmation and the refund all stay on the admission, never deleted, detached or reassigned) and a FRESH obligation is issued from the active fee
+      structure; the old confirmed payment can never satisfy it (`confirmed_payment` only counts a `paid` obligation). Clearance does not waive the payment.
+    * A refund still in progress (eligible / submitting / unknown) blocks reopening: the money's position must be settled first.
+    * Student, programme, structure and progression are re-validated exactly as before.
+    Lock order: obligations -> admission -> finance request -> progression. The database guard refuses any `rejected` -> other change without the record."""
+    from app.core.sap import finance_requests, obligations
+    from app.models.sap import Payment, Refund
     remark = need_remark(remark, "A remark")
     first = await get(db, admission_id)
-    # LOCK ORDER: window -> obligation -> admission -> progression. The window is locked FIRST (its id is immutable, so it can be read from the
-    # unlocked copy) so that a concurrent `windows.close_window` is serialised with this reopening: either the window closes first and this
-    # is refused, or the reopening commits first and the close follows. Deadlock-free because every other window-lock holder (`open_window`,
-    # `close_window`, `set_eligibility`) takes no obligation, admission, payment or progression lock afterwards.
-    w = await windows.get(db, first.window_id, lock=True)
-    ob = (await db.execute(select(FeeObligation).where(FeeObligation.admission_id == first.id, FeeObligation.status != "cancelled").with_for_update())).scalar_one_or_none()
+    await db.execute(select(FeeObligation.id).where(FeeObligation.admission_id == first.id).with_for_update())          # every obligation of the admission
     adm = await get(db, admission_id, lock=True)
     if adm.status != "rejected":
         raise HTTPException(409, f"Only a rejected admission can be reopened (status: {adm.status}).")
-    if w.status != "open":
-        raise HTTPException(409, f"The admission window is {w.status}; a rejected admission cannot be reopened outside an open window. "
-                                 "Reopen the window first, if that is intended.")
     elig = (await db.execute(select(AdmissionEligibility).where(AdmissionEligibility.window_id == adm.window_id, AdmissionEligibility.student_id == adm.student_id))).scalar_one_or_none()
     if not elig or elig.state != "eligible":
         raise HTTPException(409, "The student is no longer confirmed as eligible for this window.")
@@ -227,15 +228,33 @@ async def reopen(db: AsyncSession, admin, admission_id, remark: Optional[str]) -
     reason = await stale_state_reason(db, adm, cur)
     if reason:
         raise HTTPException(409, f"The admission cannot be reopened: {reason}")
-    if ob is not None and ob.status not in ("issued", "paid"):
+    live = (await db.execute(select(FeeObligation).where(FeeObligation.admission_id == adm.id, FeeObligation.status.notin_(LIVE_OBLIGATION_EXCLUDED)))).scalar_one_or_none()
+    if live is not None and live.status not in ("issued", "paid"):
         raise HTTPException(409, "The admission's fee obligation is not in a usable state.")
-    new_status, _paid = await projected_status(db, adm)
     seq = adm.reopen_count + 1
+    paid_before = await finance_requests.subject_payment(db, adm.id)            # a confirmed payment on a paid / refunded obligation, if the admission ever had one
+    clearance = None
+    refunded_cycle = False
+    if paid_before is not None:
+        refund = (await db.execute(select(Refund).where(Refund.payment_id == paid_before.id).order_by(Refund.created_at.desc()).limit(1))).scalar_one_or_none()
+        if refund is not None and refund.status in ("eligible", "submitting", "unknown"):
+            raise HTTPException(409, f"A refund for this admission's payment is in progress (status: {refund.status}). It must be completed, withdrawn or resolved before the admission can be reopened.")
+        clearance = await finance_requests.consume_clearance(db, admin, adm, seq)
+        if live is not None and live.status == "paid" and refund is not None and refund.status == "succeeded":
+            live_pay = (await db.execute(select(Payment.id).where(Payment.obligation_id == live.id, Payment.status == "confirmed"))).scalar_one_or_none()
+            if live_pay == refund.payment_id:
+                live.status = "refunded"                                        # history: the refunded cycle stays on the admission
+                await db.flush()
+                refunded_cycle = True
+    if refunded_cycle:
+        await obligations.issue_for_admission(db, admin, adm)                   # the FRESH obligation the student must pay
+    new_status, _paid = await projected_status(db, adm)
     db.add(AdmissionReopening(admission_id=adm.id, seq=seq, reopened_by=admin.id, remark=remark, previous_status="rejected", new_status=new_status,
                               rejected_by=adm.rejected_by, rejected_at=adm.rejected_at, rejection_remark=adm.decision_remark))
     await db.flush()
     adm.status, adm.reopen_count = new_status, seq
     adm.rejected_by, adm.rejected_at, adm.decision_remark = None, None, None       # the rejection itself lives on in the reopening record + audit log
     await db.flush()
-    audit(db, admin, "admission.reopen", "admission", adm.id, old={"status": "rejected"}, new={"status": new_status, "reopen_count": seq}, meta={"remark": remark})
+    audit(db, admin, "admission.reopen", "admission", adm.id, old={"status": "rejected"}, new={"status": new_status, "reopen_count": seq, "new_payment_required": refunded_cycle},
+          meta={"remark": remark, "finance_clearance_id": str(clearance.id) if clearance else None})
     return adm

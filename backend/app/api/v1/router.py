@@ -4,7 +4,7 @@ from app.api.v1.endpoints import (
     research, notifications, departments, admit_card, admission,
     credit_details, orientation, ppw, students, synopsis, external_examiner, thesis, migration, progress_report,
     comprehensive_exam, results, sap_auth, sap_portal,
-    sap_admin_foundations, sap_admin_admissions, sap_admin_payments, sap_student, sap_payments_public,
+    sap_admin_foundations, sap_admin_admissions, sap_admin_payments, sap_finance, sap_student, sap_payments_public,
 )
 from app.core.sap.gateways import simulator_allowed
 
@@ -37,6 +37,7 @@ api_router.include_router(sap_admin_foundations.router)
 api_router.include_router(sap_admin_admissions.router)
 api_router.include_router(sap_admin_payments.router)
 api_router.include_router(sap_student.router)
+api_router.include_router(sap_finance.router)
 api_router.include_router(sap_payments_public.router)
 if simulator_allowed():
     # Development/test only: never mounted in production (see app.core.sap.gateways.simulator_allowed).

@@ -630,12 +630,12 @@ def _routes():
 # here fails the sweep, so a new public route is a conscious decision.
 _PUBLIC = {
     ("POST", "/api/v1/auth/login"), ("POST", "/api/v1/auth/refresh"),
-    ("POST", "/api/v1/sap/auth/admin/login"), ("POST", "/api/v1/sap/auth/student/login"), ("POST", "/api/v1/sap/auth/refresh"),
+    ("POST", "/api/v1/sap/auth/admin/login"), ("POST", "/api/v1/sap/auth/student/login"), ("POST", "/api/v1/sap/auth/finance/login"), ("POST", "/api/v1/sap/auth/refresh"),
     ("POST", "/api/v1/admission/apply"), ("GET", "/api/v1/admission/programs"),   # public admission form + its dropdown
     ("GET", "/api/v1/courses/category-values"),                                    # constant enum listing (no data)
     ("GET", "/health"),
     # SAP Phase 2 payment gateway endpoints: authenticated by the gateway adapter's signature check, never by a session; neither can confirm a payment.
-    ("POST", "/api/v1/sap/payments/callback/{gateway}"), ("GET", "/api/v1/sap/payments/return/{gateway}"),
+    ("POST", "/api/v1/sap/payments/callback/{gateway}"), ("GET", "/api/v1/sap/payments/return/{gateway}"), ("POST", "/api/v1/sap/payments/return/{gateway}"),
 }
 
 
@@ -653,6 +653,8 @@ async def t_route_sweep_every_route_is_isolated_between_ams_and_sap():
     adm = (await _login_ok("sw_a", "admin"))["access_token"]
     stu = (await _login_ok("sw_s", "student"))["access_token"]
     stf = (await _login_ok("sw_f", "student"))["access_token"]
+    await _mk("sw_fin", UserRole.SAP_FINANCE)                      # SAP Phase 4: the Finance & Accounts portal
+    fin = (await _login_ok("sw_fin", "finance"))["access_token"]
     ams_tok = S["super_tok"]
     sid = "00000000-0000-0000-0000-000000000001"
 
@@ -672,7 +674,7 @@ async def t_route_sweep_every_route_is_isolated_between_ams_and_sap():
     for method, path, kind in routes:
         if kind == "ams":
             n_ams += 1
-            for label, tok in (("SAP admin", adm), ("SAP student", stu), ("SAP student who is also faculty", stf)):
+            for label, tok in (("SAP admin", adm), ("SAP student", stu), ("SAP student who is also faculty", stf), ("SAP finance", fin)):
                 r = await hit(method, path, tok)
                 if r.status_code != 403:
                     bad.append(f"{label} token on AMS route {method} {path} -> {r.status_code}")
@@ -684,16 +686,22 @@ async def t_route_sweep_every_route_is_isolated_between_ams_and_sap():
             if "/sap/auth/" in path:
                 continue                                  # session housekeeping is shared by both portals
             if "/sap/admin/" in path:
-                for label, tok in (("SAP student", stu), ("SAP student who is also faculty", stf)):
+                for label, tok in (("SAP student", stu), ("SAP student who is also faculty", stf), ("SAP finance", fin)):
                     r = await hit(method, path, tok)
                     if r.status_code != 403:
                         bad.append(f"{label} token on SAP admin route {method} {path} -> {r.status_code}")
             if "/sap/student/" in path:
-                r = await hit(method, path, adm)
-                if r.status_code != 403:
-                    bad.append(f"SAP admin token on SAP student route {method} {path} -> {r.status_code}")
+                for label, tok in (("SAP admin", adm), ("SAP finance", fin)):
+                    r = await hit(method, path, tok)
+                    if r.status_code != 403:
+                        bad.append(f"{label} token on SAP student route {method} {path} -> {r.status_code}")
+            if "/sap/finance/" in path:                       # Finance & Accounts routes: neither the administrator nor a student may use them
+                for label, tok in (("SAP admin", adm), ("SAP student", stu), ("SAP student who is also faculty", stf)):
+                    r = await hit(method, path, tok)
+                    if r.status_code != 403:
+                        bad.append(f"{label} token on SAP finance route {method} {path} -> {r.status_code}")
     assert not bad, "\n".join(bad[:25])
-    assert n_ams > 150 and n_sap >= 80, (n_ams, n_sap)
+    assert n_ams > 150 and n_sap >= 100, (n_ams, n_sap)
     print(f"      route sweep: {n_ams} AMS-authenticated routes, {n_sap} SAP routes, {len(pub)} public routes")
 
 

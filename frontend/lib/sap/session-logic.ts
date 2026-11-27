@@ -1,8 +1,8 @@
-// SAP Phase 1 — pure, framework-free decision logic for the two SAP portals (Administrator / Student). Kept free of React,
+// SAP Phase 1/4 — pure, framework-free decision logic for the three SAP portals (Administrator / Student / Finance & Accounts). Kept free of React,
 // axios and path aliases so scripts/check-sap-isolation.mjs can execute it directly. Everything here is UX only: the
 // backend (`get_sap_user` and the `/sap/**` dependencies) is the actual security boundary and re-validates every request.
 
-export type SapPortal = "admin" | "student";
+export type SapPortal = "admin" | "student" | "finance";
 
 export interface SapUser {
   id: string;
@@ -16,9 +16,10 @@ export interface SapUser {
 export const SAP_PATHS: Record<SapPortal, { login: string; home: string; changePassword: string }> = {
   admin: { login: "/sap/admin/login", home: "/sap/admin", changePassword: "/sap/admin/change-password" },
   student: { login: "/sap/login", home: "/sap", changePassword: "/sap/change-password" },
+  finance: { login: "/sap/finance/login", home: "/sap/finance", changePassword: "/sap/finance/change-password" },
 };
 
-export const SAP_STORAGE_KEYS: Record<SapPortal, string> = { admin: "sap-admin-auth", student: "sap-student-auth" };
+export const SAP_STORAGE_KEYS: Record<SapPortal, string> = { admin: "sap-admin-auth", student: "sap-student-auth", finance: "sap-finance-auth" };
 
 export type GuardDecision =
   | { action: "wait" }
@@ -55,7 +56,7 @@ export function isPasswordChangeRequired(err: unknown): boolean {
 
 /** Login / refresh calls must never trigger the silent-refresh-and-retry path. */
 export function isSapAuthEntry(url: string | undefined): boolean {
-  return !!url && /\/sap\/auth\/(admin\/login|student\/login|refresh)$/.test(url.split("?")[0]);
+  return !!url && /\/sap\/auth\/(admin\/login|student\/login|finance\/login|refresh)$/.test(url.split("?")[0]);
 }
 
 export function sapErrorText(err: unknown, fallback: string): string {
@@ -78,5 +79,9 @@ export const SAP_NAV: Record<SapPortal, { href: string; label: string }[]> = {
   ],
   student: [
     { href: "/sap", label: "Home" }, { href: "/sap/admission", label: "Admission" }, { href: "/sap/payments", label: "My payments" },
+  ],
+  finance: [
+    { href: "/sap/finance", label: "Home" }, { href: "/sap/finance/requests", label: "Requests" }, { href: "/sap/finance/refunds", label: "Refunds" },
+    { href: "/sap/finance/payments", label: "Payments" },
   ],
 };

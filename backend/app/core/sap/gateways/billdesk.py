@@ -7,7 +7,7 @@ from its samples, and keep credentials in the environment / a secret store."""
 from typing import Mapping
 
 from app.core.sap.gateways.base import (
-    CheckoutInstruction, CheckoutRequest, GatewayNotConfigured, GatewayNotification, GatewayStatus, PaymentGateway,
+    CheckoutInstruction, CheckoutRequest, GatewayNotConfigured, GatewayNotification, GatewayStatus, PaymentGateway, RefundRequest, RefundResult,
 )
 
 _MSG = "The BillDesk integration is not implemented: it awaits AVFU's official merchant documentation and credentials."
@@ -24,4 +24,10 @@ class BillDeskGateway(PaymentGateway):
         raise GatewayNotConfigured(_MSG)
 
     async def query_status(self, merchant_order_ref: str) -> GatewayStatus:
+        raise GatewayNotConfigured(_MSG)
+
+    async def create_refund(self, request: RefundRequest) -> RefundResult:
+        raise GatewayNotConfigured(_MSG)
+
+    async def query_refund(self, merc_refund_ref_no: str) -> RefundResult:
         raise GatewayNotConfigured(_MSG)

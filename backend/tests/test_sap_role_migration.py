@@ -1,22 +1,23 @@
-"""SAP Phase 1 (Security Spine), Checkpoint B — verification of migration `0052_sap_security_spine`.
+"""SAP role migrations 0052 (SAP_ADMIN) and 0061 (SAP_FINANCE) - database-level verification on a DISPOSABLE database.
 
-Database-level checks only (no application code uses the SAP role yet): the rebuilt `ams_user_role`
-enum, the byte-for-byte preserved single-holder index, the role master row, the SAP refresh-token
-scope column and its check constraint, and the deferred role-exclusivity triggers — including every
-role-grant shape attempted through DIRECT SQL (the application layer is not involved), the replace
-transition, the deferral semantics, multiple SAP administrators, preserved single-holder behaviour
-for the other roles, and a deterministic two-connection race.
-
-Runs against the local development database in `.env` (never production). Every row is prefixed
-`zztest_sapmig_` and removed in `finally`. Everything uses raw SQL with explicit enum casts because
-the Python `UserRole` enum does not yet contain SAP_ADMIN (that is a later checkpoint).
+The 0052-era version of this file asserted the pre-Finance snapshot against the shared development database. It now runs on the disposable
+loopback clone that `tests/sap_harness.py` creates (the development schema is only its read-only template; the clone is brought to the repository's
+migration head by Alembic), verifies the HEAD schema (enum labels, single-holder index, role master rows, exclusivity triggers) with the same strict
+assertions, and adds the Finance-role scenarios: upgrade from the pre-0061 schema with an existing SAP_ADMIN, Finance single-holder and exclusivity
+(both directions, direct SQL), replacement into / out of Finance, a FAILED migration chain rolling back as a whole, and the downgrade protection while a
+Finance holder exists. Every row is prefixed `zztest_sapmig_` and removed in `finally`.
 
 Run with:
     cd backend && ./.venv/Scripts/python.exe -m tests.test_sap_role_migration
-Optional mutation proof (temporarily replaces the guard function WITHOUT its advisory lock, shows
-the race then breaks the invariant, and restores + verifies the original function):
-    cd backend && ./.venv/Scripts/python.exe -m tests.test_sap_role_migration --mutate-lock
+Optional mutation proof (disposable database only): `--mutate-lock` replaces the guard function WITHOUT its advisory lock, shows the race then breaks
+the invariant, and restores + verifies the original function.
 """
+from tests.sap_harness import *  # noqa: F401,F403  (creates + verifies the disposable database and points the application at it - must come first)
+from tests import sap_harness as H
+import os
+import socket
+import subprocess
+from urllib.parse import urlparse
 import asyncio
 import hashlib
 import sys
@@ -145,11 +146,11 @@ async def _run(name, fn):
 
 # ═══ 1. schema objects ══════════════════════════════════════════════════════
 
-async def t_enum_has_the_14_original_labels_in_order_plus_sap_admin():
+async def t_enum_has_the_14_original_labels_in_order_plus_sap_admin_and_sap_finance():
     async with AsyncSessionLocal() as s:
         labels = (await s.execute(text(
             "SELECT e.enumlabel FROM pg_enum e JOIN pg_type t ON t.oid=e.enumtypid WHERE t.typname='ams_user_role' ORDER BY e.enumsortorder"))).scalars().all()
-    assert list(labels) == ORIGINAL_LABELS + ["SAP_ADMIN"], list(labels)
+    assert list(labels) == ORIGINAL_LABELS + ["SAP_ADMIN", "SAP_FINANCE"], list(labels)
 
 
 async def t_enum_is_used_by_exactly_the_two_role_columns():
@@ -160,11 +161,12 @@ async def t_enum_is_used_by_exactly_the_two_role_columns():
     assert list(cols) == ["ams_user_role_assignments.role", "ams_users.role"], list(cols)
 
 
-async def t_single_holder_index_definition_is_unchanged_and_excludes_sap_admin():
+async def t_single_holder_index_is_the_pre_migration_capture_plus_sap_finance_and_excludes_sap_admin():
     async with AsyncSessionLocal() as s:
         d = (await s.execute(text("SELECT indexdef FROM pg_indexes WHERE indexname='uq_user_role_assignment_single_holder'"))).scalar_one()
-    assert d == EXPECTED_SINGLE_HOLDER_DEF, d
-    assert "SAP_ADMIN" not in d
+    assert d == EXPECTED_SINGLE_HOLDER_DEF.replace("'CONTROLLER_OF_EXAMINATION'::ams_user_role]))", "'CONTROLLER_OF_EXAMINATION'::ams_user_role, 'SAP_FINANCE'::ams_user_role]))"), d
+    assert "SAP_ADMIN" not in d, "SAP_ADMIN stays multi-holder"
+    assert "'SAP_FINANCE'::ams_user_role" in d, "SAP_FINANCE is single-holder"
 
 
 async def t_the_other_role_assignment_indexes_are_unchanged():
@@ -174,15 +176,16 @@ async def t_the_other_role_assignment_indexes_are_unchanged():
     assert rows == EXPECTED_OTHER_INDEXES, rows
 
 
-async def t_role_master_row_exists_once_and_the_14_others_remain():
+async def t_role_master_rows_exist_once_and_the_14_others_remain():
     async with AsyncSessionLocal() as s:
         rows = (await s.execute(text("SELECT code, name, is_system, is_active FROM ams_roles ORDER BY code"))).all()
     by = {r[0]: r for r in rows}
-    assert list(by.keys()).count("SAP_ADMIN") == 1 and len(rows) == len(by), "SAP_ADMIN master row must exist exactly once"
+    assert list(by.keys()).count("SAP_ADMIN") == 1 and list(by.keys()).count("SAP_FINANCE") == 1 and len(rows) == len(by), "SAP_ADMIN / SAP_FINANCE master rows must exist exactly once"
+    assert by["SAP_FINANCE"][2] is True and by["SAP_FINANCE"][3] is True, by["SAP_FINANCE"]
     assert tuple(by["SAP_ADMIN"][1:]) == ("SAP Administrator", True, True), by["SAP_ADMIN"]
     for code in ORIGINAL_LABELS:
         assert code in by, f"master row {code} must remain"
-    assert len(rows) == 15, len(rows)
+    assert len(rows) == 16, len(rows)
 
 
 async def t_refresh_scope_column_and_check_constraint():
@@ -444,14 +447,185 @@ async def t_concurrent_conflicting_commits_never_leave_an_inconsistent_state_uns
     print(f"      (12 unsynchronized races: {outcomes.count('sap')} won by the SAP grant, {outcomes.count('other')} by the other role)")
 
 
+# ═══ 3. SAP_FINANCE (0061): single holder, exclusivity, replacement, upgrade / failed-chain rollback / downgrade protection ═══
+
+FIN_MSG = "SAP_FINANCE is exclusive"
+HEAD, PRE = "0065_sap_payment_close_guard", "0060_sap_phase3_reconciliation"
+
+
+def _alembic(*args, **env) -> subprocess.CompletedProcess:
+    e = {**os.environ, "SMTP_USER": "", "SMTP_PASSWORD": "", **env}
+    return subprocess.run([sys.executable, "-m", "alembic", *args], capture_output=True, text=True, env=e, timeout=600)
+
+
+async def _rev() -> str:
+    async with AsyncSessionLocal() as s:
+        return (await s.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
+
+
+async def _labels() -> list[str]:
+    async with AsyncSessionLocal() as s:
+        return list((await s.execute(text("SELECT e.enumlabel FROM pg_enum e JOIN pg_type t ON t.oid=e.enumtypid WHERE t.typname='ams_user_role' ORDER BY e.enumsortorder"))).scalars().all())
+
+
+async def _single_holder_def() -> str:
+    async with AsyncSessionLocal() as s:
+        return (await s.execute(text("SELECT indexdef FROM pg_indexes WHERE indexname='uq_user_role_assignment_single_holder'"))).scalar_one()
+
+
+async def _expect_message(work, message: str) -> None:
+    async with AsyncSessionLocal() as s:
+        try:
+            await work(s)
+            await s.commit()
+        except IntegrityError as e:
+            await s.rollback()
+            assert message in str(e.orig), f"rejected, but not with {message!r}: {str(e.orig)[:200]}"
+            return
+    raise AssertionError(f"the database accepted a state that violates: {message}")
+
+
+async def _drop_finance_holders() -> None:
+    async with AsyncSessionLocal() as s:
+        await s.execute(text("DELETE FROM ams_user_role_assignments WHERE role::text = 'SAP_FINANCE' AND user_id IN (SELECT id FROM ams_users WHERE email LIKE :p)"), {"p": f"{_PFX}%"})
+        await s.execute(text("UPDATE ams_users SET role = CAST('FACULTY' AS ams_user_role) WHERE role::text = 'SAP_FINANCE' AND email LIKE :p"), {"p": f"{_PFX}%"})
+        await s.commit()
+
+
+async def t_disposable_database_at_the_migration_head():
+    u = urlparse(str(settings.DATABASE_URL))
+    assert u.path.lstrip("/") == H.TEST_DB and H.TEST_DB.startswith("ams_sap_test_") and u.path.lstrip("/") != "ams_db"
+    assert all(a[4][0] in ("127.0.0.1", "::1") for a in socket.getaddrinfo(u.hostname, u.port)), "not a loopback database"
+    assert os.environ["DATABASE_URL"] == str(settings.DATABASE_URL), "alembic subprocesses must inherit the disposable URL"
+    assert await _rev() == HEAD, await _rev()
+
+
+async def t_finance_holds_exactly_one_account_in_the_database():
+    await _drop_finance_holders()
+    a = await _make("fin1", "SAP_FINANCE", "SAP_FINANCE")
+    assert await _state(a) == ("SAP_FINANCE", ["SAP_FINANCE"])
+    b = await _make("fin2", "FACULTY", "FACULTY")
+    async with AsyncSessionLocal() as s:
+        try:
+            await s.execute(text("DELETE FROM ams_user_role_assignments WHERE user_id=:u"), {"u": b})
+            await s.execute(text("UPDATE ams_users SET role = CAST('SAP_FINANCE' AS ams_user_role) WHERE id=:u"), {"u": b})
+            await _assign(s, b, "SAP_FINANCE")
+            await s.commit()
+        except IntegrityError as e:
+            await s.rollback()
+            assert "uq_user_role_assignment_single_holder" in str(e.orig), str(e.orig)[:200]
+        else:
+            raise AssertionError("a SECOND Finance holder was accepted")
+    assert await _state(b) == ("FACULTY", ["FACULTY"]), "the failed attempt left nothing behind"
+    # the single-holder index does not apply to SAP_ADMIN (still multi-holder)
+    ids = [await _make(f"adm{i}", "SAP_ADMIN", "SAP_ADMIN") for i in range(2)]
+    for i in ids:
+        assert await _state(i) == ("SAP_ADMIN", ["SAP_ADMIN"])
+
+
+async def t_finance_and_other_privileged_roles_are_exclusive_in_both_directions():
+    await _drop_finance_holders()
+    f = await _make("exf", "SAP_FINANCE", "SAP_FINANCE")
+    await _expect_message(lambda s: _assign(s, f, "HOD"), FIN_MSG)                       # another role onto the Finance user
+    await _expect_message(lambda s: _assign(s, f, "SAP_ADMIN"), "exclusive")             # the other exclusive role onto the Finance user
+    await _drop_finance_holders()                                                        # (no holder now, so the exclusivity trigger - not the single-holder index - must answer)
+    other = await _make("exo", "FACULTY", "FACULTY")
+    await _expect_message(lambda s: _assign(s, other, "SAP_FINANCE"), FIN_MSG)           # Finance onto a user holding another role
+    adm = await _make("exa", "SAP_ADMIN", "SAP_ADMIN")
+    await _expect_message(lambda s: _assign(s, adm, "SAP_FINANCE"), "exclusive")         # Finance onto a SAP administrator
+    async def legacy(s):
+        await s.execute(text("UPDATE ams_users SET role = CAST('SAP_FINANCE' AS ams_user_role) WHERE id=:u"), {"u": other})
+    await _expect_message(legacy, FIN_MSG)                                               # legacy role without the matching exclusive assignment set
+    assert await _state(adm) == ("SAP_ADMIN", ["SAP_ADMIN"]) and await _state(other) == ("FACULTY", ["FACULTY"])
+
+
+async def t_replacement_into_and_out_of_finance_is_one_transaction():
+    await _drop_finance_holders()
+    u = await _make("rep", "FACULTY", "FACULTY")
+
+    async def to_finance(s):
+        await s.execute(text("DELETE FROM ams_user_role_assignments WHERE user_id=:u"), {"u": u})
+        await s.execute(text("UPDATE ams_users SET role = CAST('SAP_FINANCE' AS ams_user_role) WHERE id=:u"), {"u": u})
+        await _assign(s, u, "SAP_FINANCE")
+
+    async def from_finance(s):
+        await _assign(s, u, "FACULTY")                                                   # any statement order: the check is deferred to commit
+        await s.execute(text("UPDATE ams_users SET role = CAST('FACULTY' AS ams_user_role) WHERE id=:u"), {"u": u})
+        await s.execute(text("DELETE FROM ams_user_role_assignments WHERE user_id=:u AND role::text = 'SAP_FINANCE'"), {"u": u})
+    await _expect_ok(to_finance)
+    assert await _state(u) == ("SAP_FINANCE", ["SAP_FINANCE"])
+    await _expect_ok(from_finance)
+    assert await _state(u) == ("FACULTY", ["FACULTY"])
+
+
+async def t_upgrade_from_the_pre_0061_schema_keeps_existing_sap_admins():
+    await _drop_finance_holders()
+    adm = await _make("keep", "SAP_ADMIN", "SAP_ADMIN")
+    await H.engine.dispose()
+    r = _alembic("downgrade", PRE)
+    assert r.returncode == 0, (r.stdout + r.stderr)[-600:]
+    await H.engine.dispose()
+    assert await _rev() == PRE
+    assert await _labels() == ORIGINAL_LABELS + ["SAP_ADMIN"], "pre-0061 enum"
+    assert await _single_holder_def() == EXPECTED_SINGLE_HOLDER_DEF, "the pre-0061 single-holder index is restored byte-for-byte"
+    assert await _state(adm) == ("SAP_ADMIN", ["SAP_ADMIN"]), "the SAP administrator survives the downgrade"
+    r = _alembic("upgrade", "head")
+    assert r.returncode == 0, (r.stdout + r.stderr)[-600:]
+    await H.engine.dispose()
+    assert await _rev() == HEAD
+    assert await _labels() == ORIGINAL_LABELS + ["SAP_ADMIN", "SAP_FINANCE"]
+    assert await _state(adm) == ("SAP_ADMIN", ["SAP_ADMIN"]), "the SAP administrator survives the Finance role migration"
+    async with AsyncSessionLocal() as s:
+        assert (await s.execute(text("SELECT count(*) FROM ams_roles WHERE code = 'SAP_FINANCE'"))).scalar_one() == 1
+    await _expect_message(lambda s: _assign(s, adm, "HOD"), "exclusive")                 # SAP_ADMIN exclusivity still enforced after the round trip
+
+
+async def t_a_failed_migration_chain_rolls_back_as_a_whole():
+    await H.engine.dispose()
+    assert _alembic("downgrade", PRE).returncode == 0
+    await H.engine.dispose()
+    async with AsyncSessionLocal() as s:                                                 # a deliberate blocker for 0062 (it adds this column)
+        await s.execute(text("ALTER TABLE ams_sap_payments ADD COLUMN gateway_order_ref varchar(64)"))
+        await s.commit()
+    try:
+        r = _alembic("upgrade", "head")
+        assert r.returncode != 0 and "gateway_order_ref" in (r.stdout + r.stderr), (r.stdout + r.stderr)[-500:]
+        await H.engine.dispose()
+        assert await _rev() == PRE, "the chain 0061..0065 was rolled back as a whole"
+        assert await _labels() == ORIGINAL_LABELS + ["SAP_ADMIN"], "0061's enum rebuild was rolled back with it"
+        assert await _single_holder_def() == EXPECTED_SINGLE_HOLDER_DEF
+    finally:
+        async with AsyncSessionLocal() as s:
+            await s.execute(text("ALTER TABLE ams_sap_payments DROP COLUMN IF EXISTS gateway_order_ref"))
+            await s.commit()
+    r = _alembic("upgrade", "head")
+    assert r.returncode == 0, (r.stdout + r.stderr)[-600:]
+    await H.engine.dispose()
+    assert await _rev() == HEAD and await _labels() == ORIGINAL_LABELS + ["SAP_ADMIN", "SAP_FINANCE"]
+
+
+async def t_downgrade_is_refused_while_a_finance_holder_exists_and_nothing_changes():
+    await _drop_finance_holders()
+    f = await _make("hold", "SAP_FINANCE", "SAP_FINANCE")
+    await H.engine.dispose()
+    for env in ({}, {"SAP_ALLOW_DESTRUCTIVE_DOWNGRADE": "1"}):                           # the override cannot guess a replacement role either
+        r = _alembic("downgrade", PRE, **env)
+        text_out = r.stdout + r.stderr
+        assert r.returncode != 0 and "Refusing to downgrade" in text_out and "SAP_FINANCE" in text_out, text_out[-500:]
+        await H.engine.dispose()
+        assert await _rev() == HEAD and await _labels() == ORIGINAL_LABELS + ["SAP_ADMIN", "SAP_FINANCE"]
+        assert await _state(f) == ("SAP_FINANCE", ["SAP_FINANCE"])
+    await _drop_finance_holders()
+
+
 # ═══ runner ═════════════════════════════════════════════════════════════════
 
 TESTS = [
-    ("enum: 14 original labels in order + SAP_ADMIN", t_enum_has_the_14_original_labels_in_order_plus_sap_admin),
+    ("enum: 14 original labels in order + SAP_ADMIN + SAP_FINANCE", t_enum_has_the_14_original_labels_in_order_plus_sap_admin_and_sap_finance),
     ("enum: used by exactly the two role columns", t_enum_is_used_by_exactly_the_two_role_columns),
-    ("index: single-holder definition byte-identical to the pre-migration capture, excludes SAP_ADMIN", t_single_holder_index_definition_is_unchanged_and_excludes_sap_admin),
+    ("index: single-holder definition = the pre-migration capture + SAP_FINANCE, excludes SAP_ADMIN", t_single_holder_index_is_the_pre_migration_capture_plus_sap_finance_and_excludes_sap_admin),
     ("index: the other role-assignment indexes unchanged", t_the_other_role_assignment_indexes_are_unchanged),
-    ("ams_roles: SAP_ADMIN master row once; the 14 others remain", t_role_master_row_exists_once_and_the_14_others_remain),
+    ("ams_roles: SAP_ADMIN and SAP_FINANCE master rows once; the 14 others remain", t_role_master_rows_exist_once_and_the_14_others_remain),
     ("refresh tokens: scope column + check constraint; existing rows NULL", t_refresh_scope_column_and_check_constraint),
     ("refresh tokens: NULL and 'sap' accepted; other values rejected", t_refresh_scope_values_are_enforced),
     ("guard: functions + 2 deferred constraint triggers cover INSERT/UPDATE/DELETE", t_guard_functions_and_triggers_are_defined_deferred_and_cover_insert_update_delete),
@@ -471,6 +645,13 @@ TESTS = [
     ("deletes of assignments/users are allowed and cascade cleanly", t_deleting_assignments_and_users_is_allowed_and_cascades_cleanly),
     ("race: conflicting grants cannot both commit (deterministic, 4 orderings)", t_concurrent_conflicting_grants_cannot_both_commit_deterministic_race),
     ("race: 12 unsynchronized concurrent commit pairs leave a consistent state", t_concurrent_conflicting_commits_never_leave_an_inconsistent_state_unsynchronized_commits),
+    ("SAP_FINANCE: disposable loopback database at the migration head", t_disposable_database_at_the_migration_head),
+    ("SAP_FINANCE: exactly one holder in the database; SAP_ADMIN stays multi-holder", t_finance_holds_exactly_one_account_in_the_database),
+    ("SAP_FINANCE: exclusive with other privileged roles in both directions (direct SQL)", t_finance_and_other_privileged_roles_are_exclusive_in_both_directions),
+    ("SAP_FINANCE: replacement into and out of Finance in one transaction", t_replacement_into_and_out_of_finance_is_one_transaction),
+    ("upgrade from the pre-0061 schema keeps existing SAP_ADMIN accounts", t_upgrade_from_the_pre_0061_schema_keeps_existing_sap_admins),
+    ("a failed migration chain rolls back as a whole (enum rebuild included)", t_a_failed_migration_chain_rolls_back_as_a_whole),
+    ("downgrade refused while a Finance holder exists (override or not); nothing changes", t_downgrade_is_refused_while_a_finance_holder_exists_and_nothing_changes),
 ]
 
 
@@ -513,9 +694,10 @@ async def _mutation_proof() -> bool:
 
 async def main() -> int:
     url = make_url(str(settings.DATABASE_URL))
-    assert url.database == "ams_db", f"refusing to run against {url.database}"
+    assert url.database == H.TEST_DB and url.database.startswith("ams_sap_test_") and url.database != "ams_db", f"refusing to run against {url.database}"
+    await H.verify_connection()
     mutate = "--mutate-lock" in sys.argv
-    print(f"SAP migration 0052 verification — database {url.database}, tag {_TAG}{' (mutation proof)' if mutate else ''}")
+    print(f"SAP role migrations 0052 / 0061 verification — database {url.database}, tag {_TAG}{' (mutation proof)' if mutate else ''}")
     try:
         if mutate:
             ok = await _mutation_proof()
@@ -529,6 +711,12 @@ async def main() -> int:
         async with AsyncSessionLocal() as s:
             left = (await s.execute(text("SELECT count(*) FROM ams_users WHERE email LIKE :p"), {"p": f"{_PFX}%"})).scalar_one()
         print(f"cleanup: {left} leftover {_PFX} users")
+        try:
+            await H.engine.dispose()
+            await H.drop_test_database()
+            print("disposable database dropped:", H.TEST_DB)
+        except Exception as exc:  # noqa: BLE001
+            print("could not drop the disposable database now (the exit hook will retry):", type(exc).__name__)
     print(f"\n{len(RESULTS.passed)} passed, {len(RESULTS.failed)} failed")
     for n, d in RESULTS.failed:
         print(f"  FAILED: {n} — {d}")

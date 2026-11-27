@@ -23,6 +23,24 @@ def simulator_allowed() -> bool:
     return _env() in SIMULATOR_ENVIRONMENTS and configured_code() == "simulator"
 
 
+BILLDESK_RETRIEVAL_WINDOW_DAYS = 45      # BillDesk Retrieve Transaction: "review status of any transactions till 45 days" (the guide AVFU supplied)
+BILLDESK_ORDER_VALIDITY_MINUTES = 30     # https://docs.billdesk.io/docs/neo-full-redirect: "Every order created with the Create Order API is valid for 30 minutes"
+BILLDESK_EXPIRY_MARGIN_MINUTES = 5       # SAP's own deadline must not fall inside the gateway order's validity (a late payment would then be a review case)
+
+
+def retrieval_window_days() -> int | None:
+    """How many days back the configured gateway can retrieve a transaction (None = no known limit)."""
+    return BILLDESK_RETRIEVAL_WINDOW_DAYS if configured_code() == "billdesk" else settings.SAP_GATEWAY_RETRIEVAL_WINDOW_DAYS
+
+
+def effective_reconciliation_days() -> int | None:
+    """The reconciliation lookback, never beyond what the gateway can retrieve."""
+    days, window = settings.sap_reconciliation_days, retrieval_window_days()
+    if days is None:
+        return None
+    return min(days, window) if window else days
+
+
 def assert_safe_gateway_configuration() -> None:
     """Startup checks (raise RuntimeError to refuse to start):
       * the simulator is configured outside development/test (pilot, production, staging, testing…);
@@ -34,6 +52,14 @@ def assert_safe_gateway_configuration() -> None:
     if code and _env() not in SIMULATOR_ENVIRONMENTS and settings.SAP_PAYMENT_EXPIRY_MINUTES is None:
         raise RuntimeError("An online payment gateway is configured but SAP_PAYMENT_EXPIRY_MINUTES is not set. Set it explicitly (5-10080) "
                            "or unset SAP_PAYMENT_GATEWAY to keep online payment disabled. Refusing to start.")
+    if code == "billdesk":
+        if (settings.SAP_PAYMENT_RECONCILIATION_DAYS or 0) > BILLDESK_RETRIEVAL_WINDOW_DAYS or (settings.SAP_GATEWAY_RETRIEVAL_WINDOW_DAYS or 0) > BILLDESK_RETRIEVAL_WINDOW_DAYS:
+            raise RuntimeError(f"BillDesk can retrieve a transaction for at most {BILLDESK_RETRIEVAL_WINDOW_DAYS} days: SAP_PAYMENT_RECONCILIATION_DAYS "
+                               f"(and SAP_GATEWAY_RETRIEVAL_WINDOW_DAYS) must not exceed it. Refusing to start.")
+        minutes = settings.sap_payment_expiry_minutes
+        if minutes is not None and minutes < BILLDESK_ORDER_VALIDITY_MINUTES + BILLDESK_EXPIRY_MARGIN_MINUTES:
+            raise RuntimeError(f"A BillDesk order stays payable for {BILLDESK_ORDER_VALIDITY_MINUTES} minutes: SAP_PAYMENT_EXPIRY_MINUTES must be at least "
+                               f"{BILLDESK_ORDER_VALIDITY_MINUTES + BILLDESK_EXPIRY_MARGIN_MINUTES}. Refusing to start.")
     if code and _env() not in SIMULATOR_ENVIRONMENTS and settings.SAP_PAYMENT_RECONCILIATION_DAYS is None:
         raise RuntimeError("An online payment gateway is configured but SAP_PAYMENT_RECONCILIATION_DAYS is not set. Set it explicitly (1-365) "
                            "or unset SAP_PAYMENT_GATEWAY to keep online payment disabled. Refusing to start.")

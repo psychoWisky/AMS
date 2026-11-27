@@ -2,7 +2,9 @@
 
 For every online payment that is still in flight (`created`/`initiated`/`pending`) past its `expires_at`, the gateway is asked for the
 AUTHORITATIVE status (outside any row lock, via `verification.verify_on_demand`, which then locks the single payment and applies the result):
-  * unresolved            -> `expired` (releases the open-payment slot; history and events are kept);
+  * CONCLUSIVELY closed   -> `expired` (releases the open-payment slot; history and events are kept) - only when the gateway states the order can no
+                             longer be paid. An INCONCLUSIVE answer (pending, unknown, "cannot tell") never expires a payment: it stays in flight
+                             and blocks a second payment until it reconciles, or until an administrator expires it WITH Finance & Accounts' confirmation;
   * success (LATE)        -> `needs_review` with the verification evidence preserved - never `gateway_verified`, never credited;
   * failed / cancelled    -> that status;
   * gateway unavailable   -> NOTHING changes (the payment stays in flight and is retried on a later sweep); the failed attempt is logged.
@@ -19,7 +21,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.sap import verification
+from app.core.sap import schedule, verification
 from app.core.sap.common import now
 from app.models.sap import FeeObligation, GatewayAttempt, Payment
 
@@ -35,8 +37,10 @@ def last_failed_attempt_at():
             .correlate(Payment).scalar_subquery())
 
 
-async def due_payment_ids(db: AsyncSession, limit: int, obligation_id=None) -> list:
-    q = select(Payment.id).where(Payment.method == "online", Payment.status.in_(_IN_FLIGHT), Payment.expires_at.is_not(None), Payment.expires_at <= now())
+async def due_payment_ids(db: AsyncSession, limit: int, obligation_id=None, force: bool = False) -> list:
+    """In-flight online payments past their deadline that are ELIGIBLE (not conclusively resolved) and DUE (age-based backoff, `schedule.py`) - not every
+    historical payment. `force` ignores only the backoff (used right before an administrator closes an admission)."""
+    q = select(Payment.id).where(Payment.status.in_(_IN_FLIGHT), Payment.expires_at.is_not(None), Payment.expires_at <= now(), *schedule.due_clause(force))
     if obligation_id is not None:
         q = q.where(Payment.obligation_id == obligation_id)
     return list((await db.execute(q.order_by(last_failed_attempt_at().asc().nulls_first(), Payment.expires_at).limit(limit))).scalars().all())
@@ -84,10 +88,10 @@ async def resolve_expired_for_admission(_request_db: AsyncSession, admission_id)
     Runs in its OWN session so the caller's request session (and the objects loaded in it) is left untouched."""
     from app.db.base import AsyncSessionLocal
     async with AsyncSessionLocal() as db:
-        ob = (await db.execute(select(FeeObligation.id).where(FeeObligation.admission_id == admission_id, FeeObligation.status != "cancelled"))).scalar_one_or_none()
+        ob = (await db.execute(select(FeeObligation.id).where(FeeObligation.admission_id == admission_id, FeeObligation.status.notin_(("cancelled", "refunded"))))).scalar_one_or_none()
         if ob is None:
             return 0
-        ids = await due_payment_ids(db, 50, ob)
+        ids = await due_payment_ids(db, 50, ob, force=True)
         await db.rollback()
         for pid in ids:
             await resolve_expired(db, pid)

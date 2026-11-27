@@ -139,6 +139,10 @@ class UserRole(str, Enum):
     # (app.core.role_exclusivity, every grant pathway) AND in the database (deferred constraint triggers,
     # migration 0052_sap_security_spine). Confined to the SAP portals; never an AMS role.
     SAP_ADMIN              = "sap_admin"
+    # SAP Phase 4 - Finance & Accounts: a GLOBAL, departmentless, EXCLUSIVE (like SAP_ADMIN) and SINGLE-HOLDER (exactly one user, enforced by
+    # the same partial unique index as DPGS/VC/Registrar/CoE, migration 0061_sap_finance_role) SAP role. It signs in only to the SAP Finance
+    # portal and sees payment/refund information and the Finance request workflows only; never an AMS role, never an admission manager.
+    SAP_FINANCE            = "sap_finance"
 
 
 class Department(Base):

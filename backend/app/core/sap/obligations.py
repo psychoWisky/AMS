@@ -8,11 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.sap import fees
 from app.core.sap.money import CURRENCY, total
 from app.core.sap.sap_audit import audit
-from app.models.sap import AdmissionWindow, FeeObligation, FeeObligationLine, SemesterAdmission
+from app.models.sap import AdmissionWindow, FeeObligation, FeeObligationLine, LIVE_OBLIGATION_EXCLUDED, SemesterAdmission
 
 
 async def current_for_admission(db: AsyncSession, admission_id, *, lock: bool = False):
-    q = select(FeeObligation).where(FeeObligation.admission_id == admission_id, FeeObligation.status != "cancelled")
+    q = select(FeeObligation).where(FeeObligation.admission_id == admission_id, FeeObligation.status.notin_(LIVE_OBLIGATION_EXCLUDED))      # `refunded` is history
     if lock:
         q = q.with_for_update()
     return (await db.execute(q)).scalar_one_or_none()

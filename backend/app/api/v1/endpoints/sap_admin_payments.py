@@ -14,13 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.dependencies import require_sap_admin
-from app.core.sap import evidence, fees, heartbeat, obligations, payments, reconciliation, verification
+from app.core.sap import evidence, fees, finance_requests, heartbeat, obligations, payments, reconciliation, refunds, verification, views
 from app.core.sap.common import now, sap_txn
 from app.db.base import get_db
 from app.models.audit import AuditLog
 from app.models.sap import (
     DUPLICATE_REVIEW_REASONS, FeeComponent, FeeObligation, FeeStructure, GatewayAttempt, GatewayVerification, Payment, PaymentConfirmation,
-    PaymentEvent, PaymentStatusHistory, ReconciliationFinding, ReconciliationRun,
+    FinanceRequest, PaymentEvent, PaymentStatusHistory, ReconciliationFinding, ReconciliationRun, Refund, SemesterAdmission,
 )
 from app.models.user import User
 
@@ -77,6 +77,24 @@ class ResolveBody(_In):
 class CloseBody(_In):
     action: str                    # "expire" | "cancel"
     remark: str                    # mandatory (enforced again in the service)
+    finance_request_id: Optional[UUID] = None   # REQUIRED to expire an unresolved online payment: the approved Finance & Accounts confirmation
+
+
+class RefundDecisionBody(_In):
+    decision: str                  # eligible | ineligible
+    remark: str                    # mandatory
+    reason: Optional[str] = None   # admission_rejected | duplicate_payment | late_success | other (derived from the payment when omitted)
+
+
+class RemarkBody(_In):
+    remark: str
+
+
+class FinanceRequestBody(_In):
+    kind: str                      # reopen_clearance | expiry_confirmation | cancellation_confirmation
+    remark: str                    # mandatory
+    payment_id: Optional[UUID] = None     # expiry_confirmation | cancellation_confirmation
+    admission_id: Optional[UUID] = None   # reopen_clearance
 
 
 def _iso(dt):
@@ -199,7 +217,9 @@ async def _payment_row(db: AsyncSession, p: Payment) -> dict:
         if vs:
             ev, _f, rv = vs[-1]
             latest_ev = {"version": ev.version_no, "reviewed": rv is not None, "decision": rv.decision if rv else None}
-    return {"id": str(p.id), "ref": p.merchant_order_ref, "method": p.method, "status": p.status, "amount": str(p.amount), "currency": p.currency,
+    rf = await views.latest_refund(db, p.id)
+    return {"refund": {"id": str(rf.id), "status": rf.status} if rf else None,
+            "id": str(p.id), "ref": p.merchant_order_ref, "method": p.method, "status": p.status, "amount": str(p.amount), "currency": p.currency,
             "gateway": p.gateway_code, "is_simulated": p.is_simulated, "admission_id": str(ob.admission_id) if ob else None,
             "student": {"id": str(s.id), "name": s.full_name, "roll": s.student_roll} if s else None, "created_at": _iso(p.created_at), "expires_at": _iso(p.expires_at),
             "verified_at": _iso(p.verified_at), "confirmed_at": _iso(p.confirmed_at), "latest_evidence": latest_ev,
@@ -230,6 +250,9 @@ async def payment_detail(payment_id: UUID, db: AsyncSession = Depends(get_db), u
         raise HTTPException(404, "Payment not found.")
     d = await _payment_row(db, p)
     d["gateway_txn_ref"] = p.gateway_txn_ref
+    ob = await db.get(FeeObligation, p.obligation_id)
+    adm = await db.get(SemesterAdmission, ob.admission_id) if ob else None
+    d["admission"] = {"id": str(adm.id), "status": adm.status} if adm else None
     d["history"] = [{"from": h.from_status, "to": h.to_status, "actor_type": h.actor_type, "actor_id": str(h.actor_id) if h.actor_id else None, "reason": h.reason, "at": _iso(h.at)}
                     for h in (await db.execute(select(PaymentStatusHistory).where(PaymentStatusHistory.payment_id == p.id).order_by(PaymentStatusHistory.seq))).scalars().all()]
     d["events"] = [{"id": str(e.id), "source": e.source, "kind": e.event_kind, "signature_state": e.signature_state, "outcome": e.outcome, "raw_body_sha256": e.raw_body_sha256,
@@ -257,6 +280,10 @@ async def payment_detail(payment_id: UUID, db: AsyncSession = Depends(get_db), u
                          for a in (await db.execute(select(AuditLog).where(AuditLog.entity_type == "payment", AuditLog.entity_id == str(p.id),
                                                                            AuditLog.action.in_(("sap.payment.review_note", "sap.payment.resolve_review")))
                                                     .order_by(AuditLog.created_at))).scalars().all()]
+    d["refunds"] = [views.refund_dict(r) for r in (await db.execute(select(Refund).where(Refund.payment_id == p.id).order_by(Refund.created_at))).scalars().all()]
+    d["finance_requests"] = [await views.request_dict(db, fr) for fr in (await db.execute(select(FinanceRequest).where(FinanceRequest.payment_id == p.id).order_by(FinanceRequest.requested_at))).scalars().all()]
+    d["gateway_state"] = {"conclusive": p.gateway_conclusive, "last_status": p.gateway_last_status, "last_checked_at": _iso(p.gateway_last_checked_at), "next_reconcile_at": _iso(p.next_reconcile_at),
+                          "txn_date": _iso(p.gateway_txn_date), "order_ref": p.gateway_order_ref}
     d["open_findings"] = [{"kind": f.kind, "first_seen_at": _iso(f.first_seen_at), "last_seen_at": _iso(f.last_seen_at), "detail": f.detail}
                           for f in (await db.execute(select(ReconciliationFinding).where(ReconciliationFinding.payment_id == p.id, ReconciliationFinding.resolved_at.is_(None)))).scalars().all()]
     return d
@@ -301,7 +328,7 @@ async def resolve_review(payment_id: UUID, body: ResolveBody, db: AsyncSession =
 async def close_in_flight_payment(payment_id: UUID, body: CloseBody, db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
     """Expire or cancel an unresolved in-flight payment (mandatory remark, audited). The gateway is consulted first: a success is never discarded."""
     async with sap_txn(db):
-        p = await payments.admin_close_in_flight(db, user, payment_id, body.action, body.remark)
+        p = await payments.admin_close_in_flight(db, user, payment_id, body.action, body.remark, body.finance_request_id)
         await db.commit()
     return {"payment_id": str(p.id), "status": p.status}
 
@@ -326,7 +353,9 @@ async def payments_overview(db: AsyncSession = Depends(get_db), user: User = Dep
     trouble = {o: n for o, n in (await db.execute(select(GatewayAttempt.outcome, func.count()).where(GatewayAttempt.attempted_at >= t - timedelta(hours=24), GatewayAttempt.outcome != "ok").group_by(GatewayAttempt.outcome))).all()}
     return {
         "by_status": by_status, "in_flight_past_expiry": overdue, "review_reasons": reasons, "open_findings": findings,
-        "gateway_trouble_24h": trouble, "gateway_configured": settings.SAP_PAYMENT_GATEWAY or None,
+        "gateway_trouble_24h": trouble,
+        "refunds_by_status": {s: n for s, n in (await db.execute(select(Refund.status, func.count()).group_by(Refund.status))).all()},
+        "finance_requests_pending": {k: n for k, n in (await db.execute(select(FinanceRequest.kind, func.count()).where(FinanceRequest.status == "pending").group_by(FinanceRequest.kind))).all()}, "gateway_configured": settings.SAP_PAYMENT_GATEWAY or None,
         "reconciliation": {"configured": settings.sap_reconciliation_days is not None, "lookback_days": settings.sap_reconciliation_days,
                            "last_run": ({"id": str(last.id), "status": last.status, "source": last.source, "started_at": _iso(last.started_at), "finished_at": _iso(last.finished_at),
                                          "gateway_health": last.gateway_health, "counts": last.counts, "error": last.error} if last else None)},
@@ -367,3 +396,71 @@ async def run_reconciliation_now(user: User = Depends(require_sap_admin)):
         return await reconciliation.run_reconciliation("admin", actor_id=user.id, recheck_after=timedelta(0))
     except reconciliation.ReconciliationNotConfigured:
         raise HTTPException(503, "Reconciliation is not configured: SAP_PAYMENT_RECONCILIATION_DAYS has not been set.")
+
+
+# ── refunds (SAP Administrator decides eligibility; Finance & Accounts initiates) ─────────────────────────────────────
+
+@router.post("/payments/{payment_id}/refund-decision", status_code=201)
+async def refund_decision(payment_id: UUID, body: RefundDecisionBody, db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
+    """Decide whether a payment qualifies for a (FULL) refund, with a mandatory remark. `eligible` creates the refund and hands it to Finance &
+    Accounts; `ineligible` is recorded and changes nothing. A payment that satisfies an admission qualifies only while that admission is rejected."""
+    async with sap_txn(db):
+        r = await refunds.decide_eligibility(db, user, payment_id, body.decision, body.remark, body.reason)
+        await db.commit()
+    return {"decision": body.decision, "refund": views.refund_dict(r) if r else None}
+
+
+@router.get("/refunds")
+async def list_refunds(status: Optional[str] = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                       db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
+    q = select(Refund)
+    if status:
+        q = q.where(Refund.status == status)
+    total = (await db.execute(select(func.count()).select_from(q.subquery()))).scalar_one()
+    rows = (await db.execute(q.order_by(Refund.created_at.desc()).limit(limit).offset(offset))).scalars().all()
+    return {"total": total, "items": [await views.refund_detail(db, r) for r in rows]}
+
+
+@router.post("/refunds/{refund_id}/withdraw")
+async def withdraw_refund(refund_id: UUID, body: RemarkBody, db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
+    async with sap_txn(db):
+        r = await refunds.withdraw(db, user, refund_id, body.remark)
+        await db.commit()
+    return views.refund_dict(r)
+
+
+# ── Finance & Accounts requests (raised here, decided by Finance) ──────────────────────────────────────────────────────
+
+@router.post("/finance-requests", status_code=201)
+async def create_finance_request(body: FinanceRequestBody, db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
+    """Ask Finance & Accounts to clear a reopening of a paid, rejected admission (`reopen_clearance`) or to confirm the manual expiry of an unresolved
+    online payment (`expiry_confirmation`). Bound to the exact state; Finance decides; the approved request is consumed by the action it authorises."""
+    async with sap_txn(db):
+        r = await finance_requests.create_request(db, user, kind=body.kind, remark=body.remark, payment_id=body.payment_id, admission_id=body.admission_id)
+        await db.commit()
+    return await views.request_dict(db, r, with_subject=True)
+
+
+@router.get("/finance-requests")
+async def list_finance_requests(kind: Optional[str] = None, status: Optional[str] = None, payment_id: Optional[UUID] = None, admission_id: Optional[UUID] = None,
+                                limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0), db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
+    q = select(FinanceRequest)
+    if kind:
+        q = q.where(FinanceRequest.kind == kind)
+    if status:
+        q = q.where(FinanceRequest.status == status)
+    if payment_id:
+        q = q.where(FinanceRequest.payment_id == payment_id)
+    if admission_id:
+        q = q.where(FinanceRequest.admission_id == admission_id)
+    total = (await db.execute(select(func.count()).select_from(q.subquery()))).scalar_one()
+    rows = (await db.execute(q.order_by(FinanceRequest.requested_at.desc()).limit(limit).offset(offset))).scalars().all()
+    return {"total": total, "items": [await views.request_dict(db, r) for r in rows]}
+
+
+@router.post("/finance-requests/{request_id}/withdraw")
+async def withdraw_finance_request(request_id: UUID, body: RemarkBody, db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
+    async with sap_txn(db):
+        r = await finance_requests.withdraw(db, user, request_id, body.remark)
+        await db.commit()
+    return await views.request_dict(db, r)

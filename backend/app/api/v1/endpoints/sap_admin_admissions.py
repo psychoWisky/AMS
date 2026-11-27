@@ -10,14 +10,15 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import require_sap_admin
-from app.core.sap import admission as adm_svc, expiry
+from app.core.sap import views, admission as adm_svc, expiry
 from app.core.sap import clearance, documents, obligations, windows
 from app.core.sap.common import sap_txn
 from app.core.sap.sap_audit import audit
 from app.db.base import get_db
 from app.models.audit import AuditLog
 from app.models.sap import (
-    AdmissionReopening, AdmissionWindow, Batch, ClearanceCase, ClearanceFormTemplate, Payment, ProgrammeTerm, SapFile, SemesterAdmission,
+    AdmissionReopening, AdmissionWindow, Batch, ClearanceCase, ClearanceFormTemplate, FeeObligation, FinanceRequest, Payment, ProgrammeTerm, Refund, SapFile,
+    SemesterAdmission,
 )
 from app.models.user import User
 
@@ -162,6 +163,12 @@ async def admission_detail(admission_id: UUID, db: AsyncSession = Depends(get_db
     pays = (await db.execute(select(Payment).where(Payment.obligation_id == ob.id).order_by(Payment.created_at))).scalars().all() if ob else []
     d["payments"] = [{"id": str(p.id), "method": p.method, "status": p.status, "amount": str(p.amount), "ref": p.merchant_order_ref, "is_simulated": p.is_simulated, "created_at": _iso(p.created_at),
                       "review_reason": p.review_reason} for p in pays]
+    d["finance_clearances"] = [await views.request_dict(db, fr) for fr in (await db.execute(select(FinanceRequest).where(
+        FinanceRequest.kind == "reopen_clearance", FinanceRequest.admission_id == a.id).order_by(FinanceRequest.requested_at))).scalars().all()]
+    d["refunds"] = [views.refund_dict(r) for r in (await db.execute(select(Refund).join(Payment, Payment.id == Refund.payment_id).join(FeeObligation, FeeObligation.id == Payment.obligation_id)
+                                                                   .where(FeeObligation.admission_id == a.id).order_by(Refund.created_at))).scalars().all()]
+    d["obligation_history"] = [{"id": str(o.id), "status": o.status, "total": str(o.total_amount), "created_at": _iso(o.created_at), "paid_at": _iso(o.paid_at)}
+                               for o in (await db.execute(select(FeeObligation).where(FeeObligation.admission_id == a.id).order_by(FeeObligation.created_at))).scalars().all()]
     d["reopenings"] = [{"seq": r.seq, "reopened_by": str(r.reopened_by), "reopened_at": _iso(r.reopened_at), "remark": r.remark, "new_status": r.new_status,
                         "rejected_by": str(r.rejected_by) if r.rejected_by else None, "rejected_at": _iso(r.rejected_at), "rejection_remark": r.rejection_remark}
                        for r in (await db.execute(select(AdmissionReopening).where(AdmissionReopening.admission_id == a.id).order_by(AdmissionReopening.seq))).scalars().all()]

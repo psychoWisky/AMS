@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.config import settings
 from app.db.base import Base
 
-HEAD, PREV = "0060_sap_phase3_reconciliation", "0059_sap_phase2_hardening"
+HEAD, PREV = "0065_sap_payment_close_guard", "0059_sap_phase2_hardening"
 NEW_TABLES = ("ams_sap_gateway_attempts", "ams_sap_reconciliation_runs", "ams_sap_reconciliation_findings", "ams_sap_worker_heartbeat", "ams_sap_admission_reopenings")
 
 
@@ -55,9 +55,9 @@ async def t_disposable_loopback_database():
     assert all(a[4][0] in ("127.0.0.1", "::1") for a in socket.getaddrinfo(u.hostname, u.port)), "not a loopback database"
     assert await rev() in (PREV, HEAD)
     if await rev() == PREV:
-        r = alembic("upgrade", "head")
+        r = alembic("upgrade", HEAD)
         assert r.returncode == 0, (r.stdout + r.stderr)[-600:]
-    assert await rev() == HEAD and await n_tables() == 32
+    assert await rev() == HEAD and await n_tables() == 36
 
 
 async def t_downgrade_then_upgrade_again():
@@ -68,9 +68,9 @@ async def t_downgrade_then_upgrade_again():
     assert await H.scalar("select count(*) from information_schema.columns where table_name = 'ams_sap_semester_admissions' and column_name = 'reopen_count'") == 0
     assert "reopen_count" not in await H.scalar("select prosrc from pg_proc where proname = 'sap_admission_guard'"), "the 0059 guard is restored exactly"
     assert await H.scalar("select count(*) from ams_sap_environment") == 1, "0059 objects untouched"
-    r = alembic("upgrade", "head")
+    r = alembic("upgrade", HEAD)
     assert r.returncode == 0, (r.stdout + r.stderr)[-600:]
-    assert await rev() == HEAD and await n_tables() == 32
+    assert await rev() == HEAD and await n_tables() == 36
     assert "reopen_count" in await H.scalar("select prosrc from pg_proc where proname = 'sap_admission_guard'")
 
 
@@ -90,6 +90,7 @@ async def t_schema_matches_models():
 
 
 async def t_new_tables_guards_and_indexes():
+    await H.engine.dispose()                      # the downgrade/upgrade round trip re-created enum types: drop pooled connections' cached type OIDs
     for t in ("ams_sap_gateway_attempts", "ams_sap_admission_reopenings"):
         for trg in (f"trg_{t}_append_only", f"trg_{t}_no_truncate"):
             assert await H.scalar("select count(*) from pg_trigger where tgname = :t", t=trg) == 1, trg
@@ -159,7 +160,7 @@ async def t_downgrade_is_refused_over_recorded_reopenings():
     assert await H.scalar("select count(*) from ams_sap_admission_reopenings") >= 1
     r = alembic("downgrade", PREV)
     assert r.returncode != 0 and "Refusing to downgrade" in (r.stdout + r.stderr), (r.stdout + r.stderr)[-500:]      # (it names the first populated protected table; each type is checked on its own below)
-    assert await rev() == HEAD and await n_tables() == 32, "the failed downgrade changed nothing"
+    assert await rev() == HEAD and await n_tables() == 36, "the failed downgrade changed nothing"
 
 
 async def _purge(sql: str, **params):
@@ -198,7 +199,7 @@ async def t_downgrade_is_refused_for_every_protected_record_type_and_deletes_not
         text = r.stdout + r.stderr
         assert r.returncode != 0 and "Refusing to downgrade" in text and name in text, (label, text[-400:])
         assert "SAP_ALLOW_DESTRUCTIVE_DOWNGRADE" in text, "the refusal names the documented override"
-        assert await rev() == HEAD and await n_tables() == 32, f"{label}: the refused downgrade changed nothing"
+        assert await rev() == HEAD and await n_tables() == 36, f"{label}: the refused downgrade changed nothing"
         assert await H.scalar(count) == before, f"{label}: nothing was deleted"
     await _clear_protected()
 
@@ -211,12 +212,12 @@ async def t_the_documented_override_is_the_only_way_to_discard_protected_records
     r = alembic("downgrade", PREV, SAP_ALLOW_DESTRUCTIVE_DOWNGRADE="1")
     assert r.returncode == 0, (r.stdout + r.stderr)[-500:]
     assert await rev() == PREV and await n_tables() == 27, "with explicit authorization the tables are dropped together with their contents (policy of 0053-0057)"
-    r = alembic("upgrade", "head")
-    assert r.returncode == 0 and await rev() == HEAD and await n_tables() == 32
+    r = alembic("upgrade", HEAD)
+    assert r.returncode == 0 and await rev() == HEAD and await n_tables() == 36
     assert await H.scalar("select count(*) from ams_sap_gateway_attempts") == 0, "(and nothing is invented back)"
     # with every protected table empty the plain downgrade works and the chain is restored
     assert alembic("downgrade", PREV).returncode == 0 and await rev() == PREV
-    assert alembic("upgrade", "head").returncode == 0 and await rev() == HEAD
+    assert alembic("upgrade", HEAD).returncode == 0 and await rev() == HEAD
 
 
 TESTS = [

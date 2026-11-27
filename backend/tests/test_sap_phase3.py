@@ -219,11 +219,13 @@ async def t_malformed_and_unknown_gateway_responses():
         r = await H.call("POST", f"/sap/admin/payments/{pid}/reverify", sc["admin"])
         assert r.status_code == 200 and r.json()["outcome"] == "unknown", r.text
     assert len(await attempts(pid, "unknown_status")) == 1 and await status(pid) == "initiated"
-    # an unknown status on an EXPIRED attempt still expires it (releases the slot) - the status was unusable, not a success
+    # an unmapped status on an attempt past its deadline is INCONCLUSIVE: it is NOT an automatic expiry (the student waits for it to reconcile); the
+    # gateway's own explicit statement that the order is closed is what expires it (tests/test_sap_phase4.py)
     await backdate(pid)
+    await H.sql("update ams_sap_payments set next_reconcile_at = null where id = :p", p=pid)              # (the earlier enquiries scheduled the next one)
     with Fault(odd_status):
-        assert await sweep() == {"expired": 1}
-    assert await status(pid) == "expired"
+        assert await sweep() == {"unknown": 1}
+    assert await status(pid) == "initiated"
     await no_credit(sc, pid)
 
 
@@ -378,7 +380,7 @@ async def t_reconciliation_does_not_guess_a_period_outside_development():
             raise AssertionError("reconciliation ran without a configured period")
         r = await H.call("POST", "/sap/admin/reconciliation/run", await H.admin_token("adm1"))
         assert r.status_code == 503, r.text
-    with Cfg(ENVIRONMENT="production", SAP_PAYMENT_GATEWAY="billdesk", SAP_PAYMENT_EXPIRY_MINUTES=30, SAP_PAYMENT_RECONCILIATION_DAYS=None):
+    with Cfg(ENVIRONMENT="production", SAP_PAYMENT_GATEWAY="billdesk", SAP_PAYMENT_EXPIRY_MINUTES=45, SAP_PAYMENT_RECONCILIATION_DAYS=None):
         from app.core.sap.gateways import assert_safe_gateway_configuration
         try:
             assert_safe_gateway_configuration()
@@ -462,8 +464,8 @@ async def t_reconciliation_tells_a_gateway_outage_from_a_failed_payment():
     p = await online(sc)
     await backdate(p["id"])
     await sweep()
-    await H.sql("update ams_sap_payments set last_verify_attempt_at = now() where id <> :p", p=p["id"])     # this payment is the one asked about first
-    await H.sql("update ams_sap_payments set last_verify_attempt_at = null where id = :p", p=p["id"])
+    await H.sql("update ams_sap_payments set next_reconcile_at = now() + interval '30 days' where id <> :p", p=p["id"])     # this payment is the one asked about first
+    await H.sql("update ams_sap_payments set next_reconcile_at = null where id = :p", p=p["id"])
     with Fault(raising(lambda: ConnectionError("down"))):
         res = await recon()
     assert res["status"] == "completed" and res["gateway_health"] in ("unavailable", "degraded") and res["counts"]["gateway_errors"] >= 1, res
@@ -661,6 +663,8 @@ async def t_reopening_preserves_a_confirmed_payment_and_the_admission_can_then_b
     # a confirmed payment: the admission is rejected (not cancelled), the payment and paid obligation stay
     await reject(sc)
     assert await H.scalar("select status from ams_sap_payments where id = :p", p=p["id"]) == "confirmed"
+    assert (await reopen(sc)).status_code == 409, "a paid admission cannot be reopened without Finance & Accounts' clearance"
+    await H.finance_request(sc, "reopen_clearance", admission_id=sc["admission"], decision="approve")
     r = await reopen(sc)
     assert r.status_code == 200 and r.json()["status"] == "awaiting_confirmation", r.text
     assert await H.scalar("select status from ams_sap_fee_obligations where id = :o", o=sc["obligation"]) == "paid"
@@ -690,15 +694,10 @@ async def t_reopening_requires_a_sap_admin_a_remark_and_a_rejected_admission():
     assert (await reopen(sc2)).status_code == 409
 
 
-async def t_reopening_does_not_bypass_a_closed_window_or_failed_revalidation():
+async def t_reopening_is_revalidated_even_after_the_window_closed():
     sc = await payable("ro4")
     await reject(sc)
-    r = await H.call("POST", f"/sap/admin/windows/{sc['window']}/close", sc["admin"])
-    assert r.status_code == 200, r.text
-    r = await reopen(sc)
-    assert r.status_code == 409 and "window" in r.text.lower(), r.text
-    assert await H.scalar("select status from ams_sap_semester_admissions where id = :a", a=sc["admission"]) == "rejected"
-    r = await H.call("POST", f"/sap/admin/windows/{sc['window']}/open", sc["admin"])
+    r = await H.call("POST", f"/sap/admin/windows/{sc['window']}/close", sc["admin"])        # a CLOSED window does not matter for reopening
     assert r.status_code == 200, r.text
     # eligibility withdrawn
     await H.sql("update ams_sap_admission_eligibility set state = 'ineligible' where window_id = :w and student_id = :u", w=sc["window"], u=sc["uid"])
@@ -907,7 +906,8 @@ async def t_unadjudicated_late_success_still_enters_manual_review():
     # closed by an administrator WITHOUT going through review: a later success is still a review case
     sc = await payable("na1")
     a = await online(sc)
-    r = await H.call("POST", f"/sap/admin/payments/{a['id']}/close", sc["admin"], json={"action": "cancel", "remark": "student asked"})
+    rid = await H.finance_request(sc, "cancellation_confirmation", payment_id=a["id"], decision="approve")
+    r = await H.call("POST", f"/sap/admin/payments/{a['id']}/close", sc["admin"], json={"action": "cancel", "remark": "student asked", "finance_request_id": rid})
     assert r.status_code == 200 and await status(a["id"]) == "cancelled"
     H.simulator().set_outcome(a["ref"], "success")
     assert (await H.deliver(a["ref"])).json()["outcome"] == "late_success_review"
@@ -950,39 +950,20 @@ async def t_callbacks_racing_the_administrators_resolution_have_one_coherent_out
     await no_credit(sc, a["id"])
 
 
-async def t_reopening_takes_the_window_lock_and_is_serialised_with_closing_the_window():
+async def t_reopening_works_after_the_window_closed_and_new_applications_stay_blocked():
     sc = await payable("rw0")
     await reject(sc)
-    # deterministic: while a window close is IN FLIGHT (row locked), the reopening waits, then sees the closed window
-    async with H.AsyncSessionLocal() as db:
-        await db.execute(H.text("select 1 from ams_sap_admission_windows where id = :w for update"), {"w": sc["window"]})
-        task = asyncio.create_task(reopen(sc))
-        await asyncio.sleep(1.5)
-        assert not task.done(), "reopen must wait for the window row lock"
-        await db.execute(H.text("update ams_sap_admission_windows set status = 'closed', closed_at = now(), closed_by = :u where id = :w"), {"w": sc["window"], "u": sc["uid"]})
-        await db.commit()
-    r = await asyncio.wait_for(task, 30)
-    assert r.status_code == 409 and "window" in r.text.lower(), r.text
-    assert await H.scalar("select status from ams_sap_semester_admissions where id = :a", a=sc["admission"]) == "rejected"
-    assert await H.scalar("select count(*) from ams_sap_admission_reopenings where admission_id = :a", a=sc["admission"]) == 0
-    # concurrent: no deadlock, no 500, and every outcome is coherent whichever side wins
-    pairs = []
-    for i in range(1, 5):
-        s2 = await payable(f"rw{i}")
-        await reject(s2)
-        pairs.append(s2)
-    res = await asyncio.wait_for(asyncio.gather(*[x for s2 in pairs for x in (reopen(s2, f"concurrent {s2['key']}"), H.call("POST", f"/sap/admin/windows/{s2['window']}/close", s2["admin"]))]), 90)
-    for k, s2 in enumerate(pairs):
-        rr, cr = res[2 * k], res[2 * k + 1]
-        assert cr.status_code == 200 and rr.status_code in (200, 409), (rr.text, cr.text)
-        st = await H.scalar("select status from ams_sap_semester_admissions where id = :a", a=s2["admission"])
-        if rr.status_code == 200:
-            assert st != "rejected"
-            assert await H.scalar("select reopened_at <= (select closed_at from ams_sap_admission_windows where id = :w) from ams_sap_admission_reopenings where admission_id = :a", w=s2["window"], a=s2["admission"]), \
-                "a reopening may never commit after the window was closed"
-        else:
-            assert st == "rejected" and "window" in rr.text.lower()
-        assert await H.scalar("select status from ams_sap_admission_windows where id = :w", w=s2["window"]) == "closed"
+    other = await H.add_student(sc, "rw0b")                              # a second eligible student of the same window who has NOT applied yet
+    r = await H.call("POST", f"/sap/admin/windows/{sc['window']}/close", sc["admin"])
+    assert r.status_code == 200, r.text
+    r = await H.call("POST", "/sap/student/admissions", other["token"], json={"window_id": sc["window"]})
+    assert r.status_code == 409, "a NEW initial application after the window closed stays blocked"
+    r = await reopen(sc)                                                 # but the existing rejected admission CAN be reopened
+    assert r.status_code == 200 and r.json()["status"] == "clearance_approved", r.text
+    assert await H.scalar("select status from ams_sap_admission_windows where id = :w", w=sc["window"]) == "closed", "reopening never reopens the window"
+    p = await online(sc)                                                 # and the student can pay although the window is closed
+    assert await H.scalar("select obligation_id::text from ams_sap_payments where id = :p", p=p["id"]) == sc["obligation"]
+    assert (await H.call("POST", "/sap/student/admissions", sc["token"], json={"window_id": sc["window"]})).status_code == 409
 
 
 async def t_a_degraded_worker_cycle_is_reported_as_degraded_not_successful():
@@ -1044,7 +1025,7 @@ TESTS = [
     ("a rejected admission is reopened by a SAP admin; history preserved; nothing duplicated", t_a_rejected_admission_can_be_reopened_by_a_sap_admin_with_history_preserved),
     ("reopening preserves a confirmed payment; the admission can then be finalised", t_reopening_preserves_a_confirmed_payment_and_the_admission_can_then_be_finalised),
     ("reopening needs a SAP admin, a remark and a rejected admission", t_reopening_requires_a_sap_admin_a_remark_and_a_rejected_admission),
-    ("reopening respects a closed window and re-validates the student", t_reopening_does_not_bypass_a_closed_window_or_failed_revalidation),
+    ("reopening is re-validated even after the window closed", t_reopening_is_revalidated_even_after_the_window_closed),
     ("concurrent reopening has one winner; a second reopening works", t_concurrent_reopening_has_exactly_one_winner_and_a_second_rejection_can_be_reopened_again),
     ("invalid worker configuration is rejected", t_invalid_worker_configuration_is_rejected),
     ("the worker refuses to start on an environment / marker mismatch", t_worker_refuses_to_start_on_an_environment_or_marker_mismatch),
@@ -1054,7 +1035,7 @@ TESTS = [
     ("a callback after administrator adjudication is recorded but never reopens the payment", t_a_callback_after_adjudication_is_recorded_but_does_not_reopen_the_payment),
     ("an unadjudicated late success still enters manual review", t_unadjudicated_late_success_still_enters_manual_review),
     ("callbacks racing the administrator's resolution have one coherent outcome", t_callbacks_racing_the_administrators_resolution_have_one_coherent_outcome),
-    ("reopening takes the window lock and is serialised with closing the window", t_reopening_takes_the_window_lock_and_is_serialised_with_closing_the_window),
+    ("reopening works after the window closed; new applications stay blocked", t_reopening_works_after_the_window_closed_and_new_applications_stay_blocked),
     ("a degraded worker cycle is reported as degraded, not successful", t_a_degraded_worker_cycle_is_reported_as_degraded_not_successful),
 ]
 

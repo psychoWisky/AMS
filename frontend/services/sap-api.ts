@@ -2,6 +2,7 @@ import axios, { type AxiosError, type InternalAxiosRequestConfig } from "axios";
 import { isPasswordChangeRequired, isSapAuthEntry, SAP_PATHS, type SapPortal } from "@/lib/sap/session-logic";
 import type { SapSessionStore } from "@/lib/sap/session-store";
 import { useSapAdminStore } from "@/stores/sap-admin.store";
+import { useSapFinanceStore } from "@/stores/sap-finance.store";
 import { useSapStudentStore } from "@/stores/sap-student.store";
 
 // SAP Phase 1 — one axios client PER PORTAL. Each reads its tokens only from its own store, refreshes only through
@@ -68,3 +69,4 @@ export function createSapClient(portal: SapPortal, store: SapSessionStore) {
 
 export const sapAdminApi = createSapClient("admin", useSapAdminStore);
 export const sapStudentApi = createSapClient("student", useSapStudentStore);
+export const sapFinanceApi = createSapClient("finance", useSapFinanceStore);

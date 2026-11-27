@@ -343,6 +343,10 @@ TABLE_CLASSIFICATION: list[tuple[str, str, str]] = [
     ("ams_course_offerings", "DELETE ALL DATA", "Every referencer cleared above (grade_sheets, student_enrollments, result_courses, offering_faculty)."),
     ("ams_semesters", "DELETE ALL DATA", "Every referencer cleared above."),
     ("ams_academic_calendars", "DELETE ALL DATA", "Every referencer cleared above, including ams_semesters (CASCADE) and ams_users.academic_year_id (nulled)."),
+    ("ams_sap_refund_history", "DELETE ALL DATA", "SAP Phase 4 (append-only refund status history). References payments/admissions/users with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_refund_decisions", "DELETE ALL DATA", "SAP Phase 4 (append-only refund eligibility decisions). References payments/admissions/users with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_refunds", "DELETE ALL DATA", "SAP Phase 4 (refunds of confirmed payments). References payments/admissions/users with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
+    ("ams_sap_finance_requests", "DELETE ALL DATA", "SAP Phase 4 (Finance & Accounts clearance / expiry-confirmation requests). References payments/admissions/users with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
     ("ams_sap_reconciliation_findings", "DELETE ALL DATA", "SAP Phase 3 (reconciliation findings). References payments/admissions/users with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
     ("ams_sap_reconciliation_runs", "DELETE ALL DATA", "SAP Phase 3 (reconciliation run history). References payments/admissions/users with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
     ("ams_sap_gateway_attempts", "DELETE ALL DATA", "SAP Phase 3 (append-only gateway call log). References payments/admissions/users with RESTRICT foreign keys, so it is cleared FIRST, children before parents, inside the transaction-local `sap.allow_purge` maintenance setting (see run_cleanup)."),
@@ -651,6 +655,11 @@ async def run_cleanup(conn, plan: Plan, preserve_admission_applications: bool) -
     # only inside a transaction that set `sap.allow_purge = on`; this setting is transaction-local (this whole function runs in
     # one `engine.begin()` transaction), and nothing else in the application ever sets it. Children before parents.
     await conn.execute(text("SELECT set_config('sap.allow_purge', 'on', true)"))
+    await conn.execute(text("DELETE FROM ams_sap_refund_history"))                # SAP Phase 4: refunds reference payments (RESTRICT); history/decisions first
+    await conn.execute(text("DELETE FROM ams_sap_refund_decisions"))
+    await conn.execute(text("DELETE FROM ams_sap_refunds"))
+    await conn.execute(text("DELETE FROM ams_sap_payment_status_history WHERE finance_request_id IS NOT NULL"))      # cites a Finance request (RESTRICT)
+    await conn.execute(text("DELETE FROM ams_sap_finance_requests"))
     await conn.execute(text("DELETE FROM ams_sap_reconciliation_findings"))
     await conn.execute(text("DELETE FROM ams_sap_reconciliation_runs"))
     await conn.execute(text("DELETE FROM ams_sap_worker_heartbeat"))

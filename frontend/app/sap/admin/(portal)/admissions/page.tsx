@@ -42,7 +42,7 @@ export default function AdmissionsPage() {
 
 function AdmissionModal({ id, onClose }: { id: string; onClose: () => void }) {
   const qc = useQueryClient();
-  const [dlg, setDlg] = useState<"reject" | "cancel" | "reopen" | null>(null);
+  const [dlg, setDlg] = useState<"reject" | "cancel" | "reopen" | "clearance" | null>(null);
   const d = useQuery<Detail>({ queryKey: ["sap", "admin", "admission", id], queryFn: async () => (await api.get(`/sap/admin/admissions/${id}`)).data });
   const refresh = () => qc.invalidateQueries({ queryKey: ["sap", "admin"] });
   const confirm = useMutation({
@@ -50,6 +50,9 @@ function AdmissionModal({ id, onClose }: { id: string; onClose: () => void }) {
     onSuccess: (r) => { toast.success(r.already_confirmed ? "Already confirmed." : "Admission confirmed and progression advanced."); refresh(); },
     onError: (e) => { errToast(e, "Could not confirm the admission."); refresh(); },
   });
+  const reqs = useQuery<{ items: { id: string; kind: string; status: string; requested_at: string; decision_remark: string | null }[] }>({ queryKey: ["sap", "admin", "admission-finance", id], queryFn: async () => (await api.get("/sap/admin/finance-requests", { params: { admission_id: id, kind: "reopen_clearance", limit: 5 } })).data });
+  const latestClearance = reqs.data?.items?.[0];
+  const clearance = useMutation({ mutationFn: async (text: string) => (await api.post("/sap/admin/finance-requests", { kind: "reopen_clearance", admission_id: id, remark: text })).data, onSuccess: () => { toast.success("Sent to Finance & Accounts."); refresh(); }, onError: (e) => errToast(e, "Could not raise the request.") });
   const close = useMutation({
     mutationFn: async ({ verb, remark }: { verb: "reject" | "cancel" | "reopen"; remark: string }) => (await api.post(`/sap/admin/admissions/${id}/${verb}`, { remark })).data,
     onSuccess: () => { toast.success("Recorded."); refresh(); }, onError: (e) => errToast(e, "The action failed."),
@@ -78,7 +81,11 @@ function AdmissionModal({ id, onClose }: { id: string; onClose: () => void }) {
           )}
           {a.status === "rejected" && (
             <div className="mt-4 border border-amber-300 bg-amber-50 rounded-xl p-3 text-sm">
-              <p className="mb-2">This admission was rejected. A SAP Administrator may <b>reopen</b> it with a remark: the same admission continues (nothing is recreated, the fee and any payments are kept), the admission window must still be open and the student is re-checked.</p>
+              <p className="mb-2">This admission was rejected. A SAP Administrator may <b>reopen</b> it with a remark: the same admission continues (nothing is recreated, the fee and any payments are kept), the student is re-checked. The window does not need to be open. If a payment was confirmed, <b>Finance &amp; Accounts must clear every reopening first</b> (a fresh clearance each time); if that payment was refunded the student pays a new fee.</p>
+              {a.payments.some((p) => p.status === "confirmed") && (
+                <p className="mb-2">Finance clearance: {latestClearance ? <><Badge status={latestClearance.status} />{latestClearance.decision_remark ? ` — “${latestClearance.decision_remark}”` : ""}</> : "not requested"}
+                  {(!latestClearance || ["consumed", "rejected", "withdrawn"].includes(latestClearance.status)) && <> <Btn tone="secondary" onClick={() => setDlg("clearance")}>Request Finance clearance</Btn></>}</p>
+              )}
               <Btn onClick={() => setDlg("reopen")}>Reopen admission</Btn>
             </div>
           )}
@@ -86,7 +93,8 @@ function AdmissionModal({ id, onClose }: { id: string; onClose: () => void }) {
           <p className="text-xs text-gray-500 mt-3">Rejecting after a confirmed payment never reverses the payment; any refund is a separate, later workflow.</p>
         </>
       )}
-      {dlg && <RemarkDialog title={dlg === "reject" ? "Reject admission" : dlg === "reopen" ? "Reopen rejected admission" : "Cancel admission"} prompt={dlg === "reopen" ? "Why is this rejected admission being reopened? (The window must be open and the student is re-validated; nothing is recreated.)" : "Remark"} confirmLabel={dlg === "reject" ? "Reject" : dlg === "reopen" ? "Reopen" : "Cancel admission"} onClose={() => setDlg(null)} onSubmit={(remark) => close.mutateAsync({ verb: dlg, remark })} />}
+      {dlg === "clearance" && <RemarkDialog title="Ask Finance & Accounts to clear this reopening" prompt="Why should this paid, rejected admission be reopened? (Finance & Accounts decides; the clearance can be used once.)" confirmLabel="Send to Finance" onClose={() => setDlg(null)} onSubmit={(t) => clearance.mutateAsync(t)} />}
+      {dlg && dlg !== "clearance" && <RemarkDialog title={dlg === "reject" ? "Reject admission" : dlg === "reopen" ? "Reopen rejected admission" : "Cancel admission"} prompt={dlg === "reopen" ? "Why is this rejected admission being reopened? (The window must be open and the student is re-validated; nothing is recreated.)" : "Remark"} confirmLabel={dlg === "reject" ? "Reject" : dlg === "reopen" ? "Reopen" : "Cancel admission"} onClose={() => setDlg(null)} onSubmit={(remark) => close.mutateAsync({ verb: dlg as "reject" | "cancel" | "reopen", remark })} />}
     </Modal>
   );
 }

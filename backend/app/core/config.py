@@ -14,6 +14,7 @@ DEV_DEFAULT_RECONCILIATION_DAYS = 7   # development/test OPERATIONAL default onl
 _SAP_BOUNDS = {
     "SAP_EXPIRY_WORKER_POLL_INTERVAL": (5, 3600), "SAP_EXPIRY_WORKER_BATCH_SIZE": (1, 200), "SAP_RECONCILIATION_INTERVAL_SECONDS": (60, 86400),
     "SAP_RECONCILIATION_BATCH_SIZE": (1, 500), "SAP_GATEWAY_TIMEOUT_SECONDS": (1, 60), "SAP_GATEWAY_MAX_ATTEMPTS": (1, 5),
+    "SAP_RECONCILIATION_SETTLE_MINUTES": (5, 10080),
 }
 
 
@@ -71,7 +72,13 @@ class Settings(BaseSettings):
     # OPERATIONAL DEFAULT, not AVFU policy). Outside development/test an unset value disables reconciliation and, with a gateway
     # configured, startup refuses. Allowed range 1..365.
     SAP_PAYMENT_RECONCILIATION_DAYS: Optional[int] = None
-    SAP_RECONCILIATION_INTERVAL_SECONDS: int = 900   # how often the worker runs a reconciliation pass (validated 60..86400)
+    SAP_RECONCILIATION_INTERVAL_SECONDS: int = 300   # how often the worker runs a reconciliation pass (AVFU: every 5 minutes; validated 60..86400)
+    # How long after an order's validity ended (or after SAP expired it) the gateway is still asked before the transaction is treated as conclusively
+    # closed and never polled again (validated 5..10080 minutes). An operational default, not an AVFU policy.
+    SAP_RECONCILIATION_SETTLE_MINUTES: int = 1440
+    # How far back the gateway can retrieve a transaction. With BillDesk configured this is FIXED at 45 days (BillDesk Retrieve Transaction, per the
+    # documentation AVFU supplied) and a larger reconciliation lookback refuses to start; for other gateways it is optional (1..365).
+    SAP_GATEWAY_RETRIEVAL_WINDOW_DAYS: Optional[int] = None
     SAP_RECONCILIATION_BATCH_SIZE: int = 50          # closed payments re-checked with the gateway per pass (validated 1..500)
     SAP_GATEWAY_TIMEOUT_SECONDS: int = 10            # per gateway network call (validated 1..60)
     SAP_GATEWAY_MAX_ATTEMPTS: int = 2                # attempts per READ-ONLY status query (validated 1..5); checkout creation is never retried
@@ -113,8 +120,21 @@ class Settings(BaseSettings):
             raise ValueError("SAP_PAYMENT_RECONCILIATION_DAYS must be between 1 and 365 days")
         return n
 
+    @field_validator("SAP_GATEWAY_RETRIEVAL_WINDOW_DAYS", mode="before")
+    @classmethod
+    def _validate_retrieval_window(cls, v):
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return None
+        try:
+            n = int(str(v).strip())
+        except ValueError:
+            raise ValueError("SAP_GATEWAY_RETRIEVAL_WINDOW_DAYS must be a whole number of days")
+        if not 1 <= n <= 365:
+            raise ValueError("SAP_GATEWAY_RETRIEVAL_WINDOW_DAYS must be between 1 and 365 days")
+        return n
+
     @field_validator("SAP_EXPIRY_WORKER_POLL_INTERVAL", "SAP_EXPIRY_WORKER_BATCH_SIZE", "SAP_RECONCILIATION_INTERVAL_SECONDS",
-                     "SAP_RECONCILIATION_BATCH_SIZE", "SAP_GATEWAY_TIMEOUT_SECONDS", "SAP_GATEWAY_MAX_ATTEMPTS")
+                     "SAP_RECONCILIATION_BATCH_SIZE", "SAP_GATEWAY_TIMEOUT_SECONDS", "SAP_GATEWAY_MAX_ATTEMPTS", "SAP_RECONCILIATION_SETTLE_MINUTES")
     @classmethod
     def _validate_sap_bounds(cls, v, info):
         lo, hi = _SAP_BOUNDS[info.field_name]

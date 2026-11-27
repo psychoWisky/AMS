@@ -24,12 +24,12 @@ from datetime import timedelta
 from typing import Optional
 
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.sap import admission as adm_svc
-from app.core.sap import clearance
+from app.core.sap import clearance, finance_requests
 from app.core.sap.common import need_remark, now
 from app.core.sap.gateways import client as gateway_client
 from app.core.sap.gateways import get_gateway
@@ -54,9 +54,15 @@ async def lock_payment(db: AsyncSession, payment_id) -> Payment:
     return p
 
 
-async def record_transition(db: AsyncSession, payment: Payment, to: str, actor_type: str, actor_id=None, reason: Optional[str] = None, event_id=None) -> None:
-    """Move a (locked) payment to `to`, with a history row. The database validates the transition (migrations 0058/0059)."""
-    db.add(PaymentStatusHistory(payment_id=payment.id, from_status=payment.status, to_status=to, actor_type=actor_type, actor_id=actor_id, reason=reason, event_id=event_id))
+async def record_transition(db: AsyncSession, payment: Payment, to: str, actor_type: str, actor_id=None, reason: Optional[str] = None, event_id=None,
+                            finance_request_id=None) -> None:
+    """Move a (locked) payment to `to`, with a history row. The database validates the transition (migrations 0058/0059); an ADMINISTRATOR's manual
+    expiry of an unresolved online payment must cite the consumed Finance & Accounts confirmation (`finance_request_id`, migration 0064)."""
+    if to in ("expired", "cancelled"):                       # declares WHO closes the payment, for the payment-row guard (migration 0065); an administrator declares nothing it accepts
+        basis = "admin" if actor_type == "admin" else ("student" if actor_type == "student" and to == "cancelled" else "system")
+        await db.execute(text("SELECT set_config('sap.close_basis', :b, true)"), {"b": basis})
+    db.add(PaymentStatusHistory(payment_id=payment.id, from_status=payment.status, to_status=to, actor_type=actor_type, actor_id=actor_id, reason=reason,
+                                event_id=event_id, finance_request_id=finance_request_id))
     payment.status = to
     payment.version = (payment.version or 1) + 1
     await db.flush()
@@ -113,9 +119,14 @@ async def _existing_or_open(db: AsyncSession, ob: FeeObligation, key: str, metho
 
 
 async def _assert_no_open(db: AsyncSession, ob: FeeObligation) -> None:
-    rows = (await db.execute(select(Payment.status).where(Payment.obligation_id == ob.id, Payment.status.in_(_BLOCKS_NEW_PAYMENT)))).scalars().all()
-    if "needs_review" in rows:
+    rows = (await db.execute(select(Payment.status, Payment.method, Payment.expires_at).where(Payment.obligation_id == ob.id, Payment.status.in_(_BLOCKS_NEW_PAYMENT)))).all()
+    if any(r[0] == "needs_review" for r in rows):
         raise HTTPException(409, "A payment for this fee is being reviewed by an administrator. It must be resolved before another payment can start.")
+    if any(r[0] in _IN_FLIGHT_ONLINE and r[1] == "online" and r[2] is not None and r[2] <= now() for r in rows):
+        # Past its deadline but NOT resolved: the gateway has not conclusively said the order is closed (or could not be asked). The student waits -
+        # starting another payment now could pay the fee twice.
+        raise HTTPException(409, "Your previous online payment is still waiting for the payment gateway to confirm its status. Please wait for it to be "
+                                 "resolved before starting another payment; it will be checked automatically.")
     if rows:
         raise HTTPException(409, "A payment for this fee is already open. Complete or cancel it first (full payment only).")
 
@@ -164,7 +175,7 @@ async def initiate_online(db: AsyncSession, student, obligation_id, key: Optiona
         instruction = await gateway_client.create_checkout(gw, CheckoutRequest(       # timeout, NEVER retried (a retry could create a second order)
             merchant_order_ref=p.merchant_order_ref, amount=p.amount, currency=p.currency, description="AVFU semester fee",
             return_url=f"{base}/api/v1/sap/payments/return/{gw.code}?ref={p.merchant_order_ref}",
-            callback_url=f"{base}/api/v1/sap/payments/callback/{gw.code}"), payment_id=p.id)
+            callback_url=f"{base}/api/v1/sap/payments/callback/{gw.code}", valid_until=p.expires_at), payment_id=p.id)
     except GatewayError:
         locked = await lock_payment(db, p.id)
         if locked.status == "created":                                     # never overwrite a state set by a cancel/callback meanwhile
@@ -172,6 +183,10 @@ async def initiate_online(db: AsyncSession, student, obligation_id, key: Optiona
         await db.commit()
         raise HTTPException(502, "The payment gateway could not start the payment. Please try again.")
     locked = await lock_payment(db, p.id)                                  # step 3: record `initiated` — without resurrecting or regressing
+    if instruction.gateway_order_ref and locked.gateway_order_ref is None:   # the gateway's own order id / validity (recorded once)
+        locked.gateway_order_ref = instruction.gateway_order_ref[:64]
+    if instruction.valid_until is not None and locked.gateway_valid_until is None:
+        locked.gateway_valid_until = instruction.valid_until
     if locked.status == "created":
         await record_transition(db, locked, "initiated", "system", reason="gateway checkout created")
         locked.initiated_at = now()
@@ -238,11 +253,17 @@ async def cancel(db: AsyncSession, student, payment_id) -> Payment:
     return p
 
 
-async def admin_close_in_flight(db: AsyncSession, admin, payment_id, action: str, remark: Optional[str]) -> Payment:
+async def admin_close_in_flight(db: AsyncSession, admin, payment_id, action: str, remark: Optional[str], finance_request_id=None) -> Payment:
     """SAP Administrator: EXPIRE or CANCEL an unresolved in-flight payment (an online payment `created`/`initiated`/`pending`, or an offline
     claim still `awaiting_evidence`). The remark is mandatory and the action is audited. An online payment is first checked with the gateway
     (outside any row lock): if the gateway reports success the payment is routed to verification/review instead and the action is refused.
-    A confirmed (or verified, or under-review) payment is never touched by this action."""
+    A confirmed (or verified, or under-review) payment is never touched by this action.
+
+    MANUAL EXPIRY of an unresolved ONLINE payment (SAP Phase 4): the gateway could not conclusively say the order is closed, so the expiry is allowed
+    ONLY with a Finance & Accounts confirmation (`finance_request_id`: raised by SAP Admin, approved by Finance, bound to THIS payment and its
+    state, consumed exactly once here). Enforced here AND by the database (history guard 0064). The payment keeps being tracked by reconciliation
+    (`gateway_conclusive` stays false), so a late success is still found and routed to review; nothing is discarded. (AVFU confirmed that a manual CANCEL of an
+    unresolved online payment needs the same Finance confirmation - a `cancellation_confirmation`; an offline claim is unchanged.)"""
     from app.core.sap import verification
     if action not in ("expire", "cancel"):
         raise HTTPException(422, "Action must be 'expire' or 'cancel'.")
@@ -263,8 +284,16 @@ async def admin_close_in_flight(db: AsyncSession, admin, payment_id, action: str
     if not (online_ok or offline_ok):
         raise HTTPException(409, f"This payment cannot be {action}d (status: {p.status}). Confirmed, verified and under-review payments are resolved through their own workflows.")
     target = "expired" if (action == "expire" and p.method == "online") else "cancelled"
-    await record_transition(db, p, target, "admin", admin.id, remark)
-    audit(db, admin, f"payment.{action}", "payment", p.id, new={"status": target}, meta={"remark": remark})
+    fin = None
+    if p.method == "online":                                               # expiring OR cancelling an unresolved online payment (AVFU): Finance first
+        if finance_request_id is None:
+            raise HTTPException(409, f"Manually {action}ing an unresolved online payment needs Finance & Accounts' confirmation first: request it, wait for "
+                                     "Finance to approve it, then repeat this action with that request.")
+        fin = await finance_requests.consume_close(db, admin, p, finance_request_id, action)
+    await record_transition(db, p, target, "admin", admin.id, remark, finance_request_id=fin.id if fin else None)
+    if fin is not None:
+        p.gateway_conclusive, p.next_reconcile_at = False, now()             # keep tracking: a late success must still be detected
+    audit(db, admin, f"payment.{action}", "payment", p.id, new={"status": target}, meta={"remark": remark, "finance_request_id": str(fin.id) if fin else None})
     return p
 
 

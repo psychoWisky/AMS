@@ -29,6 +29,9 @@ interface Detail extends Row {
   verifications: { id: string; signature_valid: boolean | null; status_query_status: string; status_query_at: string; gateway_txn_ref: string | null; gateway_amount: string | null; gateway_currency: string | null; raw_response_sha256: string | null; outcome: string }[];
   evidence: { id: string; version: number; declared_reference: string | null; student_note: string | null; submitted_at: string; file: { id: string; name: string; sha256: string }; review: { decision: string; remark: string | null; reviewed_at: string; verified_against_records: boolean } | null }[];
   confirmation: { confirmed_by: string; confirmed_at: string; basis: string; remark: string | null } | null;
+  refunds?: { id: string; status: string; amount: string; currency: string; reason: string; eligible_remark: string | null }[];
+  finance_requests?: { id: string; kind: string; status: string; requested_at: string; decision_remark: string | null }[];
+  admission?: { id: string; status: string } | null;
 }
 
 const QUEUES = [
@@ -68,7 +71,7 @@ export default function PaymentsPage() {
 
 function PaymentModal({ id, onClose }: { id: string; onClose: () => void }) {
   const qc = useQueryClient();
-  const [dlg, setDlg] = useState<"return" | "reject" | "resolve-fail" | "resolve-cancel" | "resolve-reinstate" | "resolve-note" | "close-expire" | "close-cancel" | null>(null);
+  const [dlg, setDlg] = useState<"return" | "reject" | "resolve-fail" | "resolve-cancel" | "resolve-reinstate" | "resolve-note" | "close-expire" | "close-cancel" | "request-expiry" | "request-cancel" | "refund-eligible" | "refund-ineligible" | null>(null);
   const [attest, setAttest] = useState(false);
   const [remark, setRemark] = useState("");
   const d = useQuery<Detail>({ queryKey: ["sap", "admin", "payment", id], queryFn: async () => (await api.get(`/sap/admin/payments/${id}`)).data });
@@ -79,7 +82,13 @@ function PaymentModal({ id, onClose }: { id: string; onClose: () => void }) {
     onSuccess: (_r, v) => { toast.success(v.decision === "confirm" ? "Verified and confirmed." : "Recorded."); refresh(); }, onError: (e) => errToast(e, "The action failed."),
   });
   const reverify = useMutation({ mutationFn: async () => (await api.post(`/sap/admin/payments/${id}/reverify`)).data, onSuccess: () => { toast.success("Gateway queried."); refresh(); }, onError: (e) => errToast(e, "The gateway could not be queried.") });
-  const close = useMutation({ mutationFn: async ({ action, text }: { action: "expire" | "cancel"; text: string }) => (await api.post(`/sap/admin/payments/${id}/close`, { action, remark: text })).data, onSuccess: () => { toast.success("Payment closed."); refresh(); }, onError: (e) => errToast(e, "Could not close the payment.") });
+  const closeKinds = ["expiry_confirmation", "cancellation_confirmation"];
+  const approvedClose = d.data?.finance_requests?.find((r) => closeKinds.includes(r.kind) && r.status === "approved");
+  const pendingClose = d.data?.finance_requests?.find((r) => closeKinds.includes(r.kind) && r.status === "pending");
+  const close = useMutation({ mutationFn: async ({ action, text }: { action: "expire" | "cancel"; text: string }) => (await api.post(`/sap/admin/payments/${id}/close`, { action, remark: text, finance_request_id: approvedClose?.id })).data, onSuccess: () => { toast.success("Payment closed."); refresh(); }, onError: (e) => errToast(e, "Could not close the payment.") });
+  const requestClose = useMutation({ mutationFn: async ({ kind, text }: { kind: string; text: string }) => (await api.post("/sap/admin/finance-requests", { kind, payment_id: id, remark: text })).data, onSuccess: () => { toast.success("Sent to Finance & Accounts."); refresh(); }, onError: (e) => errToast(e, "Could not raise the request.") });
+  const refundDecision = useMutation({ mutationFn: async ({ decision, text }: { decision: "eligible" | "ineligible"; text: string }) => (await api.post(`/sap/admin/payments/${id}/refund-decision`, { decision, remark: text })).data, onSuccess: (_r, v) => { toast.success(v.decision === "eligible" ? "Refund handed to Finance & Accounts." : "Recorded."); refresh(); }, onError: (e) => errToast(e, "Could not record the decision.") });
+  const withdrawRefund = useMutation({ mutationFn: async ({ rid, text }: { rid: string; text: string }) => (await api.post(`/sap/admin/refunds/${rid}/withdraw`, { remark: text })).data, onSuccess: () => { toast.success("Refund withdrawn."); refresh(); }, onError: (e) => errToast(e, "Could not withdraw the refund.") });
   const resolve = useMutation({ mutationFn: async ({ decision, text }: { decision: string; text: string }) => (await api.post(`/sap/admin/payments/${id}/resolve-review`, { decision, remark: text })).data, onSuccess: () => { toast.success("Resolved."); refresh(); }, onError: (e) => errToast(e, "Could not resolve.") });
   const p = d.data;
   return (
@@ -89,6 +98,8 @@ function PaymentModal({ id, onClose }: { id: string; onClose: () => void }) {
           <p className="text-sm mb-3"><Badge status={p.status} map={PAYMENT_STATUS_LABEL} /> · {fmtMoney(p.amount, p.currency)} · <span className="text-xs">{p.ref}</span>{p.is_simulated && <span className="ml-2 text-xs text-amber-700">SIMULATED</span>}</p>
           {p.confirmation && <p className="text-sm text-green-800 mb-3">Confirmed {fmtDate(p.confirmation.confirmed_at)} — basis: {p.confirmation.basis.replace(/_/g, " ")}{p.confirmation.remark ? ` — “${p.confirmation.remark}”` : ""}</p>}
 
+          {p.refunds && p.refunds.length > 0 && (<div className="mb-3 text-sm"><h4 className="font-semibold mb-1">Refunds</h4><ul className="list-disc pl-5">{p.refunds.map((r) => <li key={r.id}>{fmtMoney(r.amount, r.currency)} <Badge status={r.status} /> — {r.eligible_remark}{r.status === "eligible" && <> <Btn tone="secondary" onClick={() => withdrawRefund.mutate({ rid: r.id, text: "Eligibility withdrawn by the SAP Administrator" })}>Withdraw</Btn></>}</li>)}</ul></div>)}
+          {p.finance_requests && p.finance_requests.length > 0 && (<div className="mb-3 text-sm"><h4 className="font-semibold mb-1">Finance &amp; Accounts requests</h4><ul className="list-disc pl-5">{p.finance_requests.map((r) => <li key={r.id}>{r.kind.replace(/_/g, " ")} <Badge status={r.status} /> {fmtDate(r.requested_at)}{r.decision_remark ? ` — “${r.decision_remark}”` : ""}</li>)}</ul></div>)}
           {p.method === "online" && (
             <>
               <h4 className="font-semibold mb-1">Gateway verification</h4>
@@ -102,7 +113,15 @@ function PaymentModal({ id, onClose }: { id: string; onClose: () => void }) {
               <div className="flex flex-wrap gap-2 mb-4">
                 {p.status === "gateway_verified" && (<><div className="flex-1 min-w-[14rem]"><Field label="Remark (optional)"><input className={inputCls} value={remark} onChange={(e) => setRemark(e.target.value)} /></Field></div><Btn onClick={() => confirmOnline.mutate()} disabled={confirmOnline.isPending}>Confirm payment</Btn></>)}
                 {["created", "initiated", "pending"].includes(p.status) && <Btn tone="secondary" onClick={() => reverify.mutate()} disabled={reverify.isPending}>Query gateway now</Btn>}
-                {["created", "initiated", "pending"].includes(p.status) && (<><Btn tone="secondary" onClick={() => setDlg("close-expire")}>Expire payment</Btn><Btn tone="danger" onClick={() => setDlg("close-cancel")}>Cancel payment</Btn></>)}
+                {["created", "initiated", "pending"].includes(p.status) && (<>
+                  {approvedClose ? (approvedClose.kind === "expiry_confirmation"
+                    ? <Btn tone="secondary" onClick={() => setDlg("close-expire")}>Expire payment (Finance confirmed)</Btn>
+                    : <Btn tone="danger" onClick={() => setDlg("close-cancel")}>Cancel payment (Finance confirmed)</Btn>)
+                    : pendingClose ? <span className="text-sm text-amber-800 self-center">Waiting for Finance &amp; Accounts to confirm the {pendingClose.kind === "expiry_confirmation" ? "expiry" : "cancellation"}…</span>
+                    : <><Btn tone="secondary" onClick={() => setDlg("request-expiry")} title="Expiring an unresolved online payment needs Finance & Accounts' confirmation">Ask Finance to confirm expiry</Btn>
+                        <Btn tone="danger" onClick={() => setDlg("request-cancel")} title="Cancelling an unresolved online payment needs Finance & Accounts' confirmation">Ask Finance to confirm cancellation</Btn></>}
+                  </>)}
+                {p.status === "confirmed" && p.admission?.status === "rejected" && !p.refunds?.some((r) => ["eligible", "submitting", "unknown", "succeeded"].includes(r.status)) && (<><Btn onClick={() => setDlg("refund-eligible")} title="The admission is rejected: this payment may be refunded in full">Refund in full…</Btn><Btn tone="secondary" onClick={() => setDlg("refund-ineligible")}>Not refundable…</Btn></>)}
                 {p.status === "needs_review" && !p.is_duplicate && (<><Btn onClick={() => setDlg("resolve-reinstate")}>Reinstate</Btn><Btn tone="danger" onClick={() => setDlg("resolve-fail")}>Mark failed</Btn><Btn tone="secondary" onClick={() => setDlg("resolve-cancel")}>Mark cancelled</Btn></>)}
                 {p.status === "needs_review" && <Btn tone="secondary" onClick={() => setDlg("resolve-note")}>Add review note</Btn>}
               </div>
@@ -156,6 +175,10 @@ function PaymentModal({ id, onClose }: { id: string; onClose: () => void }) {
       )}
       {dlg === "return" && <RemarkDialog title="Return proof for correction" prompt="What must the student correct?" confirmLabel="Return to student" onClose={() => setDlg(null)} onSubmit={(t) => review.mutateAsync({ decision: "return", text: t })} />}
       {dlg === "reject" && <RemarkDialog title="Reject payment evidence" prompt="Reason for the final rejection" confirmLabel="Reject" onClose={() => setDlg(null)} onSubmit={(t) => review.mutateAsync({ decision: "reject", text: t })} />}
+      {dlg === "request-expiry" && <RemarkDialog title="Ask Finance & Accounts to confirm expiry" prompt="Why should this unresolved payment be treated as expired? (The gateway has not said it is closed.)" confirmLabel="Send to Finance" onClose={() => setDlg(null)} onSubmit={(t) => requestClose.mutateAsync({ kind: "expiry_confirmation", text: t })} />}
+      {dlg === "request-cancel" && <RemarkDialog title="Ask Finance & Accounts to confirm cancellation" prompt="Why should this unresolved payment be cancelled? (The gateway has not said it is closed.)" confirmLabel="Send to Finance" onClose={() => setDlg(null)} onSubmit={(t) => requestClose.mutateAsync({ kind: "cancellation_confirmation", text: t })} />}
+      {dlg === "refund-eligible" && <RemarkDialog title="Refund this payment in full" prompt="Why is this payment refundable? (Finance & Accounts initiates the refund; the full amount is always refunded.)" confirmLabel="Hand to Finance" onClose={() => setDlg(null)} onSubmit={(t) => refundDecision.mutateAsync({ decision: "eligible", text: t })} />}
+      {dlg === "refund-ineligible" && <RemarkDialog title="Not refundable" prompt="Why is this payment not refundable? (Recorded; nothing changes.)" confirmLabel="Record" onClose={() => setDlg(null)} onSubmit={(t) => refundDecision.mutateAsync({ decision: "ineligible", text: t })} />}
       {dlg === "close-expire" && <RemarkDialog title="Expire payment" prompt="Why is this payment being expired? (The gateway is checked first; a successful payment is never discarded.)" confirmLabel="Expire" onClose={() => setDlg(null)} onSubmit={(t) => close.mutateAsync({ action: "expire", text: t })} />}
       {dlg === "close-cancel" && <RemarkDialog title="Cancel payment" prompt="Why is this payment being cancelled?" confirmLabel="Cancel payment" onClose={() => setDlg(null)} onSubmit={(t) => close.mutateAsync({ action: "cancel", text: t })} />}
       {dlg === "resolve-reinstate" && <RemarkDialog title="Reinstate verified payment" prompt="Why is this payment valid?" confirmLabel="Reinstate" onClose={() => setDlg(null)} onSubmit={(t) => resolve.mutateAsync({ decision: "reinstate", text: t })} />}

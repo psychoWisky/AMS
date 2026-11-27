@@ -27,7 +27,7 @@ from app.core.bulk_upload import bulk_cell_to_str, parse_bulk_upload_file
 from app.models.user import User, UserRole, RefreshToken, UserRoleAssignment, Designation, Department, College
 from app.models.audit import AuditLog
 from app.core.roll_number import canonical_roll_error, find_numeric_equivalent, register_manual_roll
-from app.core.role_exclusivity import assert_role_compatible, is_exclusivity_violation, lock_and_get_held_roles
+from app.core.role_exclusivity import SAP_EXCLUSIVE_ROLES, assert_role_compatible, is_exclusivity_violation, lock_and_get_held_roles
 from app.core.super_admin_guard import count_other_active_super_admins, is_active_super_admin, lock_actor_and_target
 # Programme<->Department many-to-many redesign — shared validation, whenever
 # both fields are supplied together they must form a real association.
@@ -61,7 +61,7 @@ _FACULTY_TITLES = ("Dr.", "Mr", "Mrs", "Miss")
 # current holder like the other two single-holder roles do.
 _SINGLE_HOLDER_ROLES = (
     *INCHARGE_SCOPE_ROLES, UserRole.DPGS, UserRole.VICE_CHANCELLOR, UserRole.REGISTRAR,
-    UserRole.CONTROLLER_OF_EXAMINATION,
+    UserRole.CONTROLLER_OF_EXAMINATION, UserRole.SAP_FINANCE,
 )
 _ROLE_DISPLAY_NAMES = {
     UserRole.INCHARGE_ACADEMIC_CELL_PG_VETERINARY: "Incharge Academic Cell (PG – Veterinary)",
@@ -73,6 +73,7 @@ _ROLE_DISPLAY_NAMES = {
     UserRole.REGISTRAR: "Registrar",
     UserRole.CONTROLLER_OF_EXAMINATION: "Controller of Examination",
     UserRole.SAP_ADMIN: "SAP Administrator",
+    UserRole.SAP_FINANCE: "Finance & Accounts",
 }
 
 
@@ -465,14 +466,26 @@ async def _issue_tokens(user: User, request: Request, db: AsyncSession) -> Token
 _SAP_ADMIN_AMS_LOGIN_DETAIL = "SAP Administrator accounts cannot sign in to AMS. Please use the SAP Administrator portal."
 
 
+_SAP_FINANCE_AMS_LOGIN_DETAIL = "Finance & Accounts accounts cannot sign in to AMS. Please use the SAP Finance portal."
+
+
 async def _holds_sap_admin(user: User, db: AsyncSession) -> bool:
-    """True when the account is a SAP Administrator: legacy `User.role` OR any assignment row (exclusivity keeps these
-    consistent, but the check reads both so it never depends on that)."""
-    if user.role == UserRole.SAP_ADMIN:
-        return True
-    return (await db.execute(
-        select(UserRoleAssignment.id).where(UserRoleAssignment.user_id == user.id, UserRoleAssignment.role == UserRole.SAP_ADMIN).limit(1)
-    )).first() is not None
+    """True when the account holds a SAP-exclusive role (SAP Administrator or Finance & Accounts): legacy `User.role` OR any
+    assignment row (exclusivity keeps these consistent, but the check reads both so it never depends on that)."""
+    return await _sap_exclusive_role_of(user, db) is not None
+
+
+async def _sap_exclusive_role_of(user: User, db: AsyncSession):
+    if user.role in SAP_EXCLUSIVE_ROLES:
+        return user.role
+    # Filtered in PYTHON (not with an `IN (enum literals)` predicate) so an AMS sign-in never depends on a database enum label: during a rollout where
+    # the code is ahead of migration 0061 the `SAP_FINANCE` label does not exist yet and a predicate naming it would fail EVERY AMS login.
+    roles = (await db.execute(select(UserRoleAssignment.role).where(UserRoleAssignment.user_id == user.id))).scalars().all()
+    return next((r for r in roles if r in SAP_EXCLUSIVE_ROLES), None)
+
+
+def _sap_ams_login_detail(role) -> str:
+    return _SAP_FINANCE_AMS_LOGIN_DETAIL if role == UserRole.SAP_FINANCE else _SAP_ADMIN_AMS_LOGIN_DETAIL
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -488,8 +501,9 @@ async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depe
         raise HTTPException(status_code=403, detail="Account deactivated.")
     # SAP Phase 1 — a SAP Administrator signs in only through the SAP portal. Refused (after the credentials were verified,
     # so this reveals nothing to a stranger) BEFORE any session row is created.
-    if await _holds_sap_admin(user, db):
-        raise HTTPException(status_code=403, detail=_SAP_ADMIN_AMS_LOGIN_DETAIL)
+    _excl = await _sap_exclusive_role_of(user, db)
+    if _excl is not None:
+        raise HTTPException(status_code=403, detail=_sap_ams_login_detail(_excl))
     resp = await _issue_tokens(user, request, db)
     await db.commit()
     return resp
@@ -517,8 +531,9 @@ async def refresh(payload: RefreshRequest, request: Request, db: AsyncSession = 
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=401, detail="User not found.")
-    if await _holds_sap_admin(user, db):
-        raise HTTPException(status_code=403, detail=_SAP_ADMIN_AMS_LOGIN_DETAIL)
+    _excl = await _sap_exclusive_role_of(user, db)
+    if _excl is not None:
+        raise HTTPException(status_code=403, detail=_sap_ams_login_detail(_excl))
     resp = await _issue_tokens(user, request, db)
     await db.commit()
     return resp
@@ -1367,11 +1382,11 @@ async def replace_user_role(
     destination assignment, the legacy `User.role` update, session revocation and the audit record all
     commit together or not at all. The account must hold ONLY `from_role` (legacy role and every
     assignment): an account with additional roles must have them removed first."""
-    admin_roles_involved = (body.from_role == UserRole.SAP_ADMIN, body.to_role == UserRole.SAP_ADMIN)
+    admin_roles_involved = (body.from_role in SAP_EXCLUSIVE_ROLES, body.to_role in SAP_EXCLUSIVE_ROLES)
     if admin_roles_involved[0] == admin_roles_involved[1]:
         raise HTTPException(
             status_code=400,
-            detail="Replace-role supports only transitions into or out of SAP Administrator: exactly one of from_role / to_role must be sap_admin.",
+            detail="Replace-role supports only transitions into or out of a SAP-exclusive role (sap_admin or sap_finance): exactly one of from_role / to_role must be one.",
         )
     if user_id == admin.id:
         raise HTTPException(status_code=400, detail="You cannot replace your own role.")
@@ -1444,7 +1459,7 @@ async def replace_user_role(
             target.department_id = body.department_id   # home department, as create_user stores for HOD/FACULTY
         # SAP sessions are always revoked. When the account BECOMES an SAP administrator, its ordinary AMS
         # sessions are revoked too: an exclusive SAP administrator must not keep an AMS session.
-        sap_revoked, ams_revoked = await _revoke_user_sessions(db, user_id, include_ams=(body.to_role == UserRole.SAP_ADMIN))
+        sap_revoked, ams_revoked = await _revoke_user_sessions(db, user_id, include_ams=(body.to_role in SAP_EXCLUSIVE_ROLES))
         db.add(AuditLog(
             user_id=admin.id, action="role_replaced", entity_type="user", entity_id=str(user_id),
             old_value=old_value,
@@ -1722,7 +1737,7 @@ async def _validate_user_bulk_rows(
     # SAP Phase 1 — SAP_ADMIN is excluded too: the allowed set is a DENY-list over the enum, so without this
     # a new enum value would be creatable from a file by default. SAP administrators are created one at a
     # time by a Super Admin (create_user / the exclusive-role rules), never in bulk.
-    allowed_roles = set(UserRole) - {UserRole.SUPER_ADMIN, *INCHARGE_SCOPE_ROLES, UserRole.DPGS, UserRole.SAP_ADMIN}
+    allowed_roles = set(UserRole) - {UserRole.SUPER_ADMIN, *INCHARGE_SCOPE_ROLES, UserRole.DPGS, UserRole.SAP_ADMIN, UserRole.SAP_FINANCE}
 
     hod_department_label = department_names.get(force_department_id) if force_department_id else None
 

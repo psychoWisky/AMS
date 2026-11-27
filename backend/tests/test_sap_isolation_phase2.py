@@ -52,7 +52,8 @@ async def ams_session(uid) -> str:
 async def t_every_phase2_route_is_isolated():
     routes = list(sap_routes())
     public = {(m, p) for m, p, k in routes if k == "public"}
-    assert public == {("POST", "/api/v1/sap/payments/callback/{gateway}"), ("GET", "/api/v1/sap/payments/return/{gateway}")}, public
+    assert public == {("POST", "/api/v1/sap/payments/callback/{gateway}"), ("GET", "/api/v1/sap/payments/return/{gateway}"),
+                      ("POST", "/api/v1/sap/payments/return/{gateway}")}, public       # (BillDesk returns the browser with a POST; the body is ignored)
     assert len(routes) >= 78, len(routes)
     sup = await H.mk_user("iso_super", UserRole.SUPER_ADMIN)
     stu_ams = await H.mk_user("iso_stu_ams", UserRole.STUDENT, program_id=H.W["prog"], college_id=H.W["college"])
@@ -123,7 +124,7 @@ async def t_simulator_is_unavailable_in_production():
              "try:\n    get_gateway('simulator'); print('gateway', 'AVAILABLE')\nexcept Exception as e:\n    print('gateway', type(e).__name__)\n")
     r = _run(probe, ENVIRONMENT="production", SAP_PAYMENT_GATEWAY="")
     assert r.returncode == 0 and "dev_routes []" in r.stdout and "allowed False" in r.stdout and "gateway GatewayNotConfigured" in r.stdout, r.stdout + r.stderr[-300:]
-    r = _run(probe, ENVIRONMENT="production", SAP_PAYMENT_GATEWAY="billdesk", SAP_PAYMENT_EXPIRY_MINUTES="30", SAP_PAYMENT_RECONCILIATION_DAYS="7")
+    r = _run(probe, ENVIRONMENT="production", SAP_PAYMENT_GATEWAY="billdesk", SAP_PAYMENT_EXPIRY_MINUTES="45", SAP_PAYMENT_RECONCILIATION_DAYS="7")
     assert "dev_routes []" in r.stdout and "gateway GatewayNotConfigured" in r.stdout, r.stdout + r.stderr[-300:]
     r = _run(probe, ENVIRONMENT="development", SAP_PAYMENT_GATEWAY="simulator")
     assert "sap/student/dev/simulator" in r.stdout and "allowed True" in r.stdout, r.stdout + r.stderr[-300:]
@@ -263,7 +264,7 @@ async def t_secrets_never_appear_in_responses():
 
 
 TESTS = [
-    ("every Phase 2 route: AMS / wrong-portal / anonymous refused; only 2 public routes", t_every_phase2_route_is_isolated),
+    ("every Phase 2 route: AMS / wrong-portal / anonymous refused; only the 3 gateway routes are public", t_every_phase2_route_is_isolated),
     ("SAP sessions cannot reach AMS endpoints", t_sap_sessions_cannot_reach_ams_endpoints),
     ("simulator unavailable in production (startup refusal, no routes, no gateway)", t_simulator_is_unavailable_in_production),
     ("environment + expiry configuration fail closed", t_environment_and_expiry_configuration_fail_closed),

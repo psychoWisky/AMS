@@ -444,7 +444,7 @@ async def t_replace_only_supports_transitions_involving_sap_admin():
     uid = await _mk("v1", FAC, S["D1"])
     for f, t in ((FAC, HOD), (SAP, SAP), (HOD, UserRole.LIBRARIAN)):
         r = await _replace(uid, f, t, S["D1"].id if t == HOD else None)
-        assert r.status_code == 400 and "exactly one of from_role / to_role must be sap_admin" in r.json()["detail"], (f, t, r.status_code, r.text)
+        assert r.status_code == 400 and "exactly one of from_role / to_role must be one" in r.json()["detail"], (f, t, r.status_code, r.text)
     assert (await _state(uid))[0] == "faculty"
 
 
@@ -605,7 +605,7 @@ _SINGLE_HOLDER = {
     UserRole.INCHARGE_ACADEMIC_CELL_PG_FISHERY, UserRole.INCHARGE_ACADEMIC_CELL_UG_FISHERY,
 }
 # Every role except SUPER_ADMIN (the only legitimate caller) and SAP_ADMIN itself.
-_NON_SA_ROLES = [r for r in UserRole if r not in (UserRole.SUPER_ADMIN, UserRole.SAP_ADMIN)]
+_NON_SA_ROLES = [r for r in UserRole if r not in (UserRole.SUPER_ADMIN, UserRole.SAP_ADMIN, UserRole.SAP_FINANCE)]      # SAP_FINANCE (Phase 4) has its own suite: tests/test_sap_phase4_finance.py
 
 
 def _route_roles(endpoint_name: str) -> set[str]:
@@ -721,7 +721,7 @@ async def t_a_user_can_only_ever_acquire_sap_admin_by_creation_or_replace_not_by
     """Every existing account holds at least one role (the legacy User.role is NOT NULL), so the grant routes can
     never legitimately give SAP_ADMIN to an existing account: add_user_role/update_user reject it for every role a
     user can hold. Verified here for every non-SAP role, as Super Admin."""
-    for i, role in enumerate(r for r in UserRole if r not in (UserRole.SAP_ADMIN,)):
+    for i, role in enumerate(r for r in UserRole if r not in (UserRole.SAP_ADMIN, UserRole.SAP_FINANCE)):
         if role in _SINGLE_HOLDER:
             async with AsyncSessionLocal() as db:
                 if (await db.execute(select(func.count()).select_from(UserRoleAssignment).where(UserRoleAssignment.role == role))).scalar_one():

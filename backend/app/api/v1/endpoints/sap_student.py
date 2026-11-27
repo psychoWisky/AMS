@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.dependencies import require_sap_student
 from app.core.sap import admission as adm_svc
-from app.core.sap import clearance, documents, evidence, obligations, payments, progression, verification
+from app.core.sap import clearance, documents, evidence, obligations, payments, progression, verification, views
 from app.core.sap.common import sap_txn
 from app.db.base import get_db
 from app.models.sap import (
@@ -55,6 +55,8 @@ _MSG = {
     "failed": "This payment attempt did not succeed. If money was deducted, it will be checked with the gateway and held for review. You may start a new payment.",
     "cancelled": "This payment attempt was cancelled. You may start a new payment if the fee is still due.",
     "confirmed": "Your payment has been confirmed by the SAP administrator. Your semester admission itself is confirmed separately by the administrator.",
+    "refunded": "This payment has been refunded. It no longer counts towards your admission; if your admission was reopened you must pay again.",
+    "refund_in_progress": "A refund of this payment is being processed by the university. Please do not make another payment for this fee until the administrator tells you to.",
     "awaiting_evidence": "Upload the proof of your payment. The payment is not recorded until the administrator verifies it.",
     "awaiting_offline_review": "Your payment proof has been submitted and is waiting for the administrator to verify it.",
     "rejected": "The administrator could not accept this payment proof. See the remark and contact the administrator.",
@@ -63,6 +65,10 @@ _MSG = {
 
 def student_message(p: Payment) -> str:
     """Plain-language state for the student. Never says 'paid'/'successful' before the administrator's confirmation."""
+    if getattr(p, "_refund_state", None) == "refunded":
+        return _MSG["refunded"]
+    if getattr(p, "_refund_state", None) == "in_progress":
+        return _MSG["refund_in_progress"]
     if p.status == "needs_review" and p.review_reason in ("duplicate_payment", "obligation_already_paid"):
         return ("A payment was received for a fee that is already paid. It is being reviewed by the SAP administrator; "
                 "please do NOT make any further payment and contact the administrator if you have questions.")
@@ -84,7 +90,12 @@ async def _payment_view(db: AsyncSession, p: Payment) -> dict:
             display = "returned_for_correction"        # evidence status, shown to the student; the payment itself is NOT failed
     elif p.status == "gateway_verified":
         display = "verified_awaiting_confirmation"
-    return {"id": str(p.id), "ref": p.merchant_order_ref, "method": p.method, "status": p.status, "display_status": display, "amount": str(p.amount), "currency": p.currency,
+    rf = await views.latest_refund(db, p.id)
+    refund = None
+    if rf is not None and rf.status in ("eligible", "submitting", "unknown", "succeeded"):
+        refund = {"status": "refunded" if rf.status == "succeeded" else "in_progress", "amount": str(rf.amount), "completed_at": _iso(rf.completed_at)}
+    p._refund_state = refund["status"] if refund else None
+    return {"refund": refund, "id": str(p.id), "ref": p.merchant_order_ref, "method": p.method, "status": p.status, "display_status": display, "amount": str(p.amount), "currency": p.currency,
             "is_simulated": p.is_simulated, "created_at": _iso(p.created_at), "expires_at": _iso(p.expires_at), "can_cancel": payments.student_can_cancel(p), "confirmed_at": _iso(p.confirmed_at), "evidence": ev_list, "latest_remark": latest_remark,
             "message": student_message(p), "can_retry": p.status in ("failed", "cancelled", "expired", "rejected"), "under_review": p.status == "needs_review"}
 
@@ -104,6 +115,10 @@ async def _admission_view(db: AsyncSession, a: SemesterAdmission) -> dict:
                     latest_remark = r.remark
     ob = await obligations.current_for_admission(db, a.id)
     pays = (await db.execute(select(Payment).where(Payment.obligation_id == ob.id).order_by(Payment.created_at))).scalars().all() if ob else []
+    previous = []                          # earlier, REFUNDED payment cycles: kept on the admission as history; they never satisfy the current obligation
+    for old in (await db.execute(select(FeeObligation).where(FeeObligation.admission_id == a.id, FeeObligation.status == "refunded").order_by(FeeObligation.created_at))).scalars().all():
+        olds = (await db.execute(select(Payment).where(Payment.obligation_id == old.id).order_by(Payment.created_at))).scalars().all()
+        previous.append({"obligation_id": str(old.id), "total": str(old.total_amount), "currency": old.currency, "paid_at": _iso(old.paid_at), "payments": [await _payment_view(db, op) for op in olds]})
     open_pay = any(p.status in OPEN_PAYMENT_STATUSES for p in pays)
     cl_ok = await clearance.is_approved(db, a.id)
     payable = bool(ob and ob.status == "issued" and cl_ok and a.status not in ("completed", "rejected", "cancelled", "needs_review") and not open_pay)
@@ -116,6 +131,8 @@ async def _admission_view(db: AsyncSession, a: SemesterAdmission) -> dict:
         "obligation": {"id": str(ob.id), "total": str(ob.total_amount), "currency": ob.currency, "status": ob.status,
                        "lines": [{"code": l.component_code, "name": l.component_name, "amount": str(l.amount)} for l in await obligations.lines_of(db, ob.id)], "payable": payable} if ob else None,
         "payments": [await _payment_view(db, p) for p in pays],
+        "previous_obligations": previous,
+        "new_payment_required": bool(previous and ob and ob.status == "issued"),
     }
 
 
@@ -210,7 +227,7 @@ async def start_online_payment(obligation_id: UUID, idempotency_key: Optional[st
     async with sap_txn(db):
         p, instruction, created = await payments.initiate_online(db, user, obligation_id, idempotency_key)
     view = await _payment_view(db, p)
-    view["checkout"] = {"kind": instruction.kind, "url": instruction.url, "fields": dict(instruction.fields)} if instruction else None
+    view["checkout"] = {"kind": instruction.kind, "url": instruction.url, "method": instruction.method, "fields": dict(instruction.fields)} if instruction else None
     view["created"] = created
     return view
 

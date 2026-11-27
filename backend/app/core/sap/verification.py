@@ -25,7 +25,7 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.sap import payments
+from app.core.sap import payments, schedule
 from app.core.sap.common import now
 from app.core.sap.gateways import client as gateway_client
 from app.core.sap.gateways import get_gateway, simulator_allowed
@@ -135,6 +135,18 @@ async def process_callback(db: AsyncSession, gateway_code: str, raw_body: bytes,
             return {"outcome": "duplicate"}
     outcome = await apply_status(db, pid, st, event_id=eid, signature_valid=True, actor_type="gateway")
     await _set_outcome(db, eid, outcome)
+    # The server-to-server query is AUTHORITATIVE (already applied above); a callback that DISAGREES with it is recorded as its own event so the
+    # discrepancy stays visible - it never changes the outcome.
+    differs = note.status != st.status or (note.amount is not None and st.amount is not None and note.amount != st.amount) \
+        or (note.currency and st.currency and note.currency != st.currency)
+    if differs:
+        mid, fresh = await record_event(db, gateway_code=gw.code, source="callback", kind="callback_mismatch", ref=ref,
+                                        payload={"callback_status": note.status, "query_status": st.status, "callback_amount": str(note.amount) if note.amount is not None else None,
+                                                 "query_amount": str(st.amount) if st.amount is not None else None}, raw_sha256=raw_sha, signature_state="valid",
+                                        dedupe_key=_sha(gw.code, "mismatch", ref, raw_sha), payment_id=pid)
+        if fresh:
+            await _set_outcome(db, mid, "query_authoritative")
+            audit(db, None, "payment.callback_mismatch", "payment", pid, new={"callback_status": note.status, "query_status": st.status}, actor_kind="SYSTEM")
     await db.commit()
     return {"outcome": outcome}
 
@@ -180,19 +192,32 @@ async def _to_review(db: AsyncSession, p: Payment, reason: str, why: str, actor_
 
 async def apply_status(db: AsyncSession, payment_id, st: GatewayStatus, *, event_id=None, signature_valid: Optional[bool] = None, actor_type: str = "system") -> str:
     """The locked half of a verification: apply an authoritative `GatewayStatus` to the payment (does not commit). Idempotent and
-    monotonic - terminal/verified states never move backwards; contradictions go to `needs_review` with a structured reason."""
+    monotonic - terminal/verified states never move backwards; contradictions go to `needs_review` with a structured reason. The answer is also
+    recorded for reconciliation scheduling (`schedule.update`): what the gateway said, whether the transaction is now conclusive, when to ask next."""
     p = await payments.lock_payment(db, payment_id)
+    outcome = await _apply_locked(db, p, st, event_id=event_id, signature_valid=signature_valid, actor_type=actor_type)
+    if st.status == STATUS_SUCCESS and st.transaction_date is not None and p.gateway_txn_date is None:
+        p.gateway_txn_date = st.transaction_date                  # recorded once (the database refuses a change): a refund request needs it
+    schedule.update(p, st)
+    await db.flush()
+    return outcome
+
+
+async def _apply_locked(db: AsyncSession, p: Payment, st: GatewayStatus, *, event_id=None, signature_valid: Optional[bool] = None, actor_type: str = "system") -> str:
     p.last_verify_attempt_at = now()
     cur = p.status
     expired = payments.is_expired(p)                           # enforced HERE, on the backend, for every caller (callback, poll, worker, admin)
 
     async def expire() -> str:
-        await payments.record_transition(db, p, "expired", actor_type, None, "payment expired without a gateway result", event_id)
+        await payments.record_transition(db, p, "expired", "gateway" if actor_type == "admin" else actor_type, None, "payment expired without a gateway result", event_id)
         audit(db, None, "payment.expired", "payment", p.id, new={"expires_at": p.expires_at}, actor_kind="SYSTEM")
         return "expired"
 
+    # An in-flight payment past SAP's deadline is expired AUTOMATICALLY only when the gateway CONCLUSIVELY says the order is closed
+    # (`order_closed is True`). An inconclusive answer (the gateway cannot tell, a pending authorisation, an unmapped status) never expires a payment:
+    # the student waits for it to reconcile, and an administrator can expire it only with Finance & Accounts' confirmation (`payments.admin_close_in_flight`).
     if st.status == STATUS_UNKNOWN:
-        if expired and cur in _IN_FLIGHT:
+        if expired and cur in _IN_FLIGHT and st.order_closed is True:
             return await expire()
         await db.flush()
         return "unknown"
@@ -273,7 +298,7 @@ async def apply_status(db: AsyncSession, payment_id, st: GatewayStatus, *, event
         await db.flush()
         target = "failed" if st.status == STATUS_FAILED else "cancelled"
         if cur in _IN_FLIGHT:
-            await payments.record_transition(db, p, target, actor_type, None, f"gateway reports {st.status}", event_id)
+            await payments.record_transition(db, p, target, "gateway" if actor_type == "admin" else actor_type, None, f"gateway reports {st.status}", event_id)
             return target
         if cur == "gateway_verified":
             await _to_review(db, p, "gateway_contradiction", f"gateway now reports {st.status} for a verified payment", actor_type, event_id, f"gateway now reports {st.status}")
@@ -281,7 +306,7 @@ async def apply_status(db: AsyncSession, payment_id, st: GatewayStatus, *, event
         return "ignored_stale"
 
     if st.status == STATUS_PENDING:
-        if expired and cur in _IN_FLIGHT:
+        if expired and cur in _IN_FLIGHT and st.order_closed is True:
             return await expire()
         if cur == "initiated":
             await payments.record_transition(db, p, "pending", actor_type, None, "gateway reports pending", event_id)

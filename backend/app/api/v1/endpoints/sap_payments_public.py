@@ -48,10 +48,22 @@ async def gateway_callback(gateway: str, request: Request, db: AsyncSession = De
     return {"received": True, "outcome": result["outcome"]}
 
 
-@router.get("/return/{gateway}")
-async def gateway_return(gateway: str, request: Request, ref: str = "", db: AsyncSession = Depends(get_db)):
+async def _return(gateway: str, request: Request, ref: str, db: AsyncSession) -> RedirectResponse:
     _rate_limit(request, "return")
     ref = ref if _REF_RE.match(ref or "") else ""
     await verification.handle_return(db, gateway, ref)
     target = f"{settings.SAP_FRONTEND_URL.rstrip('/')}/sap/payments/return" + (f"?ref={ref}" if ref else "")
     return RedirectResponse(target, status_code=303)
+
+
+@router.get("/return/{gateway}")
+async def gateway_return(gateway: str, request: Request, ref: str = "", db: AsyncSession = Depends(get_db)):
+    return await _return(gateway, request, ref, db)
+
+
+@router.post("/return/{gateway}")
+async def gateway_return_post(gateway: str, request: Request, ref: str = "", db: AsyncSession = Depends(get_db)):
+    """The browser comes back from a gateway that returns it with a POST (BillDesk POSTs `transaction_response` / `orderid` to the merchant's `ru`).
+    The POSTED BODY IS IGNORED - it is not even read: only the opaque payment reference in the query string (put there by us when the order was
+    created) is used, to look the payment up and trigger the AUTHORITATIVE server-side status query. 303 sends the browser on to the student portal."""
+    return await _return(gateway, request, ref, db)

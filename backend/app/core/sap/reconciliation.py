@@ -23,12 +23,13 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import settings
-from app.core.sap import verification
+from app.core.sap import refunds, schedule, verification
 from app.core.sap.common import now
+from app.core.sap.gateways import effective_reconciliation_days, retrieval_window_days
 from app.core.sap.sap_audit import audit
 from app.models.sap import (
     DUPLICATE_REVIEW_REASONS, FeeObligation, GatewayAttempt, Payment, PaymentEvent, PaymentStatusHistory, ReconciliationFinding, ReconciliationRun,
-    SemesterAdmission,
+    Refund, SemesterAdmission,
 )
 
 logger = logging.getLogger("sap.reconciliation")
@@ -63,16 +64,17 @@ async def _open_run(db, days: int, source: str) -> Optional[ReconciliationRun]:
     return run
 
 
-async def _repoll(db, days: int, recheck_after: timedelta) -> dict:
-    """Ask the gateway again about closed online payments inside the lookback. Bounded, oldest-asked first, outage-aware."""
-    cutoff = now() - timedelta(days=days)
+async def _repoll(db, days: int, force: bool) -> dict:
+    """Ask the gateway again about ELIGIBLE UNRESOLVED closed online payments only: not conclusively resolved (`schedule.py`), DUE by their age-based
+    backoff (an administrator-triggered pass ignores the backoff, never the 'conclusive' flag), inside the lookback AND the gateway's retrieval window
+    (BillDesk: 45 days), and not already adjudicated by an administrator. Bounded, longest-waiting first, outage-aware."""
+    window = retrieval_window_days()
+    cutoff = now() - timedelta(days=min(days, window) if window else days)
     # A payment that has ALREADY been through administrator review (it has a `needs_review` step in its history) is not asked about again:
     # the administrator has adjudicated it, and re-polling would only pull it back into review on every pass.
     reviewed = exists().where(PaymentStatusHistory.payment_id == Payment.id, PaymentStatusHistory.to_status == "needs_review")
-    q = select(Payment.id).where(Payment.method == "online", Payment.status.in_(_CLOSED), Payment.created_at >= cutoff, ~reviewed)
-    if recheck_after.total_seconds() > 0:
-        q = q.where((Payment.last_verify_attempt_at.is_(None)) | (Payment.last_verify_attempt_at < now() - recheck_after))
-    ids = list((await db.execute(q.order_by(Payment.last_verify_attempt_at.asc().nulls_first(), Payment.created_at).limit(settings.SAP_RECONCILIATION_BATCH_SIZE))).scalars().all())
+    q = select(Payment.id).where(*schedule.due_clause(force), Payment.status.in_(_CLOSED), Payment.created_at >= cutoff, ~reviewed)
+    ids = list((await db.execute(q.order_by(Payment.next_reconcile_at.asc().nulls_first(), Payment.created_at).limit(settings.SAP_RECONCILIATION_BATCH_SIZE))).scalars().all())
     await db.rollback()
     out: dict = {"polled": 0, "gateway_errors": 0, "outcomes": {}}
     consecutive = 0
@@ -103,9 +105,12 @@ async def _detect(db, days: int) -> dict:
     """Read-only: the findings that exist right now, as {(payment_id, kind): detail}."""
     cutoff = now() - timedelta(days=days)
     found: dict = {}
+    refunded = {r[0] for r in (await db.execute(select(Refund.payment_id).where(Refund.status == "succeeded"))).all()}     # money already returned: review is over
     for pid, reason, ob_status, created, student in (await db.execute(
             select(Payment.id, Payment.review_reason, FeeObligation.status, Payment.created_at, Payment.student_id)
             .join(FeeObligation, FeeObligation.id == Payment.obligation_id).where(Payment.status == "needs_review"))).all():
+        if pid in refunded:
+            continue
         d = {"review_reason": reason, "since": created.isoformat()}
         found[(pid, "manual_review")] = d
         if reason in _LATE:
@@ -130,6 +135,18 @@ async def _detect(db, days: int) -> dict:
             .where(Payment.method == "online", Payment.status.in_(("created", "initiated", "pending") + ("expired",)), Payment.created_at >= cutoff))).all():
         if outcome not in (None, "ok"):
             found[(pid, "verification_error")] = {"last_outcome": outcome, "at": at.isoformat() if at else None}
+    window = retrieval_window_days()
+    if window:                                                 # beyond the gateway's retrieval window nothing can be asked: report it for manual handling
+        old = now() - timedelta(days=window)
+        for (pid,) in (await db.execute(select(Payment.id).where(
+                *schedule.due_clause(True), Payment.status.in_(("created", "initiated", "pending", "expired", "failed", "cancelled")), Payment.created_at < old))).all():
+            found[(pid, "outside_retrieval_window")] = {"window_days": window, "note": "older than the gateway can retrieve; resolve manually with the gateway provider"}
+    manual = exists().where(PaymentStatusHistory.payment_id == Payment.id, PaymentStatusHistory.actor_type == "admin", PaymentStatusHistory.to_status == "expired",
+                            PaymentStatusHistory.finance_request_id.is_not(None))
+    for (pid,) in (await db.execute(select(Payment.id).where(*schedule.due_clause(True), Payment.status == "expired", manual))).all():
+        found[(pid, "manually_expired_unresolved")] = {"note": "expired by an administrator with Finance confirmation while the gateway could not settle it; still tracked"}
+    for rid, pid, rstatus in (await db.execute(select(Refund.id, Refund.payment_id, Refund.status).where(Refund.status.in_(("submitting", "unknown"))))).all():
+        found[(pid, "refund_unresolved")] = {"refund_id": str(rid), "refund_status": rstatus}
     for pid, n, first in (await db.execute(
             select(PaymentEvent.payment_id, func.count(), func.min(PaymentEvent.received_at))
             .where(PaymentEvent.source == "callback", PaymentEvent.outcome.is_(None), PaymentEvent.payment_id.is_not(None),
@@ -170,7 +187,7 @@ async def run_reconciliation(source: str = "worker", *, actor_id=None, recheck_a
     """One pass. Returns {"status": "completed"|"already_running"|"failed", "run_id", "gateway_health", "counts"}.
     Raises `ReconciliationNotConfigured` when no lookback is configured. The pass itself never raises for a gateway problem."""
     from app.db.base import AsyncSessionLocal
-    days = settings.sap_reconciliation_days
+    days = effective_reconciliation_days()                         # the configured lookback, never beyond what the gateway can retrieve
     if days is None:
         raise ReconciliationNotConfigured("SAP_PAYMENT_RECONCILIATION_DAYS is not set; reconciliation does not guess a period.")
     async with AsyncSessionLocal() as db:
@@ -179,11 +196,15 @@ async def run_reconciliation(source: str = "worker", *, actor_id=None, recheck_a
             return {"status": "already_running", "run_id": None, "gateway_health": None, "counts": {}}
         run_id = run.id
         try:
-            poll = await _repoll(db, days, RECHECK_AFTER if recheck_after is None else recheck_after)
+            force = recheck_after is not None and recheck_after.total_seconds() == 0          # an administrator-triggered pass ignores the backoff schedule
+            poll = await _repoll(db, days, force)
+            rp = await refunds.reconcile_due(db, settings.SAP_RECONCILIATION_BATCH_SIZE, force=force)            # Retrieve Refund for submitting / unknown refunds
+            poll["polled"] += rp["polled"]
+            poll["gateway_errors"] += rp["gateway_errors"]
             found = await _detect(db, days)
             sync = await _sync_findings(db, found)
             counts = {"lookback_days": days, "polled": poll["polled"], "gateway_errors": poll["gateway_errors"], "poll_outcomes": poll["outcomes"],
-                      "aborted_gateway_outage": bool(poll.get("aborted_gateway_outage")), **sync}
+                      "aborted_gateway_outage": bool(poll.get("aborted_gateway_outage")), "refunds": rp, **sync}
             health = _health(poll)
             await db.execute(update(ReconciliationRun).where(ReconciliationRun.id == run_id).values(status="completed", finished_at=now(), counts=counts, gateway_health=health))
             audit(db, actor_id, "reconciliation.run", "reconciliation", run_id, new={"counts": counts, "gateway_health": health, "source": source},

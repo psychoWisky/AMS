@@ -11,6 +11,7 @@ from app.db.base import get_db
 from app.core.config import settings
 from app.core.security import decode_token
 from app.models.user import User, UserRole, RefreshToken, UserRoleAssignment
+from app.core.role_exclusivity import SAP_EXCLUSIVE_ROLES
 from app.core.student_scope import INCHARGE_SCOPE_ROLES
 
 bearer = HTTPBearer()
@@ -21,7 +22,8 @@ SAP_SCOPE = "sap"
 SAP_AMS_FORBIDDEN = "SAP sessions and SAP Administrator accounts cannot use the AMS API."
 SAP_PORTAL_ADMIN = "admin"
 SAP_PORTAL_STUDENT = "student"
-_SAP_PORTAL_BY_ROLE = {UserRole.SAP_ADMIN: SAP_PORTAL_ADMIN, UserRole.STUDENT: SAP_PORTAL_STUDENT}
+SAP_PORTAL_FINANCE = "finance"
+_SAP_PORTAL_BY_ROLE = {UserRole.SAP_ADMIN: SAP_PORTAL_ADMIN, UserRole.STUDENT: SAP_PORTAL_STUDENT, UserRole.SAP_FINANCE: SAP_PORTAL_FINANCE}
 
 # Multi-role/role-switching task — deterministic fallback order when a
 # session has no valid active assignment recorded yet (fresh login default,
@@ -123,7 +125,7 @@ async def get_current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found.")
     # (2/3): a SAP Administrator (exclusive role) has no AMS access at all — not even through a legacy or pre-conversion
     # AMS token. Checked before the self-heal below so nothing is written for such an account.
-    if user.role == UserRole.SAP_ADMIN:
+    if user.role in SAP_EXCLUSIVE_ROLES:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=SAP_AMS_FORBIDDEN)
 
     # Multi-role/multi-department task. `assignments` and the active
@@ -157,7 +159,7 @@ async def get_current_user(
         )).scalar_one_or_none()
 
     # (3/3): a session row that is SAP-scoped, or any assignment of the SAP administrator role, never yields an AMS user.
-    if (session is not None and session.scope == SAP_SCOPE) or any(a.role == UserRole.SAP_ADMIN for a in assignments):
+    if (session is not None and session.scope == SAP_SCOPE) or any(a.role in SAP_EXCLUSIVE_ROLES for a in assignments):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=SAP_AMS_FORBIDDEN)
 
     valid_ids = {a.id for a in assignments}
@@ -322,18 +324,18 @@ def validate_sap_pin(user: User, assignments: list[UserRoleAssignment], pinned_i
     """The pinned assignment of a SAP session if — and only if — it is valid NOW, else None. Never falls back to another
     assignment or to the legacy `User.role`:
       * the pinned row must still exist (it is ON DELETE SET NULL, so a removed role leaves `pinned_id` NULL);
-      * it must be a portal role (SAP_ADMIN or STUDENT);
-      * a SAP administrator must still hold ONLY that role (legacy role and every assignment — exclusivity);
-      * a SAP student must not be a SAP administrator and keeps the pinned STUDENT assignment (staff roles are ignored)."""
+      * it must be a portal role (SAP_ADMIN, SAP_FINANCE or STUDENT);
+      * a SAP administrator / Finance user must still hold ONLY that role (legacy role and every assignment — exclusivity);
+      * a SAP student must hold no SAP-exclusive role and keeps the pinned STUDENT assignment (staff roles are ignored)."""
     if pinned_id is None:
         return None
     pinned = next((a for a in assignments if a.id == pinned_id), None)
     if pinned is None or pinned.role not in _SAP_PORTAL_BY_ROLE:
         return None
-    if pinned.role == UserRole.SAP_ADMIN:
-        if user.role != UserRole.SAP_ADMIN or any(a.role != UserRole.SAP_ADMIN for a in assignments):
+    if pinned.role in SAP_EXCLUSIVE_ROLES:
+        if user.role != pinned.role or any(a.role != pinned.role for a in assignments):
             return None
-    elif user.role == UserRole.SAP_ADMIN or any(a.role == UserRole.SAP_ADMIN for a in assignments):
+    elif user.role in SAP_EXCLUSIVE_ROLES or any(a.role in SAP_EXCLUSIVE_ROLES for a in assignments):
         return None
     return pinned
 
@@ -407,6 +409,13 @@ async def get_sap_user_ready(user: User = Depends(get_sap_user)) -> User:
 async def require_sap_admin(user: User = Depends(get_sap_user_ready)) -> User:
     if user.active_role != UserRole.SAP_ADMIN:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SAP Administrator access required.")
+    return user
+
+
+async def require_sap_finance(user: User = Depends(get_sap_user_ready)) -> User:
+    """Finance & Accounts (SAP Phase 4): the dedicated, single-holder Finance session of the Finance portal. Never an administrator."""
+    if user.active_role != UserRole.SAP_FINANCE:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Finance & Accounts access required.")
     return user
 
 

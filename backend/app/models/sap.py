@@ -431,10 +431,10 @@ class FeeObligation(Base):
     lines: Mapped[list["FeeObligationLine"]] = relationship("FeeObligationLine", back_populates="obligation", order_by="FeeObligationLine.sort_order")
 
     __table_args__ = (
-        CheckConstraint("status IN ('issued','paid','cancelled')", name="ck_sap_obligation_status"),
+        CheckConstraint("status IN ('issued','paid','cancelled','refunded')", name="ck_sap_obligation_status"),
         CheckConstraint("currency = 'INR'", name="ck_sap_obligation_currency"),
         CheckConstraint("total_amount > 0", name="ck_sap_obligation_total"),
-        Index("uq_sap_obligation_one_per_admission", "admission_id", unique=True, postgresql_where=text("status <> 'cancelled'")),
+        Index("uq_sap_obligation_one_per_admission", "admission_id", unique=True, postgresql_where=text("status NOT IN ('cancelled','refunded')")),
     )
 
 
@@ -485,6 +485,14 @@ class Payment(Base):
     verified_at: Mapped[datetime | None] = _ts(nullable=True)
     last_verify_attempt_at: Mapped[datetime | None] = _ts(nullable=True)
     review_reason: Mapped[str | None] = mapped_column(String(40))          # 0060: why the payment is (or was last) in `needs_review`
+    # 0062 - gateway metadata (a refund needs the gateway's own transaction date) and reconciliation scheduling.
+    gateway_order_ref: Mapped[str | None] = mapped_column(String(64))       # the gateway's order id (BillDesk `bdorderid`), recorded once
+    gateway_valid_until: Mapped[datetime | None] = _ts(nullable=True)       # until when the gateway order can still be paid
+    gateway_txn_date: Mapped[datetime | None] = _ts(nullable=True)          # the gateway's transaction date, recorded once
+    gateway_last_status: Mapped[str | None] = mapped_column(String(20))     # canonical status of the last authoritative answer
+    gateway_last_checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    gateway_conclusive: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    next_reconcile_at: Mapped[datetime | None] = _ts(nullable=True)
     confirmed_at: Mapped[datetime | None] = _ts(nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_at: Mapped[datetime] = _ts()
@@ -492,6 +500,7 @@ class Payment(Base):
 
     __table_args__ = (
         UniqueConstraint("obligation_id", "idempotency_key", name="uq_sap_payment_idempotency"),
+        Index("ix_sap_payment_reconcile_due", "next_reconcile_at", postgresql_where=text("method = 'online' AND NOT gateway_conclusive")),
         CheckConstraint("method IN ('online','offline')", name="ck_sap_payment_method"),
         CheckConstraint(
             "status IN ('created','initiated','pending','gateway_verified','awaiting_evidence','awaiting_offline_review',"
@@ -541,6 +550,7 @@ class PaymentStatusHistory(Base):
     actor_id: Mapped[uuid.UUID | None] = _fk("ams_users.id", nullable=True)
     reason: Mapped[str | None] = mapped_column(Text)
     event_id: Mapped[uuid.UUID | None] = _fk("ams_sap_payment_events.id", nullable=True)
+    finance_request_id: Mapped[uuid.UUID | None] = _fk("ams_sap_finance_requests.id", nullable=True)    # 0064: required for an admin's manual expiry
     at: Mapped[datetime] = _ts()
 
     __table_args__ = (CheckConstraint("actor_type IN ('student','admin','system','gateway','reconciler')", name="ck_sap_history_actor"),)
@@ -656,7 +666,7 @@ DUPLICATE_REVIEW_REASONS = ("duplicate_payment", "obligation_already_paid")
 ATTEMPT_OUTCOMES = ("ok", "unknown_status", "timeout", "connection", "service_error", "rejected", "malformed_response", "not_configured", "error")
 FINDING_KINDS = (
     "gateway_unresolved", "verification_error", "unprocessed_callback", "late_success", "amount_or_reference_mismatch", "duplicate_payment",
-    "manual_review", "verified_unconfirmed", "confirmed_not_admitted",
+    "manual_review", "verified_unconfirmed", "confirmed_not_admitted", "outside_retrieval_window", "manually_expired_unresolved", "refund_unresolved",
 )
 
 
@@ -674,10 +684,11 @@ class GatewayAttempt(Base):
     tries: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     source: Mapped[str] = mapped_column(String(20), nullable=False, default="system")
+    trace_id: Mapped[str | None] = mapped_column(String(40))              # 0062: the unique request id sent to the gateway (BillDesk BD-Traceid)
     attempted_at: Mapped[datetime] = _ts()
 
     __table_args__ = (
-        CheckConstraint("kind IN ('status_query','checkout')", name="ck_sap_attempt_kind"),
+        CheckConstraint("kind IN ('status_query','checkout','refund_create','refund_query')", name="ck_sap_attempt_kind"),
         CheckConstraint("outcome IN ('ok','unknown_status','timeout','connection','service_error','rejected','malformed_response','not_configured','error')", name="ck_sap_attempt_outcome"),
         Index("ix_sap_attempt_payment_at", "payment_id", "attempted_at"),
     )
@@ -717,7 +728,8 @@ class ReconciliationFinding(Base):
 
     __table_args__ = (
         CheckConstraint("kind IN ('gateway_unresolved','verification_error','unprocessed_callback','late_success','amount_or_reference_mismatch',"
-                        "'duplicate_payment','manual_review','verified_unconfirmed','confirmed_not_admitted')", name="ck_sap_finding_kind"),
+                        "'duplicate_payment','manual_review','verified_unconfirmed','confirmed_not_admitted','outside_retrieval_window',"
+                        "'manually_expired_unresolved','refund_unresolved')", name="ck_sap_finding_kind"),
         Index("uq_sap_finding_open", "payment_id", "kind", unique=True, postgresql_where=text("resolved_at IS NULL")),
     )
 
@@ -760,3 +772,135 @@ class AdmissionReopening(Base):
         CheckConstraint("btrim(remark) <> ''", name="ck_sap_reopening_remark"),
         CheckConstraint("previous_status = 'rejected' AND new_status IN ('applied','clearance_approved','awaiting_confirmation')", name="ck_sap_reopening_status"),
     )
+
+
+# ═══ 0061-0064 - Phase 4: Finance & Accounts requests, refunds ═════════════════════════════════════════════════════════
+
+FINANCE_REQUEST_KINDS = ("reopen_clearance", "expiry_confirmation", "cancellation_confirmation")
+FINANCE_REQUEST_STATUSES = ("pending", "approved", "rejected", "withdrawn", "consumed")
+REFUND_STATUSES = ("eligible", "submitting", "succeeded", "failed", "unknown", "withdrawn")
+ACTIVE_REFUND_STATUSES = ("eligible", "submitting", "succeeded", "unknown")
+REFUND_REASONS = ("admission_rejected", "duplicate_payment", "late_success", "other")
+LIVE_OBLIGATION_EXCLUDED = ("cancelled", "refunded")      # an obligation in one of these is history, not the admission's live obligation
+
+
+class FinanceRequest(Base):
+    """A SAP Administrator's request that Finance & Accounts clear (`reopen_clearance`) or confirm (`expiry_confirmation`) a specific action.
+    Bound to the exact payment/admission and its state at request time (`bound`); Finance explicitly approves or rejects (the decision fields are
+    written once and are then immutable); the approved request is CONSUMED exactly once by the action it authorises. The database guard
+    (0064) requires the actors' roles, forbids edits and enforces one open request per subject."""
+    __tablename__ = "ams_sap_finance_requests"
+    id: Mapped[uuid.UUID] = _pk()
+    kind: Mapped[str] = mapped_column(String(30), nullable=False)
+    payment_id: Mapped[uuid.UUID] = _fk("ams_sap_payments.id", index=True)
+    admission_id: Mapped[uuid.UUID | None] = _fk("ams_sap_semester_admissions.id", nullable=True, index=True)
+    requested_by: Mapped[uuid.UUID] = _fk("ams_users.id")
+    requested_at: Mapped[datetime] = _ts()
+    request_remark: Mapped[str] = mapped_column(Text, nullable=False)
+    bound: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    decision: Mapped[str | None] = mapped_column(String(10))
+    decided_by: Mapped[uuid.UUID | None] = _fk("ams_users.id", nullable=True)
+    decided_at: Mapped[datetime | None] = _ts(nullable=True)
+    decision_remark: Mapped[str | None] = mapped_column(Text)
+    consumed_at: Mapped[datetime | None] = _ts(nullable=True)
+    consumed_by: Mapped[uuid.UUID | None] = _fk("ams_users.id", nullable=True)
+    consumed_ref: Mapped[str | None] = mapped_column(String(100))
+    reopen_seq: Mapped[int | None] = mapped_column(Integer)
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('reopen_clearance','expiry_confirmation','cancellation_confirmation')", name="ck_sap_finreq_kind"),
+        CheckConstraint("status IN ('pending','approved','rejected','withdrawn','consumed')", name="ck_sap_finreq_status"),
+        CheckConstraint("btrim(request_remark) <> ''", name="ck_sap_finreq_remark"),
+        CheckConstraint("kind <> 'reopen_clearance' OR admission_id IS NOT NULL", name="ck_sap_finreq_admission"),
+        CheckConstraint("decision IS NULL OR decision IN ('approved','rejected')", name="ck_sap_finreq_decision"),
+        CheckConstraint("(decision IS NULL) = (decided_by IS NULL) AND (decision IS NULL) = (decided_at IS NULL)", name="ck_sap_finreq_decided"),
+        CheckConstraint("status NOT IN ('approved','consumed') OR decision = 'approved'", name="ck_sap_finreq_approved"),
+        CheckConstraint("status <> 'rejected' OR decision = 'rejected'", name="ck_sap_finreq_rejected"),
+        CheckConstraint("(status = 'consumed') = (consumed_at IS NOT NULL)", name="ck_sap_finreq_consumed"),
+        Index("uq_sap_finreq_open_clearance", "admission_id", unique=True, postgresql_where=text("kind = 'reopen_clearance' AND status IN ('pending','approved')")),
+        Index("uq_sap_finreq_open_payment", "payment_id", unique=True, postgresql_where=text("kind IN ('expiry_confirmation','cancellation_confirmation') AND status IN ('pending','approved')")),
+        Index("uq_sap_finreq_reopen_seq", "admission_id", "reopen_seq", unique=True, postgresql_where=text("kind = 'reopen_clearance' AND reopen_seq IS NOT NULL")),
+    )
+
+
+class Refund(Base):
+    """A FULL refund of one online payment, tracked separately: the payment and its admission/obligation relationship are never changed by a
+    refund. SAP Administrator decides eligibility (this row is created `eligible` with a mandatory remark); Finance & Accounts initiates it.
+    `unknown` is an explicit state: an outcome the gateway could not establish is never treated as a failure and blocks any other refund of the
+    same payment (partial unique index) until it is resolved by Retrieve Refund or by Finance's controlled, audited resolution."""
+    __tablename__ = "ams_sap_refunds"
+    id: Mapped[uuid.UUID] = _pk()
+    payment_id: Mapped[uuid.UUID] = _fk("ams_sap_payments.id", index=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="eligible")
+    reason: Mapped[str] = mapped_column(String(30), nullable=False)
+    merc_refund_ref_no: Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
+    gateway_code: Mapped[str] = mapped_column(String(30), nullable=False)
+    is_simulated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    gateway_refund_id: Mapped[str | None] = mapped_column(String(100))
+    gateway_refund_status: Mapped[str | None] = mapped_column(String(30))
+    gateway_refund_date: Mapped[datetime | None] = _ts(nullable=True)
+    eligible_by: Mapped[uuid.UUID] = _fk("ams_users.id")
+    eligible_at: Mapped[datetime] = _ts()
+    eligible_remark: Mapped[str] = mapped_column(Text, nullable=False)
+    initiated_by: Mapped[uuid.UUID | None] = _fk("ams_users.id", nullable=True)
+    initiated_at: Mapped[datetime | None] = _ts(nullable=True)
+    completed_at: Mapped[datetime | None] = _ts(nullable=True)
+    last_checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    next_check_at: Mapped[datetime | None] = _ts(nullable=True)
+    resolved_by: Mapped[uuid.UUID | None] = _fk("ams_users.id", nullable=True)
+    resolved_at: Mapped[datetime | None] = _ts(nullable=True)
+    resolution: Mapped[str | None] = mapped_column(String(30))
+    resolution_remark: Mapped[str | None] = mapped_column(Text)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = _ts()
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now, onupdate=_now)
+
+    __table_args__ = (
+        CheckConstraint("status IN ('eligible','submitting','succeeded','failed','unknown','withdrawn')", name="ck_sap_refund_status"),
+        CheckConstraint("reason IN ('admission_rejected','duplicate_payment','late_success','other')", name="ck_sap_refund_reason"),
+        CheckConstraint("amount > 0 AND currency = 'INR'", name="ck_sap_refund_amount"),
+        CheckConstraint("btrim(eligible_remark) <> ''", name="ck_sap_refund_remark"),
+        CheckConstraint("merc_refund_ref_no ~ '^[A-Za-z0-9_:-]{1,100}$'", name="ck_sap_refund_ref"),
+        CheckConstraint("resolution IS NULL OR resolution IN ('confirmed_refunded','confirmed_not_created')", name="ck_sap_refund_resolution"),
+        CheckConstraint("(resolution IS NULL) = (resolved_by IS NULL) AND (resolution IS NULL) = (resolved_at IS NULL)", name="ck_sap_refund_resolved"),
+        CheckConstraint("resolution IS NULL OR (resolution_remark IS NOT NULL AND btrim(resolution_remark) <> '')", name="ck_sap_refund_resolution_remark"),
+        Index("uq_sap_refund_one_active", "payment_id", unique=True, postgresql_where=text("status IN ('eligible','submitting','succeeded','unknown')")),
+        Index("ix_sap_refund_status_next", "status", "next_check_at"),
+    )
+
+
+class RefundDecision(Base):
+    """APPEND-ONLY SAP Administrator decision about a payment's refund eligibility (eligible / ineligible / withdrawn), with the mandatory remark."""
+    __tablename__ = "ams_sap_refund_decisions"
+    id: Mapped[uuid.UUID] = _pk()
+    payment_id: Mapped[uuid.UUID] = _fk("ams_sap_payments.id", index=True)
+    refund_id: Mapped[uuid.UUID | None] = _fk("ams_sap_refunds.id", nullable=True)
+    decision: Mapped[str] = mapped_column(String(15), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(30))
+    remark: Mapped[str] = mapped_column(Text, nullable=False)
+    decided_by: Mapped[uuid.UUID] = _fk("ams_users.id")
+    decided_at: Mapped[datetime] = _ts()
+
+    __table_args__ = (
+        CheckConstraint("decision IN ('eligible','ineligible','withdrawn')", name="ck_sap_refund_decision"),
+        CheckConstraint("btrim(remark) <> ''", name="ck_sap_refund_decision_remark"),
+    )
+
+
+class RefundHistory(Base):
+    """APPEND-ONLY history of every refund state transition."""
+    __tablename__ = "ams_sap_refund_history"
+    id: Mapped[uuid.UUID] = _pk()
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(), nullable=False, unique=True)
+    refund_id: Mapped[uuid.UUID] = _fk("ams_sap_refunds.id", index=True)
+    from_status: Mapped[str | None] = mapped_column(String(20))
+    to_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    actor_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    actor_id: Mapped[uuid.UUID | None] = _fk("ams_users.id", nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text)
+    at: Mapped[datetime] = _ts()
+
+    __table_args__ = (CheckConstraint("actor_type IN ('admin','finance','system','reconciler','gateway')", name="ck_sap_refund_history_actor"),)

@@ -34,7 +34,7 @@ interface ProgramOpt { id: string; name: string; code: string; level: string; }
 // Students are not managed here (see the Students page), so they are not a role option.
 // External Examiner accounts are never manually created/edited through this generic form
 // either — they are provisioned automatically (see external-examiners/page.tsx's VC selection).
-const ROLE_OPTIONS = Object.keys(ROLES).filter((r) => r !== "student" && r !== "external_examiner" && r !== "sap_admin");
+const ROLE_OPTIONS = Object.keys(ROLES).filter((r) => r !== "student" && r !== "external_examiner" && r !== "sap_admin" && r !== "sap_finance");
 const TITLES = ["Dr.", "Mr", "Mrs", "Miss"];
 const GENDERS = ["Male", "Female", "Other"];
 const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"];
@@ -105,6 +105,7 @@ export default function UsersPage() {
   // the Super Admin-only POST /auth/users/{id}/roles/replace. The backend enforces every rule; this only surfaces it.
   const [sapUser, setSapUser] = useState<User | null>(null);
   const [sapTarget, setSapTarget] = useState("faculty");
+  const [sapEnter, setSapEnter] = useState("sap_admin");
   const [sapDept, setSapDept] = useState("");
   const [sapReason, setSapReason] = useState("");
 
@@ -237,8 +238,8 @@ export default function UsersPage() {
 
   const sapRoles = Array.from(new Set((sapUser?.assigned_role_assignments ?? []).map((a) => a.role)));
   const sapFromRole = sapRoles.length === 1 ? sapRoles[0] : null;
-  const sapLeaving = sapFromRole === "sap_admin";
-  const sapToRole = sapLeaving ? sapTarget : "sap_admin";
+  const sapLeaving = sapFromRole === "sap_admin" || sapFromRole === "sap_finance";
+  const sapToRole = sapLeaving ? sapTarget : sapEnter;
   const replaceRole = useMutation({
     mutationFn: () => api.post(`/auth/users/${sapUser?.id}/roles/replace`, {
       from_role: sapFromRole, to_role: sapToRole,
@@ -246,7 +247,7 @@ export default function UsersPage() {
       ...(sapReason.trim() ? { reason: sapReason.trim() } : {}),
     }),
     onSuccess: () => {
-      toast.success(sapLeaving ? "Account converted from SAP Administrator." : "Account converted to SAP Administrator.");
+      toast.success(sapLeaving ? "Account converted from its SAP role." : "Account converted to a SAP role.");
       qc.invalidateQueries({ queryKey: ["ams-users"] });
       setSapUser(null); setSapReason(""); setSapDept("");
     },
@@ -580,20 +581,28 @@ export default function UsersPage() {
       {sapUser && (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6">
-            <h3 className="text-xl font-bold mb-1">SAP Administrator role</h3>
+            <h3 className="text-xl font-bold mb-1">SAP role (Administrator / Finance &amp; Accounts)</h3>
             <p className="text-sm text-gray-600 mb-4">{sapUser.full_name} — {sapUser.email}</p>
             {!sapFromRole ? (
               <p className="text-base text-gray-800">
-                This account holds {sapRoles.length === 0 ? "no assigned role" : "several roles"}. SAP Administrator is exclusive: remove the extra roles in
+                This account holds {sapRoles.length === 0 ? "no assigned role" : "several roles"}. SAP Administrator and Finance &amp; Accounts are exclusive: remove the extra roles in
                 &ldquo;Assigned Roles&rdquo; first so that exactly one remains, then convert it here.
               </p>
             ) : (
               <div className="space-y-3">
                 <p className="text-base text-gray-800">
                   {sapLeaving
-                    ? "Convert this account from SAP Administrator to:"
-                    : `Convert this account from ${ROLES[sapFromRole as keyof typeof ROLES] ?? sapFromRole} to SAP Administrator. Its current role is replaced, and its AMS sessions are signed out.`}
+                    ? `Convert this account from ${ROLES[sapFromRole as keyof typeof ROLES] ?? sapFromRole} to:`
+                    : `Convert this account from ${ROLES[sapFromRole as keyof typeof ROLES] ?? sapFromRole} to the SAP role below. Its current role is replaced, and its AMS sessions are signed out.`}
                 </p>
+                {!sapLeaving && (
+                  <>
+                    <select value={sapEnter} onChange={(e) => setSapEnter(e.target.value)} className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base">
+                      <option value="sap_admin">SAP Administrator</option>
+                      <option value="sap_finance">Finance &amp; Accounts (only one account can hold this role)</option>
+                    </select>
+                  </>
+                )}
                 {sapLeaving && (
                   <>
                     <select value={sapTarget} onChange={(e) => setSapTarget(e.target.value)} className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base">
@@ -688,7 +697,7 @@ export default function UsersPage() {
                           className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"><ShieldCheck size={16} /></button>
                         <button
                           onClick={() => { setSapUser(u); setSapTarget("faculty"); setSapDept(""); setSapReason(""); }}
-                          title="SAP Administrator role"
+                          title="SAP roles (Administrator / Finance & Accounts)"
                           className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"><Repeat size={16} /></button>
                       </div>
                     </td>

@@ -210,4 +210,54 @@ const sapFiles = [
   ok("Users page: narrow SAP Administrator conversion action over POST /auth/users/{id}/roles/replace");
 }
 
+{ // SAP Phase 4 — the Finance & Accounts portal is a third, fully separate portal
+  const financeUser = { id: "f", email: "f@x", full_name: "F", portal: "finance", must_change_password: false };
+  const shared = memory();
+  const fin = createSapSessionStore("finance", logic.SAP_STORAGE_KEYS.finance, shared.storage);
+  const adm = createSapSessionStore("admin", logic.SAP_STORAGE_KEYS.admin, shared.storage);
+  assert.equal(new Set(Object.values(logic.SAP_STORAGE_KEYS)).size, 3, "three distinct storage keys");
+  assert.equal(logic.SAP_STORAGE_KEYS.finance, "sap-finance-auth");
+  fin.getState().setAuth(financeUser, "fa", "fr");
+  assert.equal(adm.getState().access_token, null, "a Finance sign-in never touches the Administrator store");
+  assert.deepEqual(logic.SAP_PATHS.finance, { login: "/sap/finance/login", home: "/sap/finance", changePassword: "/sap/finance/change-password" });
+  // a Finance session never renders another portal's pages, and vice-versa
+  for (const portal of ["admin", "student"]) {
+    const d = logic.guardDecision({ portal, mounted: true, user: financeUser, accessToken: "x", pathname: logic.SAP_PATHS[portal].home });
+    assert.deepEqual(d, { action: "redirect", to: logic.SAP_PATHS[portal].login, clear: true }, `${portal} portal rejects a Finance session`);
+  }
+  assert.deepEqual(logic.guardDecision({ portal: "finance", mounted: true, user: adminUser, accessToken: "x", pathname: "/sap/finance" }), { action: "redirect", to: "/sap/finance/login", clear: true });
+  assert.equal(logic.isSapAuthEntry("/sap/auth/finance/login"), true, "Finance login is never silently retried");
+  // a hand-edited storage value of the wrong portal is never rehydrated
+  assert.deepEqual([...shared.m.keys()], ["sap-finance-auth"], "only the Finance key was written");
+  const bad = memory(); bad.storage.setItem(logic.SAP_STORAGE_KEYS.finance, JSON.stringify({ state: { user: adminUser, access_token: "t", refresh_token: "r" }, version: 0 }));
+  assert.equal(createSapSessionStore("finance", logic.SAP_STORAGE_KEYS.finance, bad.storage).getState().user, null);
+  // source-level guarantees
+  const api = read("services", "sap-api.ts");
+  assert.ok(/sapFinanceApi = createSapClient\("finance", useSapFinanceStore\)/.test(api));
+  assert.ok(/finance: \{ store: useSapFinanceStore, api: sapFinanceApi/.test(read("lib", "sap", "portals.ts")));
+  for (const p of [["app", "sap", "finance", "login", "page.tsx"], ["app", "sap", "finance", "(portal)", "layout.tsx"], ["app", "sap", "finance", "(portal)", "page.tsx"],
+    ["app", "sap", "finance", "(portal)", "change-password", "page.tsx"], ["app", "sap", "finance", "(portal)", "requests", "page.tsx"],
+    ["app", "sap", "finance", "(portal)", "refunds", "page.tsx"], ["app", "sap", "finance", "(portal)", "payments", "page.tsx"]]) assert.ok(exists(...p), `missing ${p.join("/")}`);
+  assert.ok(/portal="finance"/.test(read("app", "sap", "finance", "(portal)", "layout.tsx")) && /portal="finance"/.test(read("app", "sap", "finance", "login", "page.tsx")));
+  // Finance pages use only the Finance client and /sap/finance/** ; there is no amount input and no administration function in them
+  for (const f of ["page.tsx", "requests/page.tsx", "refunds/page.tsx", "payments/page.tsx"]) {
+    const src = read("app", "sap", "finance", "(portal)", ...f.split("/"));
+    assert.ok(/SAP_PORTALS\.finance/.test(src) && !/SAP_PORTALS\.(admin|student)/.test(src), `${f} uses only the Finance client`);
+    assert.ok(!/\/sap\/(admin|student)\//.test(src), `${f} calls only /sap/finance/**`);
+    assert.ok(!/type="number"|name="amount"|refund_amount/.test(src), `${f} has no amount input (refunds are always full)`);
+  }
+  const reqPage = read("app", "sap", "finance", "(portal)", "requests", "page.tsx");
+  assert.ok(/api\.get\(`\/sap\/finance\/requests\/\$\{id\}`\)/.test(reqPage), "the decision screen loads the request DETAIL endpoint");
+  for (const t of ["Fee lines", "Payment history", "Gateway verification", "Refunds", "Programme / batch / term", "clearance:"]) assert.ok(reqPage.includes(t), `the decision screen shows: ${t}`);
+  assert.ok(!/\/files\/|download/i.test(reqPage), "no clearance file or evidence download in the Finance decision screen");
+  const refunds = read("app", "sap", "finance", "(portal)", "refunds", "page.tsx");
+  assert.ok(/verified_with_gateway_provider: attested/.test(refunds) && /disabled=\{!remark\.trim\(\) \|\| !attested/.test(refunds), "manual resolution needs a remark and an attestation");
+  assert.ok(!/retry/i.test(refunds.replace(/will \*\*not\*\* be sent again|will <strong>not<\/strong> be sent again/g, "")), "no automatic retry of Create Refund in the UI");
+  // the Users page can convert an account to / from the Finance role, and never offers it as a plain extra role
+  const users = read("app", "(app)", "users", "page.tsx");
+  assert.ok(/value="sap_finance"/.test(users) && /r !== "sap_finance"/.test(users), "Finance role is assigned by conversion only");
+  assert.ok(/sap_finance: "Finance & Accounts \(SAP\)"/.test(read("lib", "utils.ts")));
+  ok("Finance portal: own storage key, store, client and guard; wrong-portal sessions rejected; full refunds only; attested manual resolution; role by conversion only");
+}
+
 console.log(`OK: SAP portal isolation (${n} groups of checks)`);

@@ -26,11 +26,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.user import User, UserRole, UserRoleAssignment
 
-# The message the database guard raises (see migration 0052); used to recognise it on an IntegrityError.
+# The SAP-exclusive roles: a user holding one of them holds NO other role (legacy `User.role` or any assignment).
+SAP_EXCLUSIVE_ROLES = frozenset({UserRole.SAP_ADMIN, UserRole.SAP_FINANCE})
+_DISPLAY = {UserRole.SAP_ADMIN: "SAP Administrator", UserRole.SAP_FINANCE: "Finance & Accounts"}
+
+# The messages the database guard raises (migrations 0052 / 0061); used to recognise them on an IntegrityError.
 DB_EXCLUSIVITY_MARKER = "SAP_ADMIN is exclusive"
+DB_EXCLUSIVITY_MARKERS = ("SAP_ADMIN is exclusive", "SAP_FINANCE is exclusive")
 
 _EXCLUSIVE_HINT = (
-    "SAP Administrator is an exclusive role and cannot be combined with any other role. "
+    "SAP Administrator and Finance & Accounts are exclusive roles and cannot be combined with any other role. "
     "Use the replace-role operation to convert the account."
 )
 
@@ -55,18 +60,21 @@ async def lock_and_get_held_roles(db: AsyncSession, user_id: UUID) -> set[UserRo
 
 def check_compatible(held: set[UserRole], new_role: UserRole) -> None:
     """Pure rule check against an already-fetched role set. Raises a 409 for a conflicting grant."""
-    if new_role == UserRole.SAP_ADMIN:
-        others = held - {UserRole.SAP_ADMIN}
+    if new_role in SAP_EXCLUSIVE_ROLES:
+        others = held - {new_role}
         if others:
             raise HTTPException(
                 status_code=409,
-                detail=f"Cannot assign SAP Administrator: this user already holds other roles ({_names(others)}). {_EXCLUSIVE_HINT}",
+                detail=f"Cannot assign {_DISPLAY[new_role]}: this user already holds other roles ({_names(others)}). {_EXCLUSIVE_HINT}",
             )
-    elif UserRole.SAP_ADMIN in held:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Cannot assign {new_role.value}: this user is an SAP Administrator. {_EXCLUSIVE_HINT}",
-        )
+    else:
+        exclusive = held & SAP_EXCLUSIVE_ROLES
+        if exclusive:
+            name = _DISPLAY[sorted(exclusive, key=lambda r: r.value)[0]]
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot assign {new_role.value}: this user is a {name}. {_EXCLUSIVE_HINT}",
+            )
 
 
 async def assert_role_compatible(db: AsyncSession, user_id: UUID, new_role: UserRole) -> set[UserRole]:
@@ -78,5 +86,6 @@ async def assert_role_compatible(db: AsyncSession, user_id: UUID, new_role: User
 
 
 def is_exclusivity_violation(exc: IntegrityError) -> bool:
-    """True when an IntegrityError came from the database exclusivity guard (migration 0052)."""
-    return DB_EXCLUSIVITY_MARKER in str(getattr(exc, "orig", exc))
+    """True when an IntegrityError came from the database exclusivity guard (migrations 0052 / 0061)."""
+    text = str(getattr(exc, "orig", exc))
+    return any(m in text for m in DB_EXCLUSIVITY_MARKERS)

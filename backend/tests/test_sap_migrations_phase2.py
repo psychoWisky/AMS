@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.config import settings
 from app.db.base import Base
 
-HEAD, BASE = "0060_sap_phase3_reconciliation", "0052_sap_security_spine"
+HEAD, BASE = "0065_sap_payment_close_guard", "0052_sap_security_spine"
 
 
 def alembic(*args, **env) -> subprocess.CompletedProcess:
@@ -46,7 +46,7 @@ async def t_loopback_database_and_clean_precondition():
     assert all(a[4][0] in ("127.0.0.1", "::1") for a in socket.getaddrinfo(u.hostname, u.port)), "not a loopback database"
     assert await rev() == HEAD
     inv = await inventory()
-    assert inv["tables"] == 32 and inv["functions"] == 21 and inv["triggers"] >= 26, inv
+    assert inv["tables"] == 36 and inv["functions"] == 28 and inv["triggers"] >= 50, inv
     assert await H.scalar("select sum(c) from (select count(*) c from ams_sap_payments union all select count(*) from ams_sap_semester_admissions union all select count(*) from ams_sap_student_profiles) x") == 0, "SAP tables must be empty for the empty-schema downgrade"
 
 
@@ -57,11 +57,11 @@ async def t_downgrade_to_0052_then_upgrade_again():
     assert await rev() == BASE and await inventory() == {"tables": 0, "triggers": 0, "functions": 0}
     assert await H.scalar("select count(*) from ams_users") == users, "AMS data untouched"
     assert await H.scalar("select count(*) from information_schema.columns where table_name = 'ams_refresh_tokens' and column_name = 'scope'") == 1, "Phase 1 objects intact"
-    r = alembic("upgrade", "head")
+    r = alembic("upgrade", HEAD)
     assert r.returncode == 0, r.stderr[-500:]
     assert await rev() == HEAD
     inv = await inventory()
-    assert inv["tables"] == 32 and inv["functions"] == 21 and inv["triggers"] >= 26, inv
+    assert inv["tables"] == 36 and inv["functions"] == 28 and inv["triggers"] >= 50, inv
 
 
 async def t_0059_downgrade_and_upgrade_roundtrip():
@@ -71,7 +71,7 @@ async def t_0059_downgrade_and_upgrade_roundtrip():
     assert await H.scalar("select count(*) from pg_tables where tablename = 'ams_sap_environment'") == 0
     assert await H.scalar("select count(*) from pg_proc where proname in ('sap_env_allows_simulator', 'sap_environment_guard')") == 0
     assert "sap.environment" in await H.scalar("select prosrc from pg_proc where proname = 'sap_payment_guard'"), "0058 guard text restored"
-    r = alembic("upgrade", "head")
+    r = alembic("upgrade", HEAD)
     assert r.returncode == 0, r.stderr[-500:]
     assert await rev() == HEAD
     assert await H.scalar("select value from ams_sap_environment") == settings.ENVIRONMENT, "the marker records the environment the migration ran in"
@@ -79,9 +79,9 @@ async def t_0059_downgrade_and_upgrade_roundtrip():
     # the migration refuses to run with an invalid environment (fail closed) — checked in a subprocess so this process is unaffected
     r = alembic("downgrade", "0058_sap_integrity_triggers")
     assert r.returncode == 0
-    r = alembic("upgrade", "head", ENVIRONMENT="bogus")
+    r = alembic("upgrade", HEAD, ENVIRONMENT="bogus")
     assert r.returncode != 0 and await rev() == "0058_sap_integrity_triggers", (r.stderr or r.stdout)[-300:]
-    r = alembic("upgrade", "head")
+    r = alembic("upgrade", HEAD)
     assert r.returncode == 0 and await rev() == HEAD
 
 
@@ -126,7 +126,7 @@ async def t_downgrade_is_refused_over_populated_financial_data():
     assert r.returncode != 0 and "Refusing to downgrade: ams_sap_payment" in (r.stdout + r.stderr), (r.stdout + r.stderr)[-600:]
     assert await rev() == HEAD, "the failed downgrade was rolled back as a whole"
     inv = await inventory()
-    assert inv["tables"] == 32 and inv["triggers"] >= 26, "tables and the integrity triggers are still in place"
+    assert inv["tables"] == 36 and inv["triggers"] >= 49, "tables and the integrity triggers are still in place"
     r = alembic("downgrade", "0053_sap_academic_foundations")
     assert r.returncode != 0 and await rev() == HEAD
     r = alembic("downgrade", BASE)
