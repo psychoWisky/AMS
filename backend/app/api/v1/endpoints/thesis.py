@@ -30,7 +30,6 @@ import logging
 import os
 import re
 import secrets
-import string
 import urllib.parse
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -48,10 +47,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
 
-from app.api.v1.endpoints.synopsis import UNIVERSITY_NAME
+from app.api.v1.endpoints.synopsis import UNIVERSITY_NAME, _ADVISORY_LABELS, _ADVISORY_ORDER
 from app.core.config import settings
 from app.core.dependencies import get_current_user, require_roles, require_incharge_academic_cell
-from app.core.email import send_email
 from app.core.student_scope import (
     resolve_student_department_id, INCHARGE_SCOPE_ROLES, incharge_scopes_held,
     incharge_can_access_program, resolve_student_program,
@@ -66,7 +64,7 @@ from app.models.thesis import (
     SYSTEM_GENERATED_DOCUMENT_TYPES, THESIS_DOCUMENT_TYPES,
     FinalCertificate, FinalCertificateSignature,
     Thesis, ThesisApprovalCycle, ThesisApprovalStage, ThesisDocument, ThesisExternalEvaluation,
-    ThesisSeminarCertificate, ThesisSeminarCertificateSignature, ThesisSignature,
+    ThesisSeminarCertificate, ThesisSeminarCertificateSignature,
 )
 from app.models.user import Department, Program, User, UserRole
 from app.utils.pdf import ChromiumRenderFailed, ChromiumUnavailable, get_logo_data_uri, render_html_documents
@@ -78,10 +76,13 @@ router = APIRouter(prefix="/thesis", tags=["Initial Thesis"])
 _PG_PHD_LEVELS = ("PG", "PhD")
 _EDITABLE_STATUSES = ("draft", "reverted")
 _APPROVER_ROLES = (UserRole.FACULTY, UserRole.HOD, UserRole.LIBRARIAN, *INCHARGE_SCOPE_ROLES, UserRole.DPGS)
-_SIGNATORY_STAGES = ("major_advisor", "hod", "librarian", "dpgs", "dpgs_final")  # OTP-verified; incharge_academic_cell is workflow-only
-_REVERTIBLE_STAGES = ("major_advisor", "hod", "librarian", "incharge_academic_cell", "dpgs")  # dpgs_final has no revert path this phase
+# Every approval is a plain confirmed action (no email OTP) since 2026-11-27.
+_REVERTIBLE_STAGES = ("committee_member", "major_advisor", "hod", "librarian", "incharge_academic_cell", "dpgs")  # dpgs_final has no revert path this phase
+_COMMITTEE_ACTING_ROLES = (UserRole.FACULTY, UserRole.HOD)
+_OVERSIGHT_ROLES = (UserRole.SUPER_ADMIN, UserRole.VICE_CHANCELLOR)  # read-only Thesis list/detail
 
 _PHASE_FOR_STAGE = {
+    "committee_member": "committee_pending",
     "major_advisor": "major_advisor_pending",
     "hod": "hod_pending",
     "librarian": "librarian_pending",
@@ -91,6 +92,7 @@ _PHASE_FOR_STAGE = {
 }
 _STATUS_LABELS = {
     "draft": "Draft",
+    "committee_pending": "Advisory Committee Approval Pending",
     "major_advisor_pending": "Major Advisor Approval Pending",
     "hod_pending": "HOD Approval Pending",
     "librarian_pending": "Library Approval Pending",
@@ -110,7 +112,7 @@ _STAGE_ROLE_LABELS = {
 }
 _ROLE_DISPLAY = {
     "faculty": "Faculty", "hod": "HOD", "librarian": "Librarian",
-    "dpgs": "DPGS", "super_admin": "Super Admin",
+    "dpgs": "DPGS", "super_admin": "Super Admin", "vice_chancellor": "Vice Chancellor",
     # Incharge Academic Cell scope-split task (this revision) — see
     # synopsis.py's identical dict for why all 4 scoped values map here.
     "incharge_academic_cell_pg_veterinary": "Incharge Academic Cell",
@@ -133,13 +135,13 @@ _EXAMINER_DOCUMENT_TYPES = {"thesis_file", "plagiarism_student_report", "plagiar
 # `inspect_pdf`/`InvalidPdf` infrastructure Migration/Progress Report already use — never by
 # filename/extension alone). Every other student document type not listed here (currently only
 # `plagiarism_student_report`) keeps the original, unrelated .docx validation this phase.
-_PDF_DOCUMENT_TYPES = {"payment_receipt", "seminar_proceedings", "clearance", "declaration_annexure1", "pg05a", "pg05b"}
+# 0066: the student's plagiarism report is PDF; thesis_file is .docx for Initial and PDF for Final (`_is_pdf_type`).
+_PDF_DOCUMENT_TYPES = {"payment_receipt", "seminar_proceedings", "clearance", "declaration_annexure1", "pg05a", "pg05b", "plagiarism_student_report"}
 
 _MAX_BYTES = settings.MAX_FILE_SIZE_MB * 1024 * 1024
 _STORED_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(docx|pdf)$")
 _ALLOWED_DOCX_CONTENT_TYPES = {"", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/octet-stream"}
 _ALLOWED_PDF_CONTENT_TYPES = {"", "application/pdf", "application/x-pdf", "application/octet-stream"}
-_OTP_TTL_MINUTES = 10
 _TEMPLATES_DIR = Path(__file__).resolve().parents[3] / "templates"
 _IST = timezone(timedelta(hours=5, minutes=30))
 _jinja_env = None
@@ -167,10 +169,6 @@ def _name_designation(u: Optional[User]) -> str:
     return f"{u.full_name} ({u.designation})" if u.designation else u.full_name
 
 
-def _is_dev_environment() -> bool:
-    return settings.ENVIRONMENT == "development"
-
-
 # ── Schemas ───────────────────────────────────────────────────────────────────
 
 class ThesisCreateIn(BaseModel):
@@ -188,11 +186,13 @@ class ThesisUpdate(BaseModel):
 class LibraryPlagiarismIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     plagiarism_library_percent: float
+    library_software_name: str
+    library_word_count: int
 
 
 class ApproveIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    otp: Optional[str] = None
+    otp: Optional[str] = None   # ignored — OTP approval removed 2026-11-27; accepted so older clients don't get 422
 
 
 class RevertIn(BaseModel):
@@ -206,7 +206,7 @@ _LOAD_OPTIONS = (
     selectinload(Thesis.student).selectinload(User.program),
     selectinload(Thesis.student).selectinload(User.department),
     selectinload(Thesis.student).selectinload(User.college),
-    selectinload(Thesis.documents),
+    selectinload(Thesis.documents).selectinload(ThesisDocument.uploader),   # `_document_dict` reads uploader
     selectinload(Thesis.cycles).selectinload(ThesisApprovalCycle.stages).selectinload(ThesisApprovalStage.assignee),
     selectinload(Thesis.cycles).selectinload(ThesisApprovalCycle.stages).selectinload(ThesisApprovalStage.approver),
     selectinload(Thesis.cycles).selectinload(ThesisApprovalCycle.stages).selectinload(ThesisApprovalStage.committee_member),
@@ -313,18 +313,22 @@ async def _validate_pdf_upload(upload: UploadFile) -> tuple[bytes, str]:
     return data, hashlib.sha256(data).hexdigest()
 
 
-async def _validate_upload_for_type(document_type: str, upload: UploadFile) -> tuple[bytes, str, str]:
+def _is_pdf_type(document_type: str, thesis_type: str) -> bool:
+    return document_type in _PDF_DOCUMENT_TYPES or (document_type == "thesis_file" and thesis_type == "final")
+
+
+async def _validate_upload_for_type(document_type: str, thesis_type: str, upload: UploadFile) -> tuple[bytes, str, str]:
     """Dispatches to the correct validator by document type and returns
     (bytes, sha256, content_type) so callers never have to re-derive the stored content type."""
-    if document_type in _PDF_DOCUMENT_TYPES:
+    if _is_pdf_type(document_type, thesis_type):
         data, digest = await _validate_pdf_upload(upload)
         return data, digest, "application/pdf"
     data, digest = await _validate_docx_upload(upload)
     return data, digest, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
-def _stored_ext_for(document_type: str) -> str:
-    return "pdf" if document_type in _PDF_DOCUMENT_TYPES or document_type in SYSTEM_GENERATED_DOCUMENT_TYPES else "docx"
+def _stored_ext_for(document_type: str, thesis_type: str) -> str:
+    return "pdf" if _is_pdf_type(document_type, thesis_type) or document_type in SYSTEM_GENERATED_DOCUMENT_TYPES else "docx"
 
 
 # ── Generated-document rendering (Playwright/Chromium — Section 6/15/18 of the confirmed
@@ -386,7 +390,7 @@ async def _store_generated_pdf(
     doc = ThesisDocument(
         thesis_id=t.id, document_type=document_type, version_number=next_version,
         original_filename=f"{document_type}.pdf", stored_filename=stored_name, content_type="application/pdf",
-        size_bytes=len(pdf_bytes), sha256=hashlib.sha256(pdf_bytes).hexdigest(), is_confidential=False,
+        size_bytes=len(pdf_bytes), sha256=hashlib.sha256(pdf_bytes).hexdigest(), is_confidential=document_type in CONFIDENTIAL_DOCUMENT_TYPES,
         uploaded_by=user_id, cycle_id=cycle_id,
     )
     db.add(doc)
@@ -512,6 +516,10 @@ async def _authorize_view(t: Thesis, user: User, db: AsyncSession) -> None:
     role = user.active_role
     if role == UserRole.SUPER_ADMIN:
         return
+    if role == UserRole.VICE_CHANCELLOR:
+        if t.status == "draft":
+            raise _not_found()
+        return
     if role == UserRole.STUDENT:
         if t.student_id == user.id:
             return
@@ -590,11 +598,11 @@ async def _find_my_stage(t: Thesis, user: User, db: AsyncSession) -> Optional[Th
     for stage in cycle.stages:
         if stage.status != "pending" or _PHASE_FOR_STAGE.get(stage.stage_type) != t.status:
             continue
-        if stage.stage_type == "major_advisor":
-            if user.active_role not in (UserRole.FACULTY, UserRole.HOD):
+        if stage.stage_type in ("major_advisor", "committee_member"):
+            if user.active_role not in _COMMITTEE_ACTING_ROLES:
                 continue
             member = stage.committee_member
-            if not member or member.faculty_id != user.id or member.role != "major_advisor":
+            if not member or member.faculty_id != user.id or (member.role == "major_advisor") != (stage.stage_type == "major_advisor"):
                 continue
             if committee_id is None:
                 committee_id = await _committee_id(t.student_id, db)
@@ -651,15 +659,14 @@ def _stage_dict(stage: ThesisApprovalStage, dept_names: dict) -> dict:
         "acted_role": _ROLE_DISPLAY.get(stage.acted_role or "", stage.acted_role),
         "acted_department": dept_names.get(stage.acted_department_id),
         "acted_at": _iso(stage.acted_at), "remark": stage.remark,
-        "requires_otp": stage.stage_type in _SIGNATORY_STAGES,
     }
 
 
-def _signature_row(cycle: Optional[ThesisApprovalCycle], stage_type: str, label: str) -> dict:
+def _signature_row(cycle: Optional[ThesisApprovalCycle], stage_type: str, label: str, done: str = "Signed") -> dict:
     stage = next((st for st in cycle.stages if st.stage_type == stage_type), None) if cycle else None
     return {
         "role_label": label,
-        "status": "Signed" if (stage and stage.status == "approved") else "Pending",
+        "status": done if (stage and stage.status == "approved") else "Pending",
         "acted_at": _iso(stage.acted_at) if stage else None,
     }
 
@@ -673,12 +680,17 @@ def _signature_table(t: Thesis, cycle: Optional[ThesisApprovalCycle]) -> list[di
     `submitted_at`. DPGS's SECOND, later action (approving the external evaluation) is
     tracked as its own `dpgs_final` stage for audit history, but is deliberately NOT a
     7th row here — it is not part of the business form's confirmed table."""
+    committee = [
+        {"role_label": st.role_label, "status": "Approved" if st.status == "approved" else "Pending", "acted_at": _iso(st.acted_at)}
+        for st in (cycle.stages if cycle else []) if st.stage_type == "committee_member"
+    ]
     return [
         {"role_label": "Student Signature", "status": "Signed" if (cycle and cycle.submitted_at) else "Pending",
          "acted_at": _iso(cycle.submitted_at) if cycle else None},
+        *committee,
         _signature_row(cycle, "major_advisor", "Major Advisor"),
         _signature_row(cycle, "hod", "HOD"),
-        _signature_row(cycle, "librarian", "Chief Librarian"),
+        _signature_row(cycle, "librarian", "Chief Librarian", done="Approved"),  # no OTP since 0066
         _signature_row(cycle, "incharge_academic_cell", "Incharge Academic Cell"),
         _signature_row(cycle, "dpgs", "DPGS"),
     ]
@@ -793,7 +805,10 @@ async def _thesis_dict(t: Thesis, viewer: User, db: AsyncSession) -> dict:
         "plagiarism_student_percent": t.plagiarism_student_percent,
         "plagiarism_software_name": t.plagiarism_software_name,
         "plagiarism_library_percent": t.plagiarism_library_percent,
-        "abstract": t.abstract if not is_examiner else None,
+        "library_software_name": t.library_software_name,
+        "library_word_count": t.library_word_count,
+        # Initial Thesis has no abstract (0066).
+        "abstract": t.abstract if (is_final and not is_examiner) else None,
         "documents": documents,
         "pg25": _pg25_summary(cert) if not is_final else None,
         "pg25a": _final_cert_summary(pg25a_cert) if is_final else None,
@@ -802,7 +817,7 @@ async def _thesis_dict(t: Thesis, viewer: User, db: AsyncSession) -> dict:
         "can_edit": viewer.active_role == UserRole.STUDENT and t.student_id == viewer.id and t.status in _EDITABLE_STATUSES,
         "revert_info": revert_info,
         "my_pending_stage": (
-            {"stage_type": my_stage.stage_type, "role_label": my_stage.role_label, "requires_otp": my_stage.stage_type in _SIGNATORY_STAGES}
+            {"stage_type": my_stage.stage_type, "role_label": my_stage.role_label}
             if my_stage else None
         ),
         "my_evaluation": _evaluation_row(my_evaluation) if my_evaluation else None,
@@ -920,13 +935,13 @@ async def list_pending_approvals(db: AsyncSession = Depends(get_db), user: User 
     """"My Thesis approvals" inbox — every Thesis whose CURRENT stage the caller (in their
     active session role) can act on."""
     ids: set[UUID] = set()
-    if user.active_role == UserRole.FACULTY:
+    if user.active_role in _COMMITTEE_ACTING_ROLES:
         ids.update((await db.execute(
             select(Thesis.id)
             .join(ThesisApprovalCycle, ThesisApprovalCycle.thesis_id == Thesis.id)
             .join(ThesisApprovalStage, ThesisApprovalStage.cycle_id == ThesisApprovalCycle.id)
             .where(ThesisApprovalCycle.status == "active", ThesisApprovalStage.status == "pending",
-                   ThesisApprovalStage.stage_type == "major_advisor", ThesisApprovalStage.assignee_id == user.id)
+                   ThesisApprovalStage.stage_type.in_(("committee_member", "major_advisor")), ThesisApprovalStage.assignee_id == user.id)
         )).scalars().all())
     phase = {
         UserRole.HOD: "hod_pending", UserRole.LIBRARIAN: "librarian_pending",
@@ -951,15 +966,31 @@ async def list_pending_approvals(db: AsyncSession = Depends(get_db), user: User 
             continue
         cycle = _active_cycle(t)
         rows.append({
-            "thesis_id": str(t.id), "student_name": t.student.full_name, "student_roll": t.student.student_roll,
+            "thesis_id": str(t.id), "thesis_type": t.thesis_type, "student_name": t.student.full_name, "student_roll": t.student.student_roll,
             "degree_name": t.student.program.name if t.student.program else None,
             "department_name": t.student.department.name if t.student.department else None,
             "title": t.title_snapshot, "status": t.status, "status_label": _STATUS_LABELS.get(t.status, t.status),
-            "acting_as": stage.role_label, "requires_otp": stage.stage_type in _SIGNATORY_STAGES,
+            "acting_as": stage.role_label,
             "cycle_number": cycle.cycle_number if cycle else None, "submitted_at": _iso(cycle.submitted_at) if cycle else None,
         })
     rows.sort(key=lambda r: r["submitted_at"] or "")
     return rows
+
+
+@router.get("/all")
+async def list_all_theses(db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_OVERSIGHT_ROLES))):
+    """Read-only list of every submitted Thesis (Initial and Final) for Super Admin / Vice Chancellor."""
+    theses = (await db.execute(
+        select(Thesis).options(selectinload(Thesis.student).selectinload(User.program), selectinload(Thesis.student).selectinload(User.department))
+        .where(Thesis.status != "draft").order_by(Thesis.submitted_at.desc()).limit(500)
+    )).scalars().all()
+    return [{
+        "thesis_id": str(t.id), "thesis_type": t.thesis_type, "student_name": t.student.full_name, "student_roll": t.student.student_roll,
+        "degree_name": t.student.program.name if t.student.program else None,
+        "department_name": t.student.department.name if t.student.department else None,
+        "title": t.title_snapshot, "status": t.status, "status_label": _STATUS_LABELS.get(t.status, t.status),
+        "acting_as": None, "cycle_number": None, "submitted_at": _iso(t.submitted_at),
+    } for t in theses]
 
 
 @router.get("/{thesis_id}")
@@ -985,6 +1016,8 @@ async def update_thesis(
     t = await _get_thesis(thesis_id, db)
     _require_owned_editable_thesis(t, user)
     data = body.model_dump(exclude_unset=True)
+    if "abstract" in data and t.thesis_type != "final":
+        raise HTTPException(400, "The Thesis Abstract is entered only for the Final Thesis.")
     if "plagiarism_student_percent" in data and data["plagiarism_student_percent"] is not None:
         if not (0 <= data["plagiarism_student_percent"] <= 100):
             raise HTTPException(400, "Plagiarism percentage must be between 0 and 100.")
@@ -1020,9 +1053,9 @@ async def upload_document(
         raise HTTPException(404, "Unknown document type.")
     if t.status not in _EDITABLE_STATUSES:
         raise HTTPException(400, "This Thesis is under approval or approved and can no longer be edited.")
-    data, digest, content_type = await _validate_upload_for_type(document_type, file)
+    data, digest, content_type = await _validate_upload_for_type(document_type, t.thesis_type, file)
     next_version = max((d.version_number for d in t.documents if d.document_type == document_type), default=0) + 1
-    stored_name = f"{secrets.token_hex(16)}.{_stored_ext_for(document_type)}"
+    stored_name = f"{secrets.token_hex(16)}.{_stored_ext_for(document_type, t.thesis_type)}"
     _write_stored(t.id, stored_name, data)
     doc = ThesisDocument(
         thesis_id=t.id, document_type=document_type, version_number=next_version,
@@ -1122,9 +1155,16 @@ async def set_library_plagiarism(
     _require_librarian_stage(t)
     if not (0 <= body.plagiarism_library_percent <= 100):
         raise HTTPException(400, "Plagiarism percentage must be between 0 and 100.")
+    software = body.library_software_name.strip()
+    if not software:
+        raise HTTPException(400, "Enter the plagiarism-check software name.")
+    if body.library_word_count <= 0:
+        raise HTTPException(400, "Total word count must be a positive number.")
     t.plagiarism_library_percent = body.plagiarism_library_percent
+    t.library_software_name = software
+    t.library_word_count = body.library_word_count
     await db.commit()
-    return {"message": "Library plagiarism percentage recorded."}
+    return {"message": "Library plagiarism details recorded."}
 
 
 @router.post("/{thesis_id}/library-plagiarism/report", status_code=201)
@@ -1133,20 +1173,54 @@ async def upload_library_plagiarism_report(
 ):
     t = await _get_thesis(thesis_id, db)
     _require_librarian_stage(t)
-    data, digest = await _validate_docx_upload(file)
+    # The ORIGINAL report downloaded from the external plagiarism software — PDF only (0066).
+    data, digest = await _validate_pdf_upload(file)
     document_type = "plagiarism_library_report"
     next_version = max((d.version_number for d in t.documents if d.document_type == document_type), default=0) + 1
-    stored_name = f"{secrets.token_hex(16)}.docx"
+    stored_name = f"{secrets.token_hex(16)}.pdf"
     _write_stored(t.id, stored_name, data)
     doc = ThesisDocument(
         thesis_id=t.id, document_type=document_type, version_number=next_version,
         original_filename=os.path.basename((file.filename or document_type).replace("\\", "/"))[:255] or document_type,
-        stored_filename=stored_name, content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        stored_filename=stored_name, content_type="application/pdf",
         size_bytes=len(data), sha256=digest, is_confidential=True, uploaded_by=user.id,
     )
     db.add(doc)
     await db.commit()
     return {"message": "Library plagiarism report uploaded.", "document_id": str(doc.id), "version": next_version}
+
+
+def _library_report_context(t: Thesis, user: User, dated: Optional[datetime], signed: bool) -> dict:
+    pct = t.plagiarism_library_percent
+    return {
+        "university": UNIVERSITY_NAME, "title": t.title_snapshot, "student_name": t.student.full_name,
+        "student_roll": t.student.student_roll,
+        "department_name": t.student.department.name if t.student.department else None,
+        "college_name": t.student.college.name if t.student.college else None,
+        "software_name": t.library_software_name or "—", "similarity_percent": f"{pct:g}" if pct is not None else "—",
+        "word_count": t.library_word_count or "—", "dated": _ist_str(dated), "signed": signed,
+        "librarian_name": _person_name(user),
+    }
+
+
+async def _generate_library_report(t: Thesis, stage: ThesisApprovalStage, cycle: ThesisApprovalCycle, user: User, db: AsyncSession) -> None:
+    """The AVFU-format (Annexure-V) Library Plagiarism Report, rendered at the Librarian's approval from the
+    entered percentage / software / word count. The original report from the external software stays a separate
+    document. Confidential like the original; tied to this cycle. Does not commit."""
+    pdf_bytes = await _render_or_503("library_plagiarism_report.html", _library_report_context(t, user, stage.acted_at, signed=True))
+    await _store_generated_pdf(t, "plagiarism_library_avfu_report", pdf_bytes, user.id, db, cycle_id=cycle.id)
+
+
+@router.get("/{thesis_id}/library-plagiarism/preview")
+async def preview_library_report(
+    thesis_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.LIBRARIAN)),
+):
+    """Live, unsigned preview of the Annexure-V the Librarian's approval will generate, from the values saved so
+    far. Never stored. Same gate as the other Librarian actions (Librarian, thesis at the Librarian stage)."""
+    t = await _get_thesis(thesis_id, db)
+    _require_librarian_stage(t)
+    pdf = await _render_or_503("library_plagiarism_report.html", _library_report_context(t, user, None, signed=False))
+    return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": "inline; filename=library-plagiarism-report-preview.pdf"})
 
 
 # ── Submission ────────────────────────────────────────────────────────────────
@@ -1189,7 +1263,7 @@ async def submit_thesis(thesis_id: UUID, db: AsyncSession = Depends(get_db), use
             raise HTTPException(400, "Your Thesis Seminar Certificate (PG 25) must be fully approved — generated and signed by your Major Advisor, approved by your Advisory Committee, and finally approved by your HOD — before you can submit your Initial Thesis.")
 
     if not _latest_document(t, "thesis_file"):
-        raise HTTPException(400, "Upload your Thesis File (.docx) before submitting.")
+        raise HTTPException(400, f"Upload your Thesis File ({'PDF' if is_final else '.docx'}) before submitting.")
     if t.plagiarism_student_percent is None:
         raise HTTPException(400, "Enter your plagiarism percentage before submitting.")
     if not (t.plagiarism_software_name or "").strip():
@@ -1200,7 +1274,7 @@ async def submit_thesis(thesis_id: UUID, db: AsyncSession = Depends(get_db), use
     # confirmed rules: never query by `student_id` alone for this reason).
     if not _latest_document(t, "plagiarism_student_report"):
         raise HTTPException(400, "Upload your plagiarism report before submitting.")
-    if not (t.abstract or "").strip():
+    if is_final and not (t.abstract or "").strip():
         raise HTTPException(400, "Enter your Thesis Abstract before submitting.")
 
     committee = (await db.execute(
@@ -1212,6 +1286,13 @@ async def submit_thesis(thesis_id: UUID, db: AsyncSession = Depends(get_db), use
         raise HTTPException(400, f"Your Major Advisor must be assigned and must have accepted before you can submit your {label}.")
     if not major.faculty or not major.faculty.is_active:
         raise HTTPException(400, "Your Major Advisor's account is inactive. Ask your HOD to assign a replacement.")
+    members = [m for m in committee.members if m.role != "major_advisor"]
+    waiting = [_person_name(m.faculty) for m in members if m.accepted is not True]
+    if waiting:
+        raise HTTPException(400, f"Every Advisory Committee member must have accepted before you can submit your {label}. Waiting on: " + ", ".join(waiting) + ".")
+    inactive = [_person_name(m.faculty) for m in members if not m.faculty or not m.faculty.is_active]
+    if inactive:
+        raise HTTPException(400, "These committee members are inactive and cannot approve: " + ", ".join(inactive) + ". Ask your HOD/Major Advisor to replace them.")
 
     next_number = (await db.execute(select(ThesisApprovalCycle.cycle_number).where(ThesisApprovalCycle.thesis_id == t.id).order_by(ThesisApprovalCycle.cycle_number.desc()).limit(1))).scalar_one_or_none()
     next_number = (next_number or 0) + 1
@@ -1219,7 +1300,13 @@ async def submit_thesis(thesis_id: UUID, db: AsyncSession = Depends(get_db), use
     cycle = ThesisApprovalCycle(thesis_id=t.id, cycle_number=next_number, status="active", submitted_at=now)
     db.add(cycle)
     await db.flush()
-    seq = 1
+    # Committee members first (any order, all must approve), then the Major Advisor (0066).
+    seq = 0
+    for m in sorted(members, key=lambda m: (_ADVISORY_ORDER.index(m.role) if m.role in _ADVISORY_ORDER else 99, m.invited_at)):
+        seq += 1
+        db.add(ThesisApprovalStage(cycle_id=cycle.id, sequence=seq, stage_type="committee_member", role_label=_ADVISORY_LABELS.get(m.role, m.role.replace("_", " ").title()),
+                                   committee_member_id=m.id, assignee_id=m.faculty_id))
+    seq += 1
     db.add(ThesisApprovalStage(cycle_id=cycle.id, sequence=seq, stage_type="major_advisor", role_label=_STAGE_ROLE_LABELS["major_advisor"],
                                committee_member_id=major.id, assignee_id=major.faculty_id))
     # Final Thesis chain (Section 21/27): major_advisor -> hod -> librarian -> incharge -> dpgs,
@@ -1228,7 +1315,7 @@ async def submit_thesis(thesis_id: UUID, db: AsyncSession = Depends(get_db), use
     for stage_type in remaining_stages:
         seq += 1
         db.add(ThesisApprovalStage(cycle_id=cycle.id, sequence=seq, stage_type=stage_type, role_label=_STAGE_ROLE_LABELS[stage_type]))
-    t.status = "major_advisor_pending"
+    t.status = "committee_pending" if members else "major_advisor_pending"
     t.submitted_at = now
     try:
         await db.commit()
@@ -1239,47 +1326,6 @@ async def submit_thesis(thesis_id: UUID, db: AsyncSession = Depends(get_db), use
 
 
 # ── OTP / approve / revert ────────────────────────────────────────────────────
-
-def _send_otp_email(to: str, code: str) -> None:
-    send_email(
-        to, "AVFU AMS — Initial Thesis Approval OTP",
-        f"Your OTP for Initial Thesis approval is: {code}\n\nThis code is valid for {_OTP_TTL_MINUTES} minutes. "
-        "If you did not request this, you can safely ignore this email.",
-    )
-
-
-@router.get("/{thesis_id}/approval/otp")
-async def request_approval_otp(thesis_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_APPROVER_ROLES))):
-    t = await _get_thesis(thesis_id, db)
-    stage = await _require_my_stage(t, user, db)
-    if stage.stage_type not in _SIGNATORY_STAGES:
-        raise HTTPException(400, "The Incharge Academic Cell approval is a workflow action and does not need an OTP.")
-    code = "".join(secrets.choice(string.digits) for _ in range(6))
-    db.add(ThesisSignature(approval_stage_id=stage.id, user_id=user.id, otp_code=code, otp_expires_at=_now() + timedelta(minutes=_OTP_TTL_MINUTES)))
-    await db.commit()
-    _send_otp_email(user.email, code)
-    response = {"message": "OTP sent to your email."}
-    if _is_dev_environment():
-        response["dev_otp"] = code
-    return response
-
-
-async def _consume_otp(stage: ThesisApprovalStage, user: User, otp: str, request: Request, db: AsyncSession) -> None:
-    sig = (await db.execute(
-        select(ThesisSignature).where(
-            ThesisSignature.approval_stage_id == stage.id, ThesisSignature.user_id == user.id,
-            ThesisSignature.otp_used == False, ThesisSignature.otp_expires_at > _now(),  # noqa: E712
-        ).order_by(ThesisSignature.created_at.desc()).limit(1)
-    )).scalar_one_or_none()
-    if not sig:
-        raise HTTPException(400, "No valid OTP found. Please request a new OTP.")
-    if not otp or not secrets.compare_digest(otp, sig.otp_code or ""):
-        raise HTTPException(400, "Invalid OTP.")
-    sig.otp_used = True
-    sig.verified_at = _now()
-    sig.ip_address = request.client.host if request.client else None
-    sig.user_agent = request.headers.get("user-agent")
-
 
 async def _lock_and_reload(t: Thesis, stage: ThesisApprovalStage, cycle: ThesisApprovalCycle, db: AsyncSession) -> list[ThesisApprovalStage]:
     await db.execute(select(Thesis.id).where(Thesis.id == t.id).with_for_update())
@@ -2351,8 +2397,11 @@ async def approve_stage(
     stage = next(x for x in stages if x.id == stage.id)
     now = _now()
 
-    if stage.stage_type == "librarian" and (t.plagiarism_library_percent is None or not any(d.document_type == "plagiarism_library_report" for d in t.documents)):
-        raise HTTPException(400, "Enter the Library plagiarism percentage and upload the Library plagiarism report before approving.")
+    if stage.stage_type == "librarian" and (
+        t.plagiarism_library_percent is None or not t.library_software_name or not t.library_word_count
+        or not _latest_document(t, "plagiarism_library_report")
+    ):
+        raise HTTPException(400, "Enter the similarity percentage, software name and total word count, and upload the original plagiarism report before approving.")
 
     # Certificate I is an INITIAL-Thesis-only requirement (Section 25 of the Final Thesis
     # rules) — it is not part of the Final Thesis document set and must never gate a Final
@@ -2360,15 +2409,17 @@ async def approve_stage(
     if stage.stage_type == "major_advisor" and t.thesis_type == "initial" and not any(d.document_type == "certificate_i_pg27" and d.cycle_id == cycle.id for d in t.documents):
         raise HTTPException(400, "Generate Certificate I (Form No. PG 27) for this submission before approving.")
 
-    if stage.stage_type in _SIGNATORY_STAGES:
-        await _consume_otp(stage, user, body.otp or "", request, db)
     _record_action(stage, user, "approved", now)
 
-    if stage.stage_type == "major_advisor":
+    if stage.stage_type == "committee_member":
+        if all(x.status == "approved" for x in stages if x.stage_type == "committee_member"):
+            t.status = "major_advisor_pending"
+    elif stage.stage_type == "major_advisor":
         t.status = "hod_pending"
     elif stage.stage_type == "hod":
         t.status = "librarian_pending"
     elif stage.stage_type == "librarian":
+        await _generate_library_report(t, stage, cycle, user, db)
         t.status = "incharge_pending"
     elif stage.stage_type == "incharge_academic_cell":
         t.status = "dpgs_pending"

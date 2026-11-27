@@ -255,13 +255,20 @@ async def _upload_doc(sid, doc_type, token, data=None, filename="doc.docx", ct=N
     return await _call("POST", f"/thesis/{sid}/documents/{doc_type}", token, files={"file": (filename, data, ct)})
 
 
-async def _make_submittable(student_key: str, percent: float = 5.0, software: str = "ZZTEST Turnitin") -> None:
-    sid = TH[student_key]
+async def _upload_pdf(sid, doc_type, token, data=None) -> httpx.Response:
+    return await _upload_doc(sid, doc_type, token, data=data or _pdf(), filename="doc.pdf", ct="application/pdf")
+
+
+async def _make_submittable(student_key: str, percent: float = 5.0, software: str = "ZZTEST Turnitin", sid=None, final=False) -> None:
+    """Initial: thesis .docx, no abstract. Final: thesis PDF + abstract. Student plagiarism report is PDF for both (0066)."""
+    sid = sid or TH[student_key]
     tok = TOK[student_key]
-    assert (await _upload_doc(sid, "thesis_file", tok)).status_code == 201
+    r = await (_upload_pdf(sid, "thesis_file", tok) if final else _upload_doc(sid, "thesis_file", tok))
+    assert r.status_code == 201, r.text
     assert (await _call("PATCH", f"/thesis/{sid}", tok, json={"plagiarism_student_percent": percent, "plagiarism_software_name": software})).status_code == 200
-    assert (await _upload_doc(sid, "plagiarism_student_report", tok)).status_code == 201
-    assert (await _call("PATCH", f"/thesis/{sid}", tok, json={"abstract": "ZZTEST abstract text."})).status_code == 200
+    assert (await _upload_pdf(sid, "plagiarism_student_report", tok)).status_code == 201
+    if final:
+        assert (await _call("PATCH", f"/thesis/{sid}", tok, json={"abstract": "ZZTEST abstract text."})).status_code == 200
 
 
 async def _submit(student_key: str, expect=200) -> httpx.Response:
@@ -353,6 +360,10 @@ async def _complete_initial_thesis(student_key: str) -> None:
         await _make_submittable(student_key)
         await _complete_pg25(student_key)
         await _submit(student_key)
+        status = (await _row(TH[student_key])).status
+    if status == "committee_pending":
+        for fac_key in _PG25_COMMITTEE_SIGNERS.get(student_key, []):
+            await _approve(TH[student_key], TOK[fac_key])
         status = "major_advisor_pending"
     if status == "major_advisor_pending":
         await _approve_ma(student_key)
@@ -395,14 +406,8 @@ async def _final_committee_signers(student_key: str) -> list[str]:
 
 
 async def _approve(sid, token, expect=200) -> httpx.Response:
-    """Handles both signatory stages (OTP required) and the Incharge stage
-    (workflow-only, GET otp returns 400) uniformly."""
-    r = await _call("GET", f"/thesis/{sid}/approval/otp", token)
-    if r.status_code == 400:
-        r2 = await _call("POST", f"/thesis/{sid}/approval/approve", token, json={})
-    else:
-        assert r.status_code == 200, r.text
-        r2 = await _call("POST", f"/thesis/{sid}/approval/approve", token, json={"otp": r.json()["dev_otp"]})
+    """Every stage approves with one plain call — no OTP since 2026-11-27."""
+    r2 = await _call("POST", f"/thesis/{sid}/approval/approve", token, json={})
     assert r2.status_code == expect, (r2.status_code, r2.text)
     return r2
 
@@ -414,9 +419,10 @@ async def _revert(sid, token, remark, expect=200) -> httpx.Response:
 
 
 async def _set_library_data(sid, token, percent=12.5) -> None:
-    r = await _call("PATCH", f"/thesis/{sid}/library-plagiarism", token, json={"plagiarism_library_percent": percent})
+    r = await _call("PATCH", f"/thesis/{sid}/library-plagiarism", token,
+                    json={"plagiarism_library_percent": percent, "library_software_name": "ZZTEST Turnitin", "library_word_count": 21823})
     assert r.status_code == 200, r.text
-    r = await _call("POST", f"/thesis/{sid}/library-plagiarism/report", token, files={"file": ("lib.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})
+    r = await _call("POST", f"/thesis/{sid}/library-plagiarism/report", token, files={"file": ("lib.pdf", _pdf(b"ZZTEST ORIGINAL REPORT"), "application/pdf")})
     assert r.status_code == 201, r.text
 
 
@@ -587,7 +593,7 @@ async def _run(name, fn):
         await fn()
         record(name, True)
     except Exception as e:  # noqa: BLE001
-        record(name, False, f"{type(e).__name__}: {e}")
+        import traceback; record(name, False, f"{type(e).__name__}: {e} @ {traceback.extract_tb(e.__traceback__)[-1].lineno}")
 
 
 # ── tests ────────────────────────────────────────────────────────────────────
@@ -690,7 +696,7 @@ async def t_upload_validation():
     sid = TH["s1"]
     tok = TOK["s1"]
     good_docx = _docx()
-    for doc_type in ("thesis_file", "plagiarism_student_report"):
+    for doc_type in ("thesis_file",):   # Initial thesis file stays .docx; the student's plagiarism report is PDF (0066)
         assert (await _upload_doc(sid, doc_type, tok, data=b"%PDF-1.4\n" + b"0" * 100, filename="x.pdf", ct="application/pdf")).status_code == 400
         assert (await _upload_doc(sid, doc_type, tok, data=b"plain text", filename="x.txt", ct="text/plain")).status_code == 400
         assert (await _upload_doc(sid, doc_type, tok, data=b"MZ" + b"\x00" * 200, filename="x.docx", ct="application/vnd.openxmlformats-officedocument.wordprocessingml.document")).status_code == 400, "renamed .exe"
@@ -702,7 +708,7 @@ async def t_upload_validation():
     # PDF-format documents (Section 5, this revision): Payment Receipt, Proceedings of the
     # Thesis Seminar, Clearance, and the Student Declaration (Annexure-I upload path).
     good_pdf = _pdf()
-    for doc_type in ("payment_receipt", "seminar_proceedings", "clearance", "declaration_annexure1"):
+    for doc_type in ("payment_receipt", "seminar_proceedings", "clearance", "declaration_annexure1", "plagiarism_student_report"):
         assert (await _upload_doc(sid, doc_type, tok, data=good_docx, filename="x.docx", ct="application/vnd.openxmlformats-officedocument.wordprocessingml.document")).status_code == 400, "docx rejected for a PDF-only type"
         assert (await _upload_doc(sid, doc_type, tok, data=b"plain text", filename="x.pdf", ct="application/pdf")).status_code == 400, "renamed .txt"
         assert (await _upload_doc(sid, doc_type, tok, data=b"", filename="x.pdf", ct="application/pdf")).status_code == 400, "empty file"
@@ -713,7 +719,7 @@ async def t_upload_validation():
     # Annexure-IV no longer exists as a document type at all — the generic upload endpoint
     # rejects it exactly like any other unknown type (Section 4/29: "attempts to use it are
     # rejected"), and PG25/Certificate I are system-generated only, never student-uploadable.
-    for removed_or_generated in ("annexure_iv", "seminar_certificate_pg25", "certificate_i_pg27"):
+    for removed_or_generated in ("annexure_iv", "seminar_certificate_pg25", "certificate_i_pg27", "plagiarism_library_avfu_report"):
         assert (await _upload_doc(sid, removed_or_generated, tok, data=good_pdf, filename="x.pdf", ct="application/pdf")).status_code == 404
     # library plagiarism report (as Librarian) — same validation. s_val was already
     # fully submitted (major_advisor_pending) by t_submission_validation; advance it
@@ -722,8 +728,9 @@ async def t_upload_validation():
     lib_tok = TOK["librarian1"]
     lsid = TH["s_val"]
     assert (await _call("POST", f"/thesis/{lsid}/library-plagiarism/report", lib_tok, files={"file": ("x.pdf", b"%PDF-1.4\n" + b"0" * 100, "application/pdf")})).status_code == 400
-    assert (await _call("POST", f"/thesis/{lsid}/library-plagiarism/report", lib_tok, files={"file": ("x.docx", b"", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})).status_code == 400
-    assert (await _call("POST", f"/thesis/{lsid}/library-plagiarism/report", lib_tok, files={"file": ("x.docx", good_docx, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})).status_code == 201
+    assert (await _call("POST", f"/thesis/{lsid}/library-plagiarism/report", lib_tok, files={"file": ("x.pdf", b"", "application/pdf")})).status_code == 400
+    assert (await _call("POST", f"/thesis/{lsid}/library-plagiarism/report", lib_tok, files={"file": ("x.docx", good_docx, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})).status_code == 400, "original report is PDF only"
+    assert (await _call("POST", f"/thesis/{lsid}/library-plagiarism/report", lib_tok, files={"file": ("x.pdf", good_pdf, "application/pdf")})).status_code == 201
 
 
 async def _advance_ma_hod(student_key: str) -> None:
@@ -756,15 +763,18 @@ async def t_submission_validation():
     # no plagiarism software name
     r = await _submit("s_val", expect=400)
     assert "software name" in r.json()["detail"], r.text
+    long_name = "ZZTEST Software " * 70   # no length limit on typed inputs
+    r = await _call("PATCH", f"/thesis/{sid}", tok, json={"plagiarism_software_name": long_name})
+    assert r.status_code == 200 and r.json()["plagiarism_software_name"] == long_name, r.text
     assert (await _call("PATCH", f"/thesis/{sid}", tok, json={"plagiarism_software_name": "ZZTEST Software"})).status_code == 200
     # no plagiarism report
     r = await _submit("s_val", expect=400)
     assert "plagiarism report" in r.json()["detail"], r.text
-    assert (await _upload_doc(sid, "plagiarism_student_report", tok)).status_code == 201
-    # no abstract
-    r = await _submit("s_val", expect=400)
-    assert "Abstract" in r.json()["detail"], r.text
-    assert (await _call("PATCH", f"/thesis/{sid}", tok, json={"abstract": "ZZTEST abstract."})).status_code == 200
+    assert (await _upload_pdf(sid, "plagiarism_student_report", tok)).status_code == 201
+    # Initial Thesis has no abstract (0066): it cannot be entered and is not required
+    r = await _call("PATCH", f"/thesis/{sid}", tok, json={"abstract": "ZZTEST abstract."})
+    assert r.status_code == 400 and "Final Thesis" in r.json()["detail"], r.text
+    assert (await _detail(sid, tok))["abstract"] is None
     # no accepted Major Advisor -> `ma1`'s committee membership for s_noma has `accepted=None`,
     # so `_my_ma_membership` (accepted == True only) never resolves it -> ma1 cannot even START
     # PG25 for this student (404, indistinguishable from "not your advisee") -> PG25 can never
@@ -808,16 +818,47 @@ async def t_full_approval_chain():
     # librarian: approving BEFORE entering plagiarism data is rejected
     r = await _approve(sid, TOK["librarian1"], expect=400)
     assert "plagiarism" in r.json()["detail"].lower(), r.text
+    # all three values are required; bad values rejected
+    lib = lambda body: _call("PATCH", f"/thesis/{sid}/library-plagiarism", TOK["librarian1"], json=body)
+    assert (await lib({"plagiarism_library_percent": 8.0})).status_code == 422
+    assert (await lib({"plagiarism_library_percent": 8.0, "library_software_name": "  ", "library_word_count": 100})).status_code == 400
+    assert (await lib({"plagiarism_library_percent": 8.0, "library_software_name": "Turnitin", "library_word_count": 0})).status_code == 400
+    assert (await lib({"plagiarism_library_percent": 101, "library_software_name": "Turnitin", "library_word_count": 100})).status_code == 400
+    assert (await lib({"plagiarism_library_percent": 8.0, "library_software_name": "ZZTEST Turnitin " * 70, "library_word_count": 100})).status_code == 200
     # entering the data does NOT itself advance the stage
-    await _call("PATCH", f"/thesis/{sid}/library-plagiarism", TOK["librarian1"], json={"plagiarism_library_percent": 8.0})
+    assert (await lib({"plagiarism_library_percent": 8.0, "library_software_name": " ZZTEST Turnitin ", "library_word_count": 21823})).status_code == 200
     assert (await _row(sid)).status == "librarian_pending"
-    await _call("POST", f"/thesis/{sid}/library-plagiarism/report", TOK["librarian1"], files={"file": ("lib.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})
+    r = await _approve(sid, TOK["librarian1"], expect=400)
+    assert "original plagiarism report" in r.json()["detail"], "the original report must be uploaded too"
+    await _call("POST", f"/thesis/{sid}/library-plagiarism/report", TOK["librarian1"], files={"file": ("turnitin.pdf", _pdf(), "application/pdf")})
     assert (await _row(sid)).status == "librarian_pending"
-    # now approve librarian stage
+    # live, unsigned Annexure-V preview from the saved values — Librarian only, never stored
+    r = await _call("GET", f"/thesis/{sid}/library-plagiarism/preview", TOK["librarian1"])
+    assert r.status_code == 200 and r.content[:5] == b"%PDF-", r.text
+    ptext = " ".join(_extract_pdf_text(r.content).split())
+    assert "ZZTEST Turnitin" in ptext and "8%" in ptext and "21823" in ptext and "Pending" in ptext and "Signed" not in ptext, ptext[:500]
+    for k in ("s1", "dpgs", "hod1", "ma1"):
+        assert (await _call("GET", f"/thesis/{sid}/library-plagiarism/preview", TOK[k])).status_code == 403, k
+    assert (await _detail(sid, TOK["dpgs"]))["documents"]["plagiarism_library_avfu_report"] is None, "preview is not stored"
+    assert (await _call("GET", f"/thesis/{TH['s_noma']}/library-plagiarism/preview", TOK["librarian1"])).status_code == 400, "only at the Librarian stage"
+    # no approval asks for an OTP any more: the OTP endpoint is gone
+    assert (await _call("GET", f"/thesis/{sid}/approval/otp", TOK["librarian1"])).status_code in (404, 405)
     await _approve(sid, TOK["librarian1"])
     assert (await _row(sid)).status == "incharge_pending"
-    # incharge: NO OTP required — requesting one is rejected
-    assert (await _call("GET", f"/thesis/{sid}/approval/otp", TOK["incharge"])).status_code == 400
+    # ... which generated the AVFU Annexure-V report: confidential, tied to this cycle, original kept separately
+    d = await _detail(sid, TOK["dpgs"])
+    assert d["library_software_name"] == "ZZTEST Turnitin" and d["library_word_count"] == 21823
+    gen, orig = d["documents"]["plagiarism_library_avfu_report"], d["documents"]["plagiarism_library_report"]
+    assert gen and orig and gen["id"] != orig["id"] and orig["original_filename"] == "turnitin.pdf"
+    r = await _call("GET", f"/thesis/{sid}/documents/{gen['id']}/download", TOK["dpgs"])
+    assert r.status_code == 200 and r.content[:5] == b"%PDF-"
+    text_ = " ".join(_extract_pdf_text(r.content).split())
+    for expected in ("Annexure-V", "ASSAM VETERINARY AND FISHERY UNIVERSITY", "Format for forwarding a Thesis/Dissertation to DPGS for Evaluation",
+                     "ZZTEST Turnitin", "8%", "21823", "Plagiarism Checking Authority", "Signed", "IST"):
+        assert expected in text_, (expected, text_[:600])
+    assert "Assam Agricultural" not in text_ and "AAU" not in text_ and "Jorhat" not in text_
+    assert (await _call("GET", f"/thesis/{sid}/documents/{gen['id']}/download", TOK["s1"])).status_code == 404, "hidden from the student"
+    assert (await _detail(sid, TOK["s1"]))["plagiarism_library_percent"] == 8.0, "the student still sees the percentage"
     await _approve(sid, TOK["incharge"])
     assert (await _row(sid)).status == "dpgs_pending"
     # dpgs approves -> external_examiner_pending, creates evaluation rows for every ACTIVE assignment
@@ -831,7 +872,7 @@ async def t_full_approval_chain():
                      files={"file": ("report.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})
     assert r.status_code == 201 and r.json()["status"] == "submitted", r.text
     assert (await _row(sid)).status == "dpgs_final_pending"
-    # dpgs final approval (OTP) -> approved, evaluation approved
+    # dpgs final approval -> approved, evaluation approved
     d = await _approve(sid, TOK["dpgs"])
     assert d.json()["status"] == "approved"
     final = (await _evaluations(sid))[0]
@@ -970,10 +1011,10 @@ async def t_librarian_mechanics():
     # a non-Librarian role attempting Librarian-only endpoints is rejected
     probe_sid = TH["s_zero"]
     for tok in (TOK["ma1"], TOK["hod1"], TOK["incharge"], TOK["dpgs"], TOK["s1"]):
-        assert (await _call("PATCH", f"/thesis/{probe_sid}/library-plagiarism", tok, json={"plagiarism_library_percent": 1})).status_code == 403
-        assert (await _call("POST", f"/thesis/{probe_sid}/library-plagiarism/report", tok, files={"file": ("x.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})).status_code == 403
+        assert (await _call("PATCH", f"/thesis/{probe_sid}/library-plagiarism", tok, json={"plagiarism_library_percent": 1, "library_software_name": "x", "library_word_count": 1})).status_code == 403
+        assert (await _call("POST", f"/thesis/{probe_sid}/library-plagiarism/report", tok, files={"file": ("x.pdf", _pdf(), "application/pdf")})).status_code == 403
     # a Librarian acting when the thesis is NOT at the librarian stage is rejected (400)
-    assert (await _call("PATCH", f"/thesis/{probe_sid}/library-plagiarism", TOK["librarian1"], json={"plagiarism_library_percent": 1})).status_code == 400
+    assert (await _call("PATCH", f"/thesis/{probe_sid}/library-plagiarism", TOK["librarian1"], json={"plagiarism_library_percent": 1, "library_software_name": "x", "library_word_count": 1})).status_code == 400
 
 
 async def t_confidentiality_library_report():
@@ -1072,7 +1113,6 @@ async def t_department_isolation():
     sid = TH["s_deptb"]
     assert (await _row(sid)).status == "hod_pending"
     # HOD-A (D1) cannot act on / see a D2 student's thesis
-    assert (await _call("GET", f"/thesis/{sid}/approval/otp", TOK["hod1"])).status_code == 403
     assert (await _call("POST", f"/thesis/{sid}/approval/approve", TOK["hod1"], json={"otp": "1"})).status_code == 403
     inbox = (await _call("GET", "/thesis/pending-approvals", TOK["hod1"])).json()
     assert sid not in [r["thesis_id"] for r in inbox]
@@ -1116,6 +1156,22 @@ async def t_major_advisor_committee_lock():
     sid = TH["s_lock"]
     lock_msg_fragment = "Initial Thesis"
 
+    # Advisory Committee stage comes FIRST (0066): every non-MA member, no OTP, then the Major Advisor
+    assert (await _row(sid)).status == "committee_pending"
+    stages = await _stages((await _cycles(sid))[-1].id)
+    assert [s.stage_type for s in stages] == ["committee_member", "major_advisor", "hod", "librarian", "incharge_academic_cell", "dpgs", "dpgs_final"]
+    assert stages[0].assignee_id == U["mem_lock"]
+    assert (await _call("POST", f"/thesis/{sid}/approval/approve", TOK["ma_lock"], json={})).status_code == 403, "MA waits for the committee"
+    assert (await _call("POST", f"/thesis/{sid}/approval/approve", TOK["hod1"], json={})).status_code == 403
+    inbox = (await _call("GET", "/thesis/pending-approvals", TOK["mem_lock"])).json()
+    row = next(r for r in inbox if r["thesis_id"] == sid)
+    assert "requires_otp" not in row and row["thesis_type"] == "initial" and row["acting_as"] != "Major Advisor", row
+    # a committee member may revert to the student; resubmission restarts at the committee
+    await _revert(sid, TOK["mem_lock"], "ZZTEST committee member revert")
+    assert (await _row(sid)).status == "reverted"
+    await _submit("s_lock")
+    assert (await _row(sid)).status == "committee_pending" and len(await _cycles(sid)) == 2
+
     # unauthorized callers still get their normal 403 first — a role-gated dependency
     # (never HOD/Super Admin) rejects before the lock check is ever reached
     r = await _call("POST", f"/research/committees/{committee_id}/reassign-major-advisor", TOK["ma2"], json={"major_advisor_id": str(U["mem_lock"])})
@@ -1129,6 +1185,8 @@ async def t_major_advisor_committee_lock():
     assert r.status_code == 409 and lock_msg_fragment in r.json()["detail"], r.text
 
     # release the lock via revert -> lock is gone
+    await _approve(sid, TOK["mem_lock"])
+    assert (await _row(sid)).status == "major_advisor_pending", "all committee members approved -> Major Advisor"
     await _approve_ma("s_lock")
     await _revert(sid, TOK["hod1"], "ZZTEST release the MA lock")
     assert (await _cycles(sid))[-1].status == "reverted"
@@ -1372,7 +1430,7 @@ async def t_final_thesis_classification():
     assert final_detail["plagiarism_student_percent"] is None
     assert "seminar_certificate_pg25" not in final_detail["documents"], "Initial-only document types must not appear in Final Thesis's document set"
     assert "certificate_i_pg27" not in final_detail["documents"]
-    assert set(final_detail["documents"].keys()) == {"thesis_file", "plagiarism_student_report", "plagiarism_library_report", "pg05a", "pg05b", "pg25a_certificate", "viva_voce_certificate"}
+    assert set(final_detail["documents"].keys()) == {"thesis_file", "plagiarism_student_report", "plagiarism_library_report", "plagiarism_library_avfu_report", "pg05a", "pg05b", "pg25a_certificate", "viva_voce_certificate"}
 
     # a third creation attempt is always rejected
     assert (await _call("POST", "/thesis", TOK["s_final"], json={})).status_code == 409
@@ -1387,7 +1445,7 @@ async def t_final_thesis_second_creation_blocked_before_approval():
     await _make_submittable("s_final2")
     await _complete_pg25("s_final2")
     await _submit("s_final2")
-    assert (await _row(TH["s_final2"])).status == "major_advisor_pending"
+    assert (await _row(TH["s_final2"])).status == "committee_pending"
     r = await _call("POST", "/thesis", TOK["s_final2"], json={})
     assert r.status_code == 409 and "approved" in r.json()["detail"].lower(), r.text
 
@@ -1676,16 +1734,17 @@ async def t_final_thesis_submission_gate_and_main_chain():
     # Viva are both already approved for s_final's Final Thesis; PG-05(A)/(B) were uploaded in
     # t_pg05_documents. Only the shared thesis_file/plagiarism/abstract fields remain.
     r = await _submit_final(fid, tok, expect=400)
-    assert "Thesis File" in r.json()["detail"], r.text
-    assert (await _upload_doc(fid, "thesis_file", tok)).status_code == 201
+    assert "Thesis File (PDF)" in r.json()["detail"], r.text
+    assert (await _upload_doc(fid, "thesis_file", tok)).status_code == 400, "Final Thesis file is PDF only (0066)"
+    assert (await _upload_pdf(fid, "thesis_file", tok)).status_code == 201
     r = await _submit_final(fid, tok, expect=400)
     assert "plagiarism percentage" in r.json()["detail"], r.text
     await _call("PATCH", f"/thesis/{fid}", tok, json={"plagiarism_student_percent": 4.0, "plagiarism_software_name": "ZZTEST Turnitin"})
     r = await _submit_final(fid, tok, expect=400)
     assert "plagiarism report" in r.json()["detail"], r.text
-    assert (await _upload_doc(fid, "plagiarism_student_report", tok)).status_code == 201
+    assert (await _upload_pdf(fid, "plagiarism_student_report", tok)).status_code == 201
     r = await _submit_final(fid, tok, expect=400)
-    assert "Abstract" in r.json()["detail"], r.text
+    assert "Abstract" in r.json()["detail"], r.text   # Final Thesis keeps the abstract
     await _call("PATCH", f"/thesis/{fid}", tok, json={"abstract": "ZZTEST final abstract."})
 
     r = await _submit_final(fid, tok, expect=200)
@@ -1715,6 +1774,23 @@ async def t_final_thesis_submission_gate_and_main_chain():
     assert "certificate_i_pg27" not in d["documents"]
 
 
+async def t_oversight_list_super_admin_and_vc():
+    """0066: Super Admin / Vice Chancellor get a read-only list of every submitted Initial + Final Thesis
+    (filterable by thesis_type in the UI); drafts excluded; other roles refused; VC may open a submitted one."""
+    await _mk_user("vc", UserRole.VICE_CHANCELLOR, None)
+    TOK["vc"] = await _session(U["vc"])
+    for tok in (S["SA"], TOK["vc"]):
+        r = await _call("GET", "/thesis/all", tok)
+        assert r.status_code == 200, r.text
+        rows = {row["thesis_id"]: row for row in r.json()}
+        assert rows[TH["s1"]]["thesis_type"] == "initial" and rows[FINAL_TH["s_final"]]["thesis_type"] == "final"
+        assert all(row["status"] != "draft" for row in rows.values())
+    for key in ("dpgs", "hod1", "ma1", "librarian1", "s1"):
+        assert (await _call("GET", "/thesis/all", TOK[key])).status_code == 403, key
+    assert (await _detail(TH["s1"], TOK["vc"]))["my_pending_stage"] is None
+    assert (await _call("POST", f"/thesis/{TH['s1']}/approval/approve", TOK["vc"], json={})).status_code == 403, "read-only"
+
+
 async def _submit_final(thesis_id: str, token: str, expect=200):
     r = await _call("POST", f"/thesis/{thesis_id}/submit", token)
     assert r.status_code == expect, (r.status_code, r.text)
@@ -1731,7 +1807,7 @@ async def main() -> None:
             "STUDENT ISOLATION: Student B blocked (404) on GET/PATCH/submit/upload/download of Student A's thesis": t_student_isolation,
             "SUBMISSION VALIDATION: each missing precondition rejected with the right message; complete submission seeds exactly 6 ordered stages": t_submission_validation,
             "FILE VALIDATION: .docx accepted; pdf/txt/renamed-exe/empty/corrupt-zip/wrong-content-type rejected across doc types + library report": t_upload_validation,
-            "FULL APPROVAL CHAIN (PG, 1 examiner): MA->HOD->Librarian(separate data-entry vs approve)->Incharge(no OTP)->DPGS->examiner->DPGS final->approved": t_full_approval_chain,
+            "FULL APPROVAL CHAIN (PG, 1 examiner): MA->HOD->Librarian(separate data-entry vs approve)->Incharge->DPGS->examiner->DPGS final->approved": t_full_approval_chain,
             "DPGS ZERO ASSIGNMENTS: approving the dpgs stage with no active External Examiner assignment is rejected": t_dpgs_zero_assignments_rejected,
             "MULTI-EXAMINER (PhD, 2 examiners): both must submit before dpgs_final_pending; no double-submit": t_multi_examiner_phd,
             "REVERT MATRIX: MA/HOD/Librarian/Incharge/DPGS each revert with a remark to the STUDENT; later stages cancelled": t_revert_matrix,
@@ -1756,6 +1832,7 @@ async def main() -> None:
             "VIVA multi-signer committee: Faculty Pending view scoped to real membership only": t_viva_committee_pending_view_and_multi_signer,
             "VIVA MA ACADEMIC YEAR/SEMESTER FILTER: genuinely derived from real CourseRegistration data, not fabricated": t_viva_ma_academic_year_semester_filter,
             "FINAL THESIS SUBMISSION GATE + MAIN CHAIN: every prerequisite checked individually; MA->HOD->Librarian->Incharge->DPGS with NO External Examiner and NO Certificate I": t_final_thesis_submission_gate_and_main_chain,
+            "OVERSIGHT: Super Admin / VC read-only list of submitted Initial + Final theses; others 403": t_oversight_list_super_admin_and_vc,
         }.items():
             await _run(name, fn)
     finally:

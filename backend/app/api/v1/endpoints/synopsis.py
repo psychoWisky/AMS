@@ -9,36 +9,33 @@ Workflow (per submission cycle):
   Synopsis to the student (Rule 37), and is shown to the student with who/role/
   when/remark. Resubmission starts a NEW cycle from the Major Advisor; earlier
   cycles are kept as history and never count toward a later one.
-* Signatories (Major Advisor, committee members, HOD, DPGS) sign with an email OTP
-  exactly like PPW; the Incharge Academic Cell is a workflow approver only — no OTP,
-  no signature.
+* Every approval is a plain confirmed action (no email OTP, since 2026-11-27). The
+  printed document shows Major Advisor / committee / HOD / DPGS approvals as "Signed";
+  the Incharge Academic Cell approves in the workflow but never appears on it.
 * Authorization is derived on the server from the caller's ACTIVE session role /
   department and the student's real Advisory Committee rows — never from an id in
   the request (see `_find_my_stage`, `_authorize_view`, `_authorize_edit`).
 * At DPGS approval the final document is FROZEN: a JSON snapshot of everything the
-  document shows plus the rendered A4 PDF (AMS-rendered pages + the student's
-  uploaded PDF) are stored on the approved cycle in the same transaction. An
-  approved Synopsis is served from that frozen copy only. Only a Super Admin may
-  edit an approved Synopsis's live record (title / uploaded PDF, with a mandatory
-  reason, written to `ams_audit_logs`); that never alters the frozen document or
-  any approval/signature history.
+  document shows plus the rendered A4 PDF (generated entirely from the typed form,
+  items 1-7 of the AAU reference) are stored on the approved cycle in the same
+  transaction. An approved Synopsis is served from that frozen copy only. Only a
+  Super Admin may edit an approved Synopsis's live record (the typed fields, with a
+  mandatory reason, written to `ams_audit_logs`); that never alters the frozen
+  document or any approval/signature history.
 * Only ONE First Synopsis per student, enforced by a partial unique index in the
   database. "Revise" Synopsis (a later feature) is a separate `synopsis_type`.
 """
 import hashlib
 import logging
-import os
 import re
-import secrets
-import string
 import urllib.parse
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -49,7 +46,6 @@ from starlette.concurrency import run_in_threadpool
 from app.api.v1.endpoints.ppw import _PPW_LOAD_OPTIONS, _ppw_dict
 from app.core.config import settings
 from app.core.dependencies import get_current_user, require_roles
-from app.core.email import send_email
 from app.core.student_scope import (
     resolve_student_department_id, INCHARGE_SCOPE_ROLES, incharge_scopes_held,
     incharge_can_access_program, resolve_student_program,
@@ -58,12 +54,9 @@ from app.db.base import get_db
 from app.models.audit import AuditLog
 from app.models.ppw import Ppw
 from app.models.research import AdvisoryCommittee, CommitteeMember
-from app.models.synopsis import (
-    Synopsis, SynopsisApprovalCycle, SynopsisApprovalStage, SynopsisFile, SynopsisSignature,
-)
+from app.models.synopsis import Synopsis, SynopsisApprovalCycle, SynopsisApprovalStage
 from app.models.user import Department, Program, User, UserRole
 from app.utils.pdf import ChromiumRenderFailed, ChromiumUnavailable, get_logo_data_uri, render_html_documents
-from app.utils.pdf_merge import InvalidPdf, inspect_pdf, merge_synopsis_package
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/synopsis", tags=["Synopsis"])
@@ -75,7 +68,7 @@ _APPROVER_ROLES = (UserRole.FACULTY, UserRole.HOD, *INCHARGE_SCOPE_ROLES, UserRo
 # A committee stage belongs to a PERSON (their Advisory Committee membership); they may act on it
 # while their active session role is a faculty-type role. Global roles / Student / Super Admin may not.
 _COMMITTEE_ACTING_ROLES = (UserRole.FACULTY, UserRole.HOD)
-_SIGNATORY_STAGES = ("major_advisor", "committee_member", "hod", "dpgs")  # OTP-verified signatures
+# Every approval is a plain confirmed action (no email OTP) since 2026-11-27; the printed document still shows "Signed".
 
 _PHASE_FOR_STAGE = {
     "major_advisor": "major_advisor_pending",
@@ -117,10 +110,17 @@ _ROLE_DISPLAY = {
     "incharge_academic_cell_pg_fishery": "Incharge Academic Cell",
     "incharge_academic_cell_ug_fishery": "Incharge Academic Cell",
 }
-_MAX_BYTES = settings.MAX_FILE_SIZE_MB * 1024 * 1024
-_STORED_NAME_RE = re.compile(r"^[0-9a-f]{32}\.pdf$|^final-[0-9a-f]{32}\.pdf$")
-_ALLOWED_CONTENT_TYPES = {"", "application/pdf", "application/x-pdf", "application/octet-stream"}
-_OTP_TTL_MINUTES = 10
+_STORED_NAME_RE = re.compile(r"^final-[0-9a-f]{32}\.pdf$")
+# Items 2-7 of the AAU reference form (item 1 is `title`), in document order — (column, printed heading).
+CONTENT_FIELDS = (
+    ("intro_objectives", "2. Introduction and Objectives of Investigation"),
+    ("work_resume", "3. A brief resume of work done in India and abroad"),
+    ("technical_programme", "4. Technical Programme of Work (Including location of place of work, facilities available etc.)"),
+    ("collaboration", "5. Collaboration with other Departments (Specify details)"),
+    ("tentative_budget", "6. Tentative budget"),
+    ("bibliography", "7. Bibliography"),
+)
+_CONTENT_KEYS = tuple(k for k, _ in CONTENT_FIELDS)
 _TEMPLATES_DIR = Path(__file__).resolve().parents[3] / "templates"
 _jinja_env = None
 
@@ -135,12 +135,19 @@ class SynopsisCreate(BaseModel):
 class SynopsisUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: Optional[str] = None
+    intro_objectives: Optional[str] = None
+    work_resume: Optional[str] = None
+    technical_programme: Optional[str] = None
+    collaboration: Optional[str] = None
+    tentative_budget: Optional[str] = None
+    bibliography: Optional[str] = None
+    declaration_accepted: Optional[bool] = None
     reason: Optional[str] = None   # required only for the Super Admin override on an approved Synopsis
 
 
 class ApproveIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    otp: Optional[str] = None
+    otp: Optional[str] = None   # ignored — OTP approval removed 2026-11-27; accepted so older clients don't get 422
 
 
 class RevertIn(BaseModel):
@@ -182,16 +189,10 @@ def _name_designation(u: Optional[User]) -> str:
     return f"{_person_name(u)} ({u.designation})" if u.designation else _person_name(u)
 
 
-def _is_dev_environment() -> bool:
-    return settings.ENVIRONMENT.strip().lower() == "development"
-
-
 _LOAD_OPTIONS = (
     selectinload(Synopsis.student).selectinload(User.program),
     selectinload(Synopsis.student).selectinload(User.department),
     selectinload(Synopsis.student).selectinload(User.college),
-    selectinload(Synopsis.files),
-    selectinload(Synopsis.cycles).selectinload(SynopsisApprovalCycle.file),
     selectinload(Synopsis.cycles).selectinload(SynopsisApprovalCycle.stages).selectinload(SynopsisApprovalStage.committee_member),
     selectinload(Synopsis.cycles).selectinload(SynopsisApprovalCycle.stages).selectinload(SynopsisApprovalStage.assignee),
     selectinload(Synopsis.cycles).selectinload(SynopsisApprovalCycle.stages).selectinload(SynopsisApprovalStage.approver),
@@ -219,20 +220,6 @@ def _active_cycle(s: Synopsis) -> Optional[SynopsisApprovalCycle]:
     return c if c and c.status == "active" else None
 
 
-def _latest_file(s: Synopsis) -> Optional[SynopsisFile]:
-    return s.files[-1] if s.files else None
-
-
-def _document_file(s: Synopsis) -> Optional[SynopsisFile]:
-    """The uploaded PDF currently in effect: the file pinned by the ACTIVE cycle (no upload can happen during
-    approval, so it is also the newest), otherwise the newest upload. For an approved Synopsis this is the live
-    record's current file — the frozen document always embeds `cycle.file`, the exact file that was approved."""
-    c = _latest_cycle(s)
-    if c and c.status == "active":
-        return c.file
-    return _latest_file(s)
-
-
 # ── File storage (server-generated names; the client never sees a path) ──────
 
 def _synopsis_dir(synopsis_id: UUID) -> Path:
@@ -243,13 +230,6 @@ def _stored_path(synopsis_id: UUID, stored_filename: str) -> Path:
     if not _STORED_NAME_RE.match(stored_filename or ""):
         raise HTTPException(500, "Invalid stored file reference.")
     return _synopsis_dir(synopsis_id) / stored_filename
-
-
-def _read_stored(synopsis_id: UUID, stored_filename: str) -> bytes:
-    path = _stored_path(synopsis_id, stored_filename)
-    if not path.is_file():
-        raise HTTPException(404, "The stored file is missing on the server.")
-    return path.read_bytes()
 
 
 def _write_stored(synopsis_id: UUID, stored_filename: str, data: bytes) -> None:
@@ -266,35 +246,6 @@ def _unlink_quietly(synopsis_id: UUID, stored_filename: Optional[str]) -> None:
         _stored_path(synopsis_id, stored_filename).unlink(missing_ok=True)
     except (OSError, HTTPException):  # noqa: BLE001 - best-effort cleanup only
         logger.warning("Could not remove stored Synopsis file %s", stored_filename)
-
-
-async def _validate_pdf_upload(upload: UploadFile) -> tuple[bytes, int, str]:
-    """PDF ONLY: extension, declared content type, real `%PDF-` signature, size limit and a real
-    parse. Returns (bytes, page_count, sha256)."""
-    name = (upload.filename or "").strip()
-    if os.path.splitext(name)[1].lower() != ".pdf":
-        raise HTTPException(400, "Only PDF files are accepted.")
-    declared = (upload.content_type or "").split(";")[0].strip().lower()
-    if declared not in _ALLOWED_CONTENT_TYPES:
-        raise HTTPException(400, "Only PDF files are accepted.")
-    data = await upload.read(_MAX_BYTES + 1)
-    if len(data) > _MAX_BYTES:
-        raise HTTPException(413, f"The file exceeds the {settings.MAX_FILE_SIZE_MB} MB limit.")
-    if not data:
-        raise HTTPException(400, "The uploaded file is empty.")
-    if not data.startswith(b"%PDF-"):
-        raise HTTPException(400, "The file is not a PDF document.")
-    try:
-        pages = inspect_pdf(data)
-    except InvalidPdf as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return data, pages, hashlib.sha256(data).hexdigest()
-
-
-def _clean_filename(name: Optional[str]) -> str:
-    base = os.path.basename((name or "synopsis.pdf").replace("\\", "/"))
-    base = "".join(ch for ch in base if ch.isprintable())[:255].strip()
-    return base or "synopsis.pdf"
 
 
 # ── Authorization ────────────────────────────────────────────────────────────
@@ -454,16 +405,6 @@ def _stage_dict(stage: SynopsisApprovalStage, dept_names: dict) -> dict:
         "acted_department": dept_names.get(stage.acted_department_id),
         "acted_at": _iso(stage.acted_at),
         "remark": stage.remark,
-        "requires_otp": stage.stage_type in _SIGNATORY_STAGES,
-    }
-
-
-def _file_dict(f: Optional[SynopsisFile]) -> Optional[dict]:
-    if not f:
-        return None
-    return {
-        "id": str(f.id), "version": f.version_number, "original_filename": f.original_filename,
-        "size_bytes": f.size_bytes, "page_count": f.page_count, "uploaded_at": _iso(f.uploaded_at),
     }
 
 
@@ -512,21 +453,21 @@ async def _build_document_context(s: Synopsis, db: AsyncSession) -> dict:
         } for i, st in enumerate((x for x in cycle.stages if x.stage_type in ("major_advisor", "committee_member")), start=1)]
     else:
         rows = await _live_committee_rows(s.student_id, db)
-    file = _document_file(s)
     title = cycle.title_snapshot if (s.status == "approved" and cycle) else s.title
+    # Incharge Academic Cell approves in the workflow but is deliberately absent from the document.
     return {
         "university": UNIVERSITY_NAME,
         **block,
         "title": title,
+        "sections": [{"heading": heading, "body": getattr(s, key)} for key, heading in CONTENT_FIELDS],
+        "declaration_accepted": s.declaration_accepted,
         "status": s.status,
         "status_label": _STATUS_LABELS.get(s.status, s.status),
         "cycle_number": cycle.cycle_number if cycle else None,
         "committee_rows": rows,
         "hod": _single_stage_view(cycle, "hod", dept_names),
-        "incharge": _single_stage_view(cycle, "incharge_academic_cell", dept_names),
         "dpgs": _single_stage_view(cycle, "dpgs", dept_names),
         "approved_at": _pretty(s.approved_at),
-        "file": {"page_count": file.page_count, "sha256": file.sha256, "original_filename": file.original_filename} if file else None,
     }
 
 
@@ -542,9 +483,9 @@ def _jinja():
     return _jinja_env
 
 
-def _render_html(part: str, context: dict, generated_at: datetime) -> str:
+def _render_html(context: dict, generated_at: datetime) -> str:
     return _jinja().get_template("synopsis_document.html").render(
-        d=_DotDict(context), part=part, logo_data_uri=get_logo_data_uri(), generated_at=generated_at,
+        d=_DotDict(context), logo_data_uri=get_logo_data_uri(), generated_at=generated_at,
     )
 
 
@@ -555,19 +496,14 @@ class _DotDict(dict):
         return _DotDict(value) if isinstance(value, dict) else value
 
 
-def _render_package(context: dict, uploaded_pdf: bytes) -> bytes:
-    """AMS-rendered front + approval pages (one Chromium launch, A4) with the student's uploaded PDF
-    merged between them (fitted to A4). Synchronous — call from a threadpool."""
-    generated_at = _now()
-    front, approval = render_html_documents([
-        _render_html("front", context, generated_at), _render_html("approval", context, generated_at),
-    ])
-    return merge_synopsis_package(front, uploaded_pdf, approval, title=f"Synopsis - {context.get('student_name', '')}")
+def _render_package(context: dict) -> bytes:
+    """The whole A4 Synopsis document, rendered from the typed form. Synchronous — call from a threadpool."""
+    return render_html_documents([_render_html(context, _now())])[0]
 
 
-async def _render_or_503(context: dict, uploaded_pdf: bytes) -> bytes:
+async def _render_or_503(context: dict) -> bytes:
     try:
-        return await run_in_threadpool(_render_package, context, uploaded_pdf)
+        return await run_in_threadpool(_render_package, context)
     except ChromiumUnavailable as exc:
         logger.error("Synopsis document generation unavailable: %s", exc)
         raise HTTPException(503, "PDF generation service is currently unavailable.")
@@ -580,7 +516,6 @@ async def _synopsis_dict(s: Synopsis, viewer: User, db: AsyncSession) -> dict:
     dept_names = await _department_names(db)
     latest = _latest_cycle(s)
     is_owner = viewer.active_role == UserRole.STUDENT and s.student_id == viewer.id
-    current_file = _document_file(s)
     my_stage = await _find_my_stage(s, viewer, db) if viewer.active_role in _APPROVER_ROLES else None
 
     revert_info = None
@@ -602,7 +537,7 @@ async def _synopsis_dict(s: Synopsis, viewer: User, db: AsyncSession) -> dict:
     else:
         committee_rows = [{"sequence": r["sl_no"], "stage_type": "preview", "role_label": r["advisory"], "assigned_to": r["name_designation"],
                            "status": "not_submitted", "acted_by": None, "acted_role": None, "acted_department": None, "acted_at": None,
-                           "remark": None, "requires_otp": True} for r in await _live_committee_rows(s.student_id, db)]
+                           "remark": None} for r in await _live_committee_rows(s.student_id, db)]
         approvals = []
 
     return {
@@ -611,10 +546,11 @@ async def _synopsis_dict(s: Synopsis, viewer: User, db: AsyncSession) -> dict:
         "status": s.status,
         "status_label": _STATUS_LABELS.get(s.status, s.status),
         "title": s.title,
+        **{k: getattr(s, k) for k in _CONTENT_KEYS},
+        "declaration_accepted": s.declaration_accepted,
         "submitted_at": _iso(s.submitted_at),
         "approved_at": _iso(s.approved_at),
         "student": await _student_block(s.student, db),
-        "file": _file_dict(current_file),
         "is_owner": is_owner,
         "can_edit": is_owner and s.status in _EDITABLE_STATUSES,
         "can_admin_edit": viewer.active_role == UserRole.SUPER_ADMIN and s.status == "approved",
@@ -624,7 +560,7 @@ async def _synopsis_dict(s: Synopsis, viewer: User, db: AsyncSession) -> dict:
         "revert_info": revert_info,
         "frozen_document": bool(s.status == "approved" and latest and latest.frozen_pdf_filename),
         "my_pending_stage": (
-            {"stage_type": my_stage.stage_type, "role_label": my_stage.role_label, "requires_otp": my_stage.stage_type in _SIGNATORY_STAGES}
+            {"stage_type": my_stage.stage_type, "role_label": my_stage.role_label}
             if my_stage else None
         ),
         "history": [{
@@ -635,7 +571,6 @@ async def _synopsis_dict(s: Synopsis, viewer: User, db: AsyncSession) -> dict:
             "reverted_at": _iso(c.reverted_at),
             "revert_remark": c.revert_remark,
             "title": c.title_snapshot,
-            "file": _file_dict(c.file),
             "stages": [_stage_dict(st, dept_names) for st in c.stages],
         } for c in s.cycles],
     }
@@ -736,7 +671,6 @@ async def list_pending_approvals(db: AsyncSession = Depends(get_db), user: User 
             "status": s.status,
             "status_label": _STATUS_LABELS.get(s.status, s.status),
             "acting_as": stage.role_label,
-            "requires_otp": stage.stage_type in _SIGNATORY_STAGES,
             "cycle_number": cycle.cycle_number if cycle else None,
             "submitted_at": _iso(cycle.submitted_at) if cycle else None,
         })
@@ -773,83 +707,25 @@ async def update_synopsis(
     synopsis_id: UUID, body: SynopsisUpdate, request: Request, db: AsyncSession = Depends(get_db),
     user: User = Depends(require_roles(UserRole.STUDENT, UserRole.SUPER_ADMIN)),
 ):
+    """Save the typed form (any subset of fields). Text is trimmed; blank clears a field. Completeness
+    is checked only at submit, so a student can save a partial draft."""
     s = await _get_synopsis(synopsis_id, db)
     override = _authorize_edit(s, user)
-    if body.title is None:
+    data = body.model_dump(exclude_unset=True, exclude={"reason"})
+    if not data:
         raise HTTPException(400, "Nothing to update.")
-    new_title = body.title.strip() or None
+    changes = {k: (v.strip() or None) if isinstance(v, str) else v for k, v in data.items()}
+    if "declaration_accepted" in changes and changes["declaration_accepted"] is None:
+        raise HTTPException(400, "declaration_accepted must be true or false.")
     if override:
         reason = _require_reason(body.reason)
-        if not new_title:
+        if "title" in changes and not changes["title"]:
             raise HTTPException(400, "The title of an approved Synopsis cannot be blank.")
-        _audit(db, request, user, s, "synopsis.admin_edit_title", {"title": s.title}, {"title": new_title}, reason)
-    s.title = new_title
+        _audit(db, request, user, s, "synopsis.admin_edit", {k: getattr(s, k) for k in changes}, changes, reason)
+    for k, v in changes.items():
+        setattr(s, k, v)
     await db.commit()
     return await _synopsis_dict(await _get_synopsis(synopsis_id, db), user, db)
-
-
-@router.post("/{synopsis_id}/file", status_code=201)
-async def upload_synopsis_file(
-    synopsis_id: UUID, request: Request, file: UploadFile = File(...), reason: Optional[str] = Form(None),
-    db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.STUDENT, UserRole.SUPER_ADMIN)),
-):
-    """Upload (or replace) the Synopsis PDF. PDF only — see `_validate_pdf_upload`. Each upload is a new
-    immutable version; a superseded version that no approval cycle references is removed."""
-    s = await _get_synopsis(synopsis_id, db)
-    override = _authorize_edit(s, user)
-    reason_text = _require_reason(reason) if override else None
-    data, pages, digest = await _validate_pdf_upload(file)
-
-    version = (max((f.version_number for f in s.files), default=0)) + 1
-    stored_name = f"{uuid.uuid4().hex}.pdf"
-    referenced = {c.file_id for c in s.cycles}
-    obsolete = [f for f in s.files if f.id not in referenced]
-    previous = _latest_file(s)
-
-    _write_stored(s.id, stored_name, data)
-    new_file = SynopsisFile(
-        synopsis_id=s.id, version_number=version, original_filename=_clean_filename(file.filename), stored_filename=stored_name,
-        content_type="application/pdf", size_bytes=len(data), sha256=digest, page_count=pages, uploaded_by=user.id,
-    )
-    db.add(new_file)
-    for old in obsolete:
-        await db.delete(old)
-    if override:
-        _audit(db, request, user, s, "synopsis.admin_replace_file",
-               {"file": _file_dict(previous)}, {"file": {"version": version, "original_filename": new_file.original_filename, "sha256": digest}}, reason_text)
-    try:
-        await db.commit()
-    except IntegrityError:
-        await db.rollback()
-        _unlink_quietly(s.id, stored_name)
-        raise HTTPException(409, "Another upload was in progress. Please try again.")
-    for old in obsolete:
-        _unlink_quietly(s.id, old.stored_filename)
-    return await _synopsis_dict(await _get_synopsis(synopsis_id, db), user, db)
-
-
-@router.get("/{synopsis_id}/file")
-async def download_synopsis_file(
-    synopsis_id: UUID, file_id: Optional[UUID] = None, inline: bool = False,
-    db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
-):
-    """The uploaded PDF, streamed through this authorized endpoint (no path is ever exposed). `file_id`,
-    if given, must belong to THIS Synopsis."""
-    s = await _get_synopsis(synopsis_id, db)
-    await _authorize_view(s, user, db)
-    chosen = _document_file(s)
-    if file_id is not None:
-        chosen = next((f for f in s.files if f.id == file_id), None)
-        if not chosen:
-            raise HTTPException(404, "File not found.")
-    if not chosen:
-        raise HTTPException(404, "No PDF has been uploaded yet.")
-    data = _read_stored(s.id, chosen.stored_filename)
-    filename = urllib.parse.quote(chosen.original_filename, safe="")
-    return Response(
-        content=data, media_type="application/pdf",
-        headers={"Content-Disposition": f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{filename}"},
-    )
 
 
 # ── Submit (starts a new approval cycle) ─────────────────────────────────────
@@ -871,11 +747,11 @@ async def submit_synopsis(
         raise HTTPException(400, "This Synopsis is already under approval or approved.")
     if not (s.title and s.title.strip()):
         raise HTTPException(400, "Enter the Title of the Research Problem before submitting.")
-    file = _latest_file(s)
-    if not file:
-        raise HTTPException(400, "Upload your Synopsis PDF before submitting.")
-    if not _stored_path(s.id, file.stored_filename).is_file():
-        raise HTTPException(400, "Your uploaded PDF is missing on the server; please upload it again.")
+    missing = [heading for key, heading in CONTENT_FIELDS if not (getattr(s, key) or "").strip()]
+    if missing:
+        raise HTTPException(400, "Fill in every section before submitting. Missing: " + "; ".join(missing) + ".")
+    if not s.declaration_accepted:
+        raise HTTPException(400, "Accept the declaration before submitting.")
 
     committee = (await db.execute(
         select(AdvisoryCommittee).options(selectinload(AdvisoryCommittee.members).selectinload(CommitteeMember.faculty))
@@ -897,7 +773,7 @@ async def submit_synopsis(
     next_number = (max((c.cycle_number for c in s.cycles), default=0)) + 1
     now = _now()
     cycle = SynopsisApprovalCycle(
-        synopsis_id=s.id, cycle_number=next_number, file_id=file.id, title_snapshot=s.title.strip(), status="active", submitted_at=now,
+        synopsis_id=s.id, cycle_number=next_number, title_snapshot=s.title.strip(), status="active", submitted_at=now,
     )
     db.add(cycle)
     await db.flush()
@@ -922,49 +798,6 @@ async def submit_synopsis(
 
 
 # ── OTP / approve / revert ───────────────────────────────────────────────────
-
-def _send_otp_email(to: str, code: str) -> None:
-    send_email(
-        to, "AVFU AMS — Synopsis Approval OTP",
-        f"Your OTP for Synopsis approval is: {code}\n\nThis code is valid for {_OTP_TTL_MINUTES} minutes. "
-        "If you did not request this, you can safely ignore this email.",
-    )
-
-
-@router.get("/{synopsis_id}/approval/otp")
-async def request_approval_otp(
-    synopsis_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_APPROVER_ROLES)),
-):
-    s = await _get_synopsis(synopsis_id, db)
-    stage = await _require_my_stage(s, user, db)
-    if stage.stage_type not in _SIGNATORY_STAGES:
-        raise HTTPException(400, "The Incharge Academic Cell approval is a workflow action and does not need an OTP.")
-    code = "".join(secrets.choice(string.digits) for _ in range(6))
-    db.add(SynopsisSignature(approval_stage_id=stage.id, user_id=user.id, otp_code=code, otp_expires_at=_now() + timedelta(minutes=_OTP_TTL_MINUTES)))
-    await db.commit()
-    _send_otp_email(user.email, code)
-    response = {"message": "OTP sent to your email."}
-    if _is_dev_environment():
-        response["dev_otp"] = code   # development convenience only; never returned unless ENVIRONMENT == "development"
-    return response
-
-
-async def _consume_otp(stage: SynopsisApprovalStage, user: User, otp: str, request: Request, db: AsyncSession) -> None:
-    sig = (await db.execute(
-        select(SynopsisSignature).where(
-            SynopsisSignature.approval_stage_id == stage.id, SynopsisSignature.user_id == user.id,
-            SynopsisSignature.otp_used == False, SynopsisSignature.otp_expires_at > _now(),  # noqa: E712
-        ).order_by(SynopsisSignature.created_at.desc()).limit(1)
-    )).scalar_one_or_none()
-    if not sig:
-        raise HTTPException(400, "No valid OTP found. Please request a new OTP.")
-    if not otp or not secrets.compare_digest(otp, sig.otp_code or ""):
-        raise HTTPException(400, "Invalid OTP.")
-    sig.otp_used = True
-    sig.verified_at = _now()
-    sig.ip_address = request.client.host if request.client else None
-    sig.user_agent = request.headers.get("user-agent")
-
 
 async def _lock_and_reload(s: Synopsis, stage: SynopsisApprovalStage, cycle: SynopsisApprovalCycle, db: AsyncSession) -> list[SynopsisApprovalStage]:
     """Serialize concurrent actions on one Synopsis: take a row lock, then re-read the Synopsis status and each
@@ -1006,8 +839,6 @@ async def approve_synopsis_stage(
     stage = next(x for x in stages if x.id == stage.id)
     now = _now()
 
-    if stage.stage_type in _SIGNATORY_STAGES:
-        await _consume_otp(stage, user, body.otp or "", request, db)
     _record_action(stage, user, "approved", now)
 
     if stage.stage_type == "major_advisor":
@@ -1067,11 +898,10 @@ async def revert_synopsis_stage(
 
 async def _freeze_final_document(s: Synopsis, cycle: SynopsisApprovalCycle, db: AsyncSession) -> None:
     """Called inside the DPGS-approval transaction. Builds the document snapshot from the just-approved
-    state, renders the A4 package (AMS pages + the submitted PDF) and stores both on the approved cycle. If
+    state, renders the A4 document and stores both on the approved cycle. If
     anything fails the caller rolls the approval back, so an approved Synopsis ALWAYS has a frozen document."""
     context = await _build_document_context(s, db)
-    uploaded = _read_stored(s.id, cycle.file.stored_filename)
-    pdf = await _render_or_503(context, uploaded)
+    pdf = await _render_or_503(context)
     name = f"final-{uuid.uuid4().hex}.pdf"
     _write_stored(s.id, name, pdf)
     cycle.snapshot = context
@@ -1099,12 +929,10 @@ async def get_synopsis_document(
                 logger.error("Frozen Synopsis document failed its integrity check (synopsis_id=%s)", s.id)
                 raise HTTPException(500, "The stored final document failed its integrity check.")
         else:
-            pdf = await _render_or_503(cycle.snapshot, _read_stored(s.id, cycle.file.stored_filename))
+            pdf = await _render_or_503(cycle.snapshot)
     else:
-        file = _document_file(s)
-        if not file:
-            raise HTTPException(400, "Upload the Synopsis PDF before the document can be generated.")
-        pdf = await _render_or_503(await _build_document_context(s, db), _read_stored(s.id, file.stored_filename))
+        # Live render — this is also the student's preview before submission.
+        pdf = await _render_or_503(await _build_document_context(s, db))
     roll = s.student.student_roll or str(s.student_id)
     safe_roll = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in roll)
     filename = urllib.parse.quote(f"Synopsis-{safe_roll}-{s.status}.pdf", safe="")

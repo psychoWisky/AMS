@@ -18,8 +18,8 @@ import uuid
 from pathlib import Path
 
 import httpx
-from pypdf import PdfReader, PdfWriter
-from reportlab.lib.pagesizes import A3, A4, LETTER, landscape
+from pypdf import PdfReader
+from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 from sqlalchemy import delete, func, select, text
 
@@ -82,15 +82,6 @@ def _pdf(pages: int = 1, text_: str = UPLOADED_TEXT, size=A4) -> bytes:
         c.showPage()
     c.save()
     return buf.getvalue()
-
-
-def _encrypted_pdf() -> bytes:
-    w = PdfWriter()
-    w.add_blank_page(width=200, height=200)
-    w.encrypt("secret")
-    out = io.BytesIO()
-    w.write(out)
-    return out.getvalue()
 
 
 def _pages_text(pdf: bytes) -> list[str]:
@@ -157,10 +148,8 @@ async def _committee_state(student_key):
 
 
 async def _sign(sid, token):
-    r = await _call("GET", f"/synopsis/{sid}/approval/otp", token)
-    if r.status_code != 200:
-        return r          # refused at the OTP step (e.g. 403): the caller inspects it
-    return await _call("POST", f"/synopsis/{sid}/approval/approve", token, json={"otp": r.json()["dev_otp"]})
+    """One plain approve call — OTP approval was removed 2026-11-27."""
+    return await _call("POST", f"/synopsis/{sid}/approval/approve", token, json={})
 
 
 async def _approve_ok(sid, token, note=""):
@@ -181,15 +170,26 @@ async def _detail(sid, token) -> dict:
     return r.json()
 
 
-async def _prepare(student_key, title="ZZTEST research problem", pdf=None) -> str:
-    """create -> title -> upload; returns the synopsis id (does not submit)."""
+# Items 2-7 of the typed form (0066 — replaced the PDF upload).
+FORM = {
+    "intro_objectives": f"{UPLOADED_TEXT} introduction\nObjective a) database\nObjective b) scale",
+    "work_resume": "ZZTEST resume India and abroad",
+    "technical_programme": "ZZTEST location Khanapara; 5 districts; 30 respondents",
+    "collaboration": "ZZTEST line departments as required",
+    "tentative_budget": "Chemicals 30000\nSurvey 10000\nTotal 40000",
+    "bibliography": "ZZTEST Burmeister et al. (2020) OBRS",
+}
+
+
+async def _prepare(student_key, title="ZZTEST research problem", form=None) -> str:
+    """create -> title + typed form + declaration; returns the synopsis id (does not submit)."""
     r = await _call("POST", "/synopsis", TOK[student_key], json={})
     assert r.status_code == 201, r.text
     sid = r.json()["id"]
     SYN[student_key] = sid
-    assert (await _call("PATCH", f"/synopsis/{sid}", TOK[student_key], json={"title": title})).status_code == 200
-    r = await _call("POST", f"/synopsis/{sid}/file", TOK[student_key], files={"file": ("mysyn.pdf", pdf or _pdf(2), "application/pdf")})
-    assert r.status_code == 201, r.text
+    body = {"title": title, **(form if form is not None else FORM), "declaration_accepted": True}
+    r = await _call("PATCH", f"/synopsis/{sid}", TOK[student_key], json=body)
+    assert r.status_code == 200, r.text
     return sid
 
 
@@ -341,7 +341,7 @@ async def _run(name, fn):
         await fn()
         record(name, True)
     except Exception as e:  # noqa: BLE001
-        record(name, False, f"{type(e).__name__}: {e}")
+        import traceback; record(name, False, f"{type(e).__name__}: {e} @ {traceback.extract_tb(e.__traceback__)[-1].lineno}")
 
 
 # ── tests ────────────────────────────────────────────────────────────────────
@@ -394,43 +394,28 @@ async def t_create_and_uniqueness():
     assert (await _row(SYN["s1"])).title == "ZZTEST first title"
 
 
-async def t_upload_validation():
+async def t_form_fields():
+    """The PDF upload is gone (0066); items 2-7 are typed, saved partially, trimmed, owner-only."""
     sid = SYN["s1"]
-    up = lambda name, data, ct="application/pdf", tok=None: _call("POST", f"/synopsis/{sid}/file", tok or TOK["s1"], files={"file": (name, data, ct)})
-    docx = b"PK\x03\x04" + b"0" * 200
-    assert (await up("s.docx", docx, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")).status_code == 400
-    assert (await up("s.doc", b"\xd0\xcf\x11\xe0" + b"0" * 100, "application/msword")).status_code == 400
-    assert (await up("s.txt", _pdf(1), "text/plain")).status_code == 400, "a PDF renamed .txt is not accepted"
-    assert (await up("s.pdf", _pdf(1), "image/png")).status_code == 400, "wrong declared content type"
-    assert (await up("s.pdf", b"\x89PNG\r\n\x1a\n" + b"0" * 200, "application/pdf")).status_code == 400, "PNG bytes named .pdf"
-    assert (await up("s.pdf", b"just some text", "application/pdf")).status_code == 400
-    assert (await up("s.pdf", b"%PDF-1.4\nthis is not really a pdf at all\n%%EOF", "application/pdf")).status_code == 400, "magic bytes alone are not enough"
-    assert (await up("s.pdf", b"", "application/pdf")).status_code == 400
-    assert (await up("s.pdf", _encrypted_pdf(), "application/pdf")).status_code == 400, "encrypted PDFs are rejected"
-    big = b"%PDF-1.4\n" + b"0" * (settings.MAX_FILE_SIZE_MB * 1024 * 1024)
-    assert (await up("big.pdf", big, "application/pdf")).status_code == 413, "oversized"
-    async with AsyncSessionLocal() as db:
-        assert (await db.execute(select(func.count()).select_from(SynopsisFile).where(SynopsisFile.synopsis_id == uuid.UUID(sid)))).scalar_one() == 0, "nothing stored for rejected uploads"
-    # valid upload: Letter-size, 3 pages
-    r = await up("My Synopsis (final).pdf", _pdf(3, size=LETTER))
-    assert r.status_code == 201, r.text
+    r = await _call("POST", f"/synopsis/{sid}/file", TOK["s1"], files={"file": ("s.pdf", _pdf(1), "application/pdf")})
+    assert r.status_code in (404, 405), r.status_code
+    assert (await _call("GET", f"/synopsis/{sid}/file", TOK["s1"])).status_code in (404, 405)
+    r = await _call("PATCH", f"/synopsis/{sid}", TOK["s1"], json={"intro_objectives": "  line one\nline two  ", "bibliography": "x"})
+    assert r.status_code == 200, r.text
     d = r.json()
-    assert d["file"]["version"] == 1 and d["file"]["page_count"] == 3 and d["file"]["original_filename"] == "My Synopsis (final).pdf"
-    assert "stored_filename" not in str(d) and "uploads" not in str(d), "no filesystem path is exposed"
-    # replacing creates version 2 and removes the unreferenced version 1 from disk and DB
-    files_before = sorted(p.name for p in (_UPLOAD_ROOT / sid).iterdir())
-    r = await up("v2.pdf", _pdf(1, "ZZTEST V2 BODY", A4))
-    assert r.status_code == 201 and r.json()["file"]["version"] == 2
-    files_after = sorted(p.name for p in (_UPLOAD_ROOT / sid).iterdir())
-    assert len(files_after) == 1 and files_after != files_before, (files_before, files_after)
-    async with AsyncSessionLocal() as db:
-        assert (await db.execute(select(func.count()).select_from(SynopsisFile).where(SynopsisFile.synopsis_id == uuid.UUID(sid)))).scalar_one() == 1
-    # only the owner can upload
-    assert (await up("x.pdf", _pdf(1), tok=TOK["s2"])).status_code == 404
-    assert (await up("x.pdf", _pdf(1), tok=TOK["ma"])).status_code == 403
-    assert (await up("x.pdf", _pdf(1), tok=TOK["hod1"])).status_code == 403
-    # put the 3-page Letter file back as the working version
-    assert (await up("My Synopsis (final).pdf", _pdf(3, size=LETTER))).status_code == 201
+    assert d["intro_objectives"] == "line one\nline two" and d["bibliography"] == "x" and d["work_resume"] is None and d["declaration_accepted"] is False
+    assert "file" not in d
+    assert (await _call("PATCH", f"/synopsis/{sid}", TOK["s1"], json={"bibliography": "   "})).json()["bibliography"] is None, "blank clears"
+    long_text = "ZZTEST long " * 2000   # no length limit on any typed field
+    r = await _call("PATCH", f"/synopsis/{sid}", TOK["s1"], json={"title": long_text, "work_resume": long_text})
+    assert r.status_code == 200 and r.json()["work_resume"] == long_text.strip() and r.json()["title"] == long_text.strip()
+    assert (await _call("PATCH", f"/synopsis/{sid}", TOK["s1"], json={})).status_code == 400
+    assert (await _call("PATCH", f"/synopsis/{sid}", TOK["s1"], json={"declaration_accepted": None})).status_code == 400
+    assert (await _call("PATCH", f"/synopsis/{sid}", TOK["s1"], json={"file_id": str(uuid.uuid4())})).status_code == 422
+    assert (await _call("PATCH", f"/synopsis/{sid}", TOK["s2"], json={"bibliography": "hijack"})).status_code == 404
+    assert (await _call("PATCH", f"/synopsis/{sid}", TOK["ma"], json={"bibliography": "x"})).status_code == 403
+    r = await _call("PATCH", f"/synopsis/{sid}", TOK["s1"], json={**FORM, "declaration_accepted": True})
+    assert r.status_code == 200 and all(r.json()[k] == v for k, v in FORM.items()) and r.json()["declaration_accepted"] is True
 
 
 async def t_submit_preconditions():
@@ -440,14 +425,14 @@ async def t_submit_preconditions():
     r = await _call("PATCH", f"/synopsis/{sid}/submit", TOK["s1"])
     assert r.status_code == 400 and "Title" in r.json()["detail"], r.text
     assert (await _call("PATCH", f"/synopsis/{sid}", TOK["s1"], json={"title": "ZZTEST Prevalence and therapeutic management study"})).status_code == 200
-    # no file
-    await _prepare("s3")
-    async with AsyncSessionLocal() as db:   # remove S3's file to test the missing-file rule
-        await db.execute(delete(SynopsisFile).where(SynopsisFile.synopsis_id == uuid.UUID(SYN["s3"])))
-        await db.commit()
+    # a missing section, then the declaration
+    await _prepare("s3", form={**FORM, "collaboration": "  "})
     r = await _call("PATCH", f"/synopsis/{SYN['s3']}/submit", TOK["s3"])
-    assert r.status_code == 400 and "PDF" in r.json()["detail"], r.text
-    assert (await _call("POST", f"/synopsis/{SYN['s3']}/file", TOK["s3"], files={"file": ("a.pdf", _pdf(1), "application/pdf")})).status_code == 201
+    assert r.status_code == 400 and "5. Collaboration" in r.json()["detail"] and "2. Introduction" not in r.json()["detail"], r.text
+    assert (await _call("PATCH", f"/synopsis/{SYN['s3']}", TOK["s3"], json={"collaboration": "ZZTEST none", "declaration_accepted": False})).status_code == 200
+    r = await _call("PATCH", f"/synopsis/{SYN['s3']}/submit", TOK["s3"])
+    assert r.status_code == 400 and "declaration" in r.json()["detail"], r.text
+    assert (await _call("PATCH", f"/synopsis/{SYN['s3']}", TOK["s3"], json={"declaration_accepted": True})).status_code == 200
     # no advisory committee
     r = await _call("PATCH", f"/synopsis/{SYN['s3']}/submit", TOK["s3"])
     assert r.status_code == 400 and "Advisory Committee" in r.json()["detail"], r.text
@@ -464,7 +449,7 @@ async def t_submit_preconditions():
     # a draft is private: approvers of every kind get 404
     for tok in ("ma", "hod1", "x", "dpgs"):
         assert (await _call("GET", f"/synopsis/{SYN['s1']}", TOK[tok])).status_code == 404, tok
-    # a draft document can be previewed by its owner once a file exists
+    # the owner can preview the generated document before submitting
     r = await _call("GET", f"/synopsis/{SYN['s1']}/document", TOK["s1"])
     assert r.status_code == 200 and r.content[:5] == b"%PDF-"
 
@@ -479,15 +464,11 @@ async def t_workflow_stage_order_and_all_members():
     assert (await _call("PATCH", f"/synopsis/{sid}/submit", TOK["s1"])).status_code == 400, "cannot re-submit while under approval"
     # stages cannot be skipped: nobody but the Major Advisor can act now
     for who in ("co", "mm", "mn", "sp", "ot1", "ot2", "x", "hod1", "dpgs", "incfac:incharge", "incfac:faculty"):
-        r = await _call("GET", f"/synopsis/{sid}/approval/otp", TOK[who])
+        r = await _call("POST", f"/synopsis/{sid}/approval/approve", TOK[who], json={})
         assert r.status_code == 403, (who, r.status_code)
-        r = await _call("POST", f"/synopsis/{sid}/approval/approve", TOK[who], json={"otp": "000000"})
-        assert r.status_code == 403, (who, r.status_code)
-    # MA: OTP is mandatory and must be right
-    assert (await _call("POST", f"/synopsis/{sid}/approval/approve", TOK["ma"], json={"otp": "123456"})).status_code == 400   # no OTP requested yet
-    r = await _call("GET", f"/synopsis/{sid}/approval/otp", TOK["ma"])
-    assert (await _call("POST", f"/synopsis/{sid}/approval/approve", TOK["ma"], json={"otp": "not-it"})).status_code == 400
-    assert (await _call("POST", f"/synopsis/{sid}/approval/approve", TOK["ma"], json={"otp": r.json()["dev_otp"]})).status_code == 200
+    # MA: no OTP any more — the endpoint is gone and one plain approve call is enough
+    assert (await _call("GET", f"/synopsis/{sid}/approval/otp", TOK["ma"])).status_code in (404, 405)
+    assert (await _call("POST", f"/synopsis/{sid}/approval/approve", TOK["ma"], json={})).status_code == 200
     assert (await _detail(sid, TOK["s1"]))["status"] == "committee_pending"
     assert (await _sign(sid, TOK["ma"])).status_code == 403, "the MA cannot approve twice"
     # committee: every member must approve; HOD/Incharge/DPGS cannot act early
@@ -504,13 +485,12 @@ async def t_workflow_stage_order_and_all_members():
     await _approve_ok(sid, TOK["ot2"], "ot2")
     assert (await _detail(sid, TOK["s1"]))["status"] == "hod_pending"
     # HOD stage: wrong department HOD refused, right one accepted
-    assert (await _call("GET", f"/synopsis/{sid}/approval/otp", TOK["hod2"])).status_code == 403
+    assert (await _call("POST", f"/synopsis/{sid}/approval/approve", TOK["hod2"], json={})).status_code == 403
     for who in ("ma", "dpgs", "incfac:incharge"):
         assert (await _call("POST", f"/synopsis/{sid}/approval/approve", TOK[who], json={"otp": "1"})).status_code == 403, who
     await _approve_ok(sid, TOK["hod1"], "hod")
     assert (await _detail(sid, TOK["s1"]))["status"] == "incharge_pending"
-    # Incharge: no OTP needed/possible, only the Incharge session may act (not DPGS/HOD/faculty session of the same person)
-    assert (await _call("GET", f"/synopsis/{sid}/approval/otp", TOK["incfac:incharge"])).status_code == 400
+    # Incharge: only the Incharge session may act (not DPGS/HOD/faculty session of the same person)
     for who in ("dpgs", "hod1", "incfac:faculty", "ma"):
         assert (await _call("POST", f"/synopsis/{sid}/approval/approve", TOK[who], json={})).status_code == 403, who
     await _incharge_approve(sid, TOK["incfac:incharge"])
@@ -519,16 +499,14 @@ async def t_workflow_stage_order_and_all_members():
         assert (await _call("POST", f"/synopsis/{sid}/approval/approve", TOK[who], json={"otp": "1"})).status_code == 403, who
     d = await _approve_ok(sid, TOK["dpgs"], "dpgs")
     assert d["status"] == "approved"
-    # persisted audit trail: every stage approved by the right person, signatories have a consumed OTP, Incharge has none
+    # persisted audit trail: every stage approved by the right person; no OTP/signature rows are written any more
     cyc = (await _cycles(sid))[0]
     stages = await _stages(cyc.id)
     assert cyc.status == "approved" and len(stages) == 10 and all(s.status == "approved" for s in stages), [(s.role_label, s.status) for s in stages]
     async with AsyncSessionLocal() as db:
-        sig = {sid_: n for sid_, n in (await db.execute(
-            select(SynopsisSignature.approval_stage_id, func.count()).where(SynopsisSignature.approval_stage_id.in_([s.id for s in stages]), SynopsisSignature.otp_used == True)  # noqa: E712
-            .group_by(SynopsisSignature.approval_stage_id))).all()}
+        sig = (await db.execute(select(func.count()).select_from(SynopsisSignature).where(SynopsisSignature.approval_stage_id.in_([s.id for s in stages])))).scalar_one()
+    assert sig == 0, "no OTP records"
     for st in stages:
-        assert (st.id in sig) == (st.stage_type != "incharge_academic_cell"), f"OTP signature record mismatch for {st.role_label}"
         assert st.approver_id and st.acted_at and st.acted_role
     assert next(s for s in stages if s.stage_type == "incharge_academic_cell").approver_id == U["incfac"]
 
@@ -544,12 +522,12 @@ async def t_final_freeze_and_locks():
     S["frozen_sha"], S["frozen_bytes"] = cyc.frozen_pdf_sha256, frozen
     # nobody but the Super Admin can edit; the student cannot restart or create another
     assert (await _call("PATCH", f"/synopsis/{sid}", TOK["s1"], json={"title": "change"})).status_code == 400
-    assert (await _call("POST", f"/synopsis/{sid}/file", TOK["s1"], files={"file": ("n.pdf", _pdf(1), "application/pdf")})).status_code == 400
+    assert (await _call("PATCH", f"/synopsis/{sid}", TOK["s1"], json={"bibliography": "change"})).status_code == 400
     assert (await _call("PATCH", f"/synopsis/{sid}/submit", TOK["s1"])).status_code == 400
     assert (await _call("POST", "/synopsis", TOK["s1"], json={})).status_code == 409
     for who in ("ma", "hod1", "dpgs", "incfac:incharge", "mm", "x"):
         assert (await _call("PATCH", f"/synopsis/{sid}", TOK[who], json={"title": "change", "reason": "r"})).status_code == 403, who
-        assert (await _call("POST", f"/synopsis/{sid}/file", TOK[who], files={"file": ("n.pdf", _pdf(1), "application/pdf")})).status_code == 403, who
+        assert (await _call("PATCH", f"/synopsis/{sid}", TOK[who], json={"bibliography": "change", "reason": "r"})).status_code == 403, who
         assert (await _call("POST", f"/synopsis/{sid}/approval/revert", TOK[who], json={"remark": "late revert"})).status_code == 403, who
     assert (await _row(sid)).title == "ZZTEST Prevalence and therapeutic management study"
     # the served document is the frozen file
@@ -570,13 +548,13 @@ async def t_super_admin_override_and_frozen_stability():
     stages_before = [(s.id, s.status, s.approver_id, s.acted_at) for s in await _stages((await _cycles(sid))[0].id)]
     r = await _call("PATCH", f"/synopsis/{sid}", S["SA"], json={"title": new_title, "reason": "Typographical correction requested by the student"})
     assert r.status_code == 200 and r.json()["title"] == new_title
-    r = await _call("POST", f"/synopsis/{sid}/file", S["SA"], data={"reason": "Corrected scan supplied"}, files={"file": ("fixed.pdf", _pdf(1, "ZZTEST ADMIN REPLACEMENT"), "application/pdf")})
-    assert r.status_code == 201 and r.json()["file"]["version"] >= 2
-    assert (await _call("POST", f"/synopsis/{sid}/file", S["SA"], files={"file": ("fixed.pdf", _pdf(1), "application/pdf")})).status_code == 400, "reason required for the file too"
+    r = await _call("PATCH", f"/synopsis/{sid}", S["SA"], json={"bibliography": "ZZTEST ADMIN REPLACEMENT", "reason": "Corrected reference list"})
+    assert r.status_code == 200 and r.json()["bibliography"] == "ZZTEST ADMIN REPLACEMENT"
+    assert (await _call("PATCH", f"/synopsis/{sid}", S["SA"], json={"bibliography": "y"})).status_code == 400, "reason required for every field"
     # audited
     async with AsyncSessionLocal() as db:
         logs = (await db.execute(select(AuditLog).where(AuditLog.entity_id == sid).order_by(AuditLog.created_at))).scalars().all()
-    assert [l.action for l in logs] == ["synopsis.admin_edit_title", "synopsis.admin_replace_file"], [l.action for l in logs]
+    assert [l.action for l in logs] == ["synopsis.admin_edit", "synopsis.admin_edit"], [l.action for l in logs]
     assert logs[0].old_value["title"] == "ZZTEST Prevalence and therapeutic management study" and logs[0].new_value["title"] == new_title
     assert logs[0].metadata_["reason"].startswith("Typographical") and logs[0].role_context == "super_admin" and logs[0].user_id == S["ADMIN"]
     # history and the frozen document are untouched
@@ -602,7 +580,7 @@ async def t_super_admin_override_and_frozen_stability():
         assert r.status_code == 200 and r.content[:5] == b"%PDF-"
         rebuilt = _all_text(r.content)
         assert "RENAMED" not in rebuilt and "Retired" not in rebuilt and f"{_LABEL} College" in rebuilt
-        assert UPLOADED_TEXT in rebuilt and "ADMIN REPLACEMENT" not in rebuilt, "the rebuilt package embeds the ORIGINAL approved upload, not the admin's replacement"
+        assert UPLOADED_TEXT in rebuilt and "ADMIN REPLACEMENT" not in rebuilt, "the rebuilt document shows the ORIGINAL approved content, not the admin's later edit"
         # a tampered stored copy is detected
         (_UPLOAD_ROOT / sid / cyc.frozen_pdf_filename).write_bytes(S["frozen_bytes"] + b"x")
         r = await _call("GET", f"/synopsis/{sid}/document", TOK["s1"])
@@ -617,42 +595,40 @@ async def t_super_admin_override_and_frozen_stability():
 
 
 async def t_document_contents_final():
-    """Contents of the approved S1 package (frozen bytes captured before the live-data changes)."""
+    """Contents of the approved S1 document (frozen bytes captured before the live-data changes): one A4
+    document generated from the typed form, AAU layout, no Incharge Academic Cell anywhere."""
     pdf = S["frozen_bytes"]
     reader = PdfReader(io.BytesIO(pdf))
-    assert all(is_a4(float(p.mediabox.width), float(p.mediabox.height)) for p in reader.pages), "every page is A4 (Letter upload fitted)"
-    pages = _pages_text(pdf)
-    assert len(pages) == 1 + 3 + 1, len(pages)          # front + 3 uploaded + approval
-    front, approval = pages[0], pages[-1]
-    assert all(UPLOADED_TEXT in p for p in pages[1:4]), "uploaded pages sit between the AMS front and approval pages"
+    assert all(is_a4(float(p.mediabox.width), float(p.mediabox.height)) for p in reader.pages), "every page is A4"
+    text_ = _all_text(pdf)
     for expected in ("Assam Veterinary And Fishery University", f"{_LABEL} College", "Master of Veterinary Science",
                      f"ZZTEST SYNS1", f"ZZTEST-SYN-s1-{_TAG}", "ZZTEST Prevalence and therapeutic management study",
-                     f"Major Discipline : {S['D1'].name}", f"Minor Discipline : {S['D2'].name}", f"Supporting Discipline : {S['D3'].name}"):
-        assert expected in front, f"front page is missing {expected!r}: {front[:400]}"
-    assert "Assam Agricultural" not in " ".join(pages) and "AAU" not in " ".join(pages)
+                     f"Major Discipline : {S['D1'].name}", f"Minor Discipline : {S['D2'].name}", f"Supporting Discipline : {S['D3'].name}",
+                     "1. Title of the Research Problem", *[h for _, h in synopsis_module.CONTENT_FIELDS],
+                     UPLOADED_TEXT, "ZZTEST Burmeister et al. (2020) OBRS", "Chemicals 30000"):
+        assert expected in text_, f"document is missing {expected!r}: {text_[:400]}"
+    assert text_.index("1. Title of the Research Problem") < text_.index("2. Introduction") < text_.index("7. Bibliography") < text_.index("SL No Name and Designation Advisory Action")
+    assert "Assam Agricultural" not in text_ and "AAU" not in text_
+    approval = text_[text_.index("SL No Name and Designation"):]
     for name in ("MA", "CO", "MM", "MN", "SP", "OT1", "OT2"):
         assert f"ZZTEST SYN{name}" in approval, name
     for label in ("Major Advisor", "Co-Major Advisor", "Member Major", "Member Minor", "Supporting"):
         assert label in approval, label
     assert approval.count("Members from Others") == 2, "two members share one role"
-    assert "Declaration: The work could be completed with the existing facilities of the university/collaborating institutes." in approval
+    assert "Declaration:" in approval and "The work could be completed with the existing facilities of the university/collaborating institutes." in approval
     assert "APPROVED" in approval and "Head of the Department" in approval and "Director of PG Studies" in approval
-    assert approval.count("Signed") == 9, f"7 committee + HOD + DPGS signatures, none for Incharge: {approval.count('Signed')}"
-    assert "Incharge Academic Cell approval: Approved" in approval
-    assert "Incharge Academic Cell approval: Approved by Dr. ZZTEST SYNINCFAC" in approval
-    idx = approval.index("Incharge Academic Cell approval")
-    assert "Signed" not in approval[idx: idx + 90], "no signature is attributed to the Incharge Academic Cell"
-    assert "SL No Name and Designation Advisory Action" in approval
+    assert approval.count("Signed") == 9, f"7 committee + HOD + DPGS signatures: {approval.count('Signed')}"
+    assert "Incharge" not in text_ and "INCFAC" not in text_, "the Incharge Academic Cell's name/approval is not in the document"
 
 
 async def t_document_in_progress_and_optional_roles():
     pdf = S["doc_mid"].content
     assert S["doc_mid"].status_code == 200
-    pages = _pages_text(pdf)
-    approval = pages[-1]
+    text_ = _all_text(pdf)
+    approval = text_[text_.index("SL No Name and Designation"):]
     assert approval.count("Signed") == 3, "MA + two members had signed"
     assert "Pending" in approval and "APPROVED" not in approval
-    assert "Incharge Academic Cell approval" in approval and "Incharge Academic Cell approval: Approved" not in approval
+    assert "Incharge" not in text_
     assert all(is_a4(float(p.mediabox.width), float(p.mediabox.height)) for p in PdfReader(io.BytesIO(pdf)).pages)
 
 async def t_revert_matrix_and_resubmission():
@@ -700,10 +676,9 @@ async def t_revert_matrix_and_resubmission():
         # nobody can approve a reverted synopsis; the reverter cannot revert twice
         assert (await _call("POST", f"/synopsis/{sid}/approval/revert", TOK[reverter], json={"remark": "again"})).status_code == 403
         assert (await _call("POST", f"/synopsis/{sid}/approval/approve", TOK["ma"], json={"otp": "1"})).status_code == 403
-        # the student corrects: edit title, upload a corrected PDF, then resubmit (loop) — history is intact
-        assert (await _call("PATCH", f"/synopsis/{sid}", stok, json={"title": f"ZZTEST revert-matrix title v{n + 1}"})).status_code == 200
-        r = await _call("POST", f"/synopsis/{sid}/file", stok, files={"file": (f"v{n + 1}.pdf", _pdf(1, f"ZZTEST CORRECTED v{n + 1}"), "application/pdf")})
-        assert r.status_code == 201
+        # the student corrects: edit title and a section, then resubmit (loop) — history is intact
+        r = await _call("PATCH", f"/synopsis/{sid}", stok, json={"title": f"ZZTEST revert-matrix title v{n + 1}", "work_resume": f"ZZTEST CORRECTED v{n + 1}"})
+        assert r.status_code == 200
         hist = (await _detail(sid, stok))["history"]
         assert [h["cycle_number"] for h in hist] == list(range(1, n + 1)) and [h["revert_remark"] for h in hist] == seen_remarks
         assert all(h["status"] == "reverted" for h in hist)
@@ -718,15 +693,15 @@ async def t_revert_matrix_and_resubmission():
     d = await _detail(sid, stok)
     assert d["status"] == "approved" and len(d["history"]) == 6 and [h["status"] for h in d["history"]] == ["reverted"] * 5 + ["approved"]
     assert d["revert_info"] is None
-    # the approved document shows the FINAL cycle only, with optional roles absent (no Co-Major etc.), and the upload of the last cycle
+    # the approved document shows the FINAL cycle only, with optional roles absent (no Co-Major etc.), and the latest content
     r = await _call("GET", f"/synopsis/{sid}/document", stok)
     assert r.status_code == 200
-    pages = _pages_text(r.content)
-    assert "ZZTEST CORRECTED v6" in " ".join(pages[1:-1]), "the latest uploaded PDF is the one approved"
-    approval = pages[-1]
+    text_ = _all_text(r.content)
+    assert "ZZTEST CORRECTED v6" in text_, "the latest typed content is the one approved"
+    approval = text_[text_.index("SL No Name and Designation"):]
     assert "Co-Major Advisor" not in approval and "Member Minor" not in approval and "Supporting" not in approval and "Members from Others" not in approval
     assert approval.count("Signed") == 4, approval.count("Signed")      # MA + member + HOD + DPGS
-    assert f"ZZTEST revert-matrix title v6" in pages[0]
+    assert f"ZZTEST revert-matrix title v6" in text_
     assert all(is_a4(float(p.mediabox.width), float(p.mediabox.height)) for p in PdfReader(io.BytesIO(r.content)).pages)
 
 
@@ -830,19 +805,14 @@ async def t_committee_changes_allowed_after_final_approval_and_document_unchange
 async def t_authorization_and_direct_id_attacks():
     s1, s2 = SYN["s1"], SYN["s2"]
     # cross-student reads: S3 (own draft) cannot read S1 or S2; nor the file/document
-    for path in (f"/synopsis/{s1}", f"/synopsis/{s1}/file", f"/synopsis/{s1}/document", f"/synopsis/{s2}", f"/synopsis/{s2}/file"):
+    for path in (f"/synopsis/{s1}", f"/synopsis/{s1}/document", f"/synopsis/{s2}", f"/synopsis/{s2}/document"):
         assert (await _call("GET", path, TOK["s3"])).status_code == 404, path
     # query-string tampering has no effect: the path id decides, student_id in the query is ignored
     r = await _call("GET", f"/synopsis/{s1}", TOK["s1"], params={"student_id": str(U["s2"]), "cycle_id": str(uuid.uuid4())})
     assert r.status_code == 200 and r.json()["id"] == s1 and r.json()["student"]["student_roll"].endswith(f"s1-{_TAG}")
-    # file_id must belong to THIS synopsis
-    other_file = (await _detail(s2, TOK["s2"]))["history"][0]["file"]["id"]
-    assert (await _call("GET", f"/synopsis/{s1}/file", TOK["s1"], params={"file_id": other_file})).status_code == 404
-    assert (await _call("GET", f"/synopsis/{s1}/file", TOK["s1"], params={"file_id": str(uuid.uuid4())})).status_code == 404
-    own_file = (await _detail(s1, TOK["s1"]))["history"][0]["file"]["id"]
-    r = await _call("GET", f"/synopsis/{s1}/file", TOK["s1"], params={"file_id": own_file, "inline": "true"})
+    r = await _call("GET", f"/synopsis/{s2}/document", TOK["s2"], params={"inline": "true"})   # S1 frozen copy was deliberately tampered earlier
     assert r.status_code == 200 and r.content[:5] == b"%PDF-" and r.headers["content-disposition"].startswith("inline")
-    assert (await _call("GET", f"/synopsis/{s1}/file", None)).status_code in (401, 403)
+    assert (await _call("GET", f"/synopsis/{s1}/document", None)).status_code in (401, 403)
     # approvers: unrelated faculty, other-department HOD, other students have no view; involved ones do
     assert (await _call("GET", f"/synopsis/{s1}", TOK["x"])).status_code == 404, "faculty on no committee"
     assert (await _call("GET", f"/synopsis/{s1}", TOK["hod2"])).status_code == 404, "HOD of another department"
@@ -866,7 +836,6 @@ async def t_authorization_and_direct_id_attacks():
         assert (await _call("POST", f"/synopsis/{fresh}/approval/approve", TOK[who], json={"otp": "1"})).status_code == 403, who
     # wrong-role sessions: a student cannot reach approver endpoints at all
     assert (await _call("POST", f"/synopsis/{fresh}/approval/approve", TOK["s5"], json={"otp": "1"})).status_code == 403
-    assert (await _call("GET", f"/synopsis/{fresh}/approval/otp", TOK["s5"])).status_code == 403
     assert (await _call("GET", "/synopsis/pending-approvals", TOK["s5"])).status_code == 403
     assert (await _call("GET", "/synopsis/all", TOK["ma"])).status_code == 403
     r = await _call("GET", "/synopsis/all", S["SA"])
@@ -880,12 +849,12 @@ async def t_multi_role_active_assignment():
     await _approve_ok(sid, TOK["ma"], "s5 ma")
     assert (await _detail(sid, TOK["s5"]))["status"] == "committee_pending"
     # active session = INCHARGE: has no faculty powers, sees nothing in the inbox
-    assert (await _call("GET", f"/synopsis/{sid}/approval/otp", TOK["incfac:incharge"])).status_code == 403
+    assert (await _call("POST", f"/synopsis/{sid}/approval/approve", TOK["incfac:incharge"], json={})).status_code == 403
     assert (await _call("POST", f"/synopsis/{sid}/approval/revert", TOK["incfac:incharge"], json={"remark": "no"})).status_code == 403
     assert (await _call("GET", "/synopsis/pending-approvals", TOK["incfac:incharge"])).json() == []
     # active session = FACULTY: the same person can act on the committee stage, and it is in the inbox
     inbox = (await _call("GET", "/synopsis/pending-approvals", TOK["incfac:faculty"])).json()
-    assert [r["synopsis_id"] for r in inbox] == [sid] and inbox[0]["acting_as"] == "Member Major" and inbox[0]["requires_otp"] is True
+    assert [r["synopsis_id"] for r in inbox] == [sid] and inbox[0]["acting_as"] == "Member Major" and "requires_otp" not in inbox[0]
     d = await _detail(sid, TOK["incfac:faculty"])
     assert d["my_pending_stage"]["role_label"] == "Member Major"
     assert (await _detail(sid, TOK["incfac:incharge"]))["my_pending_stage"] is None
@@ -893,7 +862,7 @@ async def t_multi_role_active_assignment():
     assert (await _detail(sid, TOK["s5"]))["status"] == "hod_pending"
     # HOD stage: MH with HOD@D2 active cannot act on a D1 student; with HOD@D1 active, can
     assert (await _call("GET", "/synopsis/pending-approvals", TOK["mh:d2"])).json() == []
-    assert (await _call("GET", f"/synopsis/{sid}/approval/otp", TOK["mh:d2"])).status_code == 403
+    assert (await _call("POST", f"/synopsis/{sid}/approval/approve", TOK["mh:d2"], json={})).status_code == 403
     assert (await _call("POST", f"/synopsis/{sid}/approval/revert", TOK["mh:d2"], json={"remark": "wrong dept"})).status_code == 403
     assert (await _call("GET", f"/synopsis/{sid}", TOK["mh:d2"])).status_code == 404, "HOD@D2 session cannot even read a D1 student's synopsis"
     inbox = (await _call("GET", "/synopsis/pending-approvals", TOK["mh:d1"])).json()
@@ -925,29 +894,13 @@ async def t_committee_is_frozen_during_approval():
         assert (await db.execute(select(func.count()).select_from(CommitteeMember).where(CommitteeMember.committee_id == cid))).scalar_one() == 2
 
 
-async def t_dev_otp_only_in_development():
-    sid = S["s5_id"]     # dpgs_pending -> the DPGS may request an OTP
-    settings.ENVIRONMENT = "production"
-    try:
-        r = await _call("GET", f"/synopsis/{sid}/approval/otp", TOK["dpgs"])
-        assert r.status_code == 200 and "dev_otp" not in r.json(), r.json()
-        async with AsyncSessionLocal() as db:
-            code = (await db.execute(select(SynopsisSignature.otp_code).order_by(SynopsisSignature.created_at.desc()).limit(1))).scalar_one()
-        assert (await _call("POST", f"/synopsis/{sid}/approval/approve", TOK["dpgs"], json={"otp": "987317"})).status_code == 400, "no static dev OTP exists"
-        assert code and len(code) == 6
-    finally:
-        settings.ENVIRONMENT = "development"
-    r = await _call("GET", f"/synopsis/{sid}/approval/otp", TOK["dpgs"])
-    assert "dev_otp" in r.json()
-
-
 async def t_incharge_needs_no_signature_record_and_final_locks_committee():
     """DPGS approves S5; afterwards the committee guard no longer applies but the synopsis is frozen."""
     sid = S["s5_id"]
     d = await _approve_ok(sid, TOK["dpgs"], "s5 dpgs")
     assert d["status"] == "approved"
     cyc = (await _cycles(sid))[0]
-    assert cyc.frozen_pdf_filename and cyc.snapshot["status"] == "approved" and cyc.snapshot["incharge"]["status"] == "approved"
+    assert cyc.frozen_pdf_filename and cyc.snapshot["status"] == "approved" and "incharge" not in cyc.snapshot
     assert (await _call("PATCH", f"/synopsis/{sid}", TOK["s5"], json={"title": "nope"})).status_code == 400
     async with AsyncSessionLocal() as db:
         assert (await db.execute(select(func.count()).select_from(Synopsis).where(Synopsis.student_id == U["s5"]))).scalar_one() == 1
@@ -959,11 +912,11 @@ async def main() -> None:
         for name, fn in {
             "SCHEMA: five tables; partial unique index for ONE First Synopsis per student; one active cycle per synopsis; head 0025": t_schema,
             "CREATE: one First Synopsis per student (409 + DB constraint), no client-supplied student/type, PG students only, cross-student access -> 404": t_create_and_uniqueness,
-            "UPLOAD: PDF only — docx/doc/txt/png/garbage/fake-%PDF/encrypted/empty rejected, 413 over the limit, versioning, no path exposed, owner only": t_upload_validation,
-            "SUBMIT: title and PDF required; committee must exist, be fully accepted and active; drafts are private": t_submit_preconditions,
-            "WORKFLOW: MA -> ALL 6 committee members -> HOD -> Incharge -> DPGS; no stage skipped; OTP signatures; Incharge has none; approved": t_workflow_stage_order_and_all_members,
+            "FORM: no PDF upload; items 2-7 typed, partial save, trimmed, blank clears, declaration bool, owner only": t_form_fields,
+            "SUBMIT: title, every section and the declaration required; committee must exist, be fully accepted and active; drafts are private": t_submit_preconditions,
+            "WORKFLOW: MA -> ALL 6 committee members -> HOD -> Incharge -> DPGS; no stage skipped; plain approvals (no OTP); approved": t_workflow_stage_order_and_all_members,
             "FINAL: frozen snapshot+PDF stored; approved synopsis locked for everyone but Super Admin; no second First Synopsis": t_final_freeze_and_locks,
-            "DOCUMENT (final): A4 package, AVFU name, College/Programme/disciplines/roll/name, 7 committee rows incl. 2 'others', declaration, HOD+DPGS signed, no Incharge signature": t_document_contents_final,
+            "DOCUMENT (final): A4, AVFU name, student block, items 1-7 in AAU order, 7 committee rows incl. 2 'others', declaration, HOD+DPGS signed, no Incharge anywhere": t_document_contents_final,
             "DOCUMENT (in progress): renders current signatures live": t_document_in_progress_and_optional_roles,
             "SUPER ADMIN: audited override (mandatory reason); history untouched; frozen PDF stable when live data changes; rebuilt from snapshot; tamper detected": t_super_admin_override_and_frozen_stability,
             "REVERT x5: MA / member / HOD / Incharge / DPGS each revert with a remark; student sees who/role/when/remark; new cycle from the MA; history intact; then approved (optional roles absent)": t_revert_matrix_and_resubmission,
@@ -972,7 +925,6 @@ async def main() -> None:
             "AUTHORIZATION: cross-student, cross-department, tampered ids in path/query/body, wrong-committee members, wrong roles": t_authorization_and_direct_id_attacks,
             "MULTI-ROLE: the ACTIVE session assignment decides (Incharge vs Faculty session; HOD@D2 vs HOD@D1); inbox follows the active role": t_multi_role_active_assignment,
             "COMMITTEE GUARD: committee endpoints refuse changes while a Synopsis is under approval": t_committee_is_frozen_during_approval,
-            "OTP: dev_otp only when ENVIRONMENT == development; no static bypass code": t_dev_otp_only_in_development,
             "FINAL (second synopsis): DPGS approval freezes; locked": t_incharge_needs_no_signature_record_and_final_locks_committee,
         }.items():
             await _run(name, fn)

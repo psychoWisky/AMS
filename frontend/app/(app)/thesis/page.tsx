@@ -82,7 +82,8 @@ export default function ThesisManagementPage() {
     mutationFn: () => api.patch(`/thesis/${openId}`, {
       plagiarism_student_percent: percent === "" ? null : Number(percent),
       plagiarism_software_name: software || null,
-      abstract: abstractText || null,
+      // Abstract is a Final Thesis field only (the backend rejects it for an Initial Thesis).
+      ...(detail?.thesis_type === "final" ? { abstract: abstractText || null } : {}),
     }),
     onSuccess: () => { toast.success("Changes saved."); refetch(); qc.invalidateQueries({ queryKey: ["ams-thesis-mine"] }); },
     onError: (e) => toast.error(apiErrorMessage(e, "Could not save changes.")),
@@ -236,14 +237,14 @@ export default function ThesisManagementPage() {
 
               <div className="bg-white rounded-2xl border border-gray-200 p-5 flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-semibold text-gray-700 mb-1">Thesis File</p>
+                  <p className="text-sm font-semibold text-gray-700 mb-1">Thesis File ({detail.thesis_type === "final" ? "PDF" : ".docx"})</p>
                   {detail.documents.thesis_file ? <p className="text-xs text-gray-500">{detail.documents.thesis_file.original_filename}</p> : <p className="text-xs text-gray-400">Not uploaded yet</p>}
                 </div>
                 <div className="flex gap-2">
                   {detail.documents.thesis_file && <button onClick={() => download(detail.documents.thesis_file!.id)} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View Thesis File</button>}
                   {detail.can_edit && (
                     <>
-                      <input ref={(el) => { fileInputs.current.thesis_file = el; }} type="file" accept=".docx" hidden
+                      <input ref={(el) => { fileInputs.current.thesis_file = el; }} type="file" accept={detail.thesis_type === "final" ? ".pdf,application/pdf" : ".docx"} hidden
                         onChange={(e) => e.target.files?.[0] && uploadDoc.mutate({ type: "thesis_file", file: e.target.files[0] })} />
                       <button onClick={() => pickFile("thesis_file")} className="px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold hover:bg-[#178F8F]">{detail.documents.thesis_file ? "Replace" : "Upload"}</button>
                     </>
@@ -267,7 +268,7 @@ export default function ThesisManagementPage() {
                   {detail.documents.plagiarism_student_report && <button onClick={() => download(detail.documents.plagiarism_student_report!.id)} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View Report</button>}
                   {detail.can_edit && (
                     <>
-                      <input ref={(el) => { fileInputs.current.plagiarism_student_report = el; }} type="file" accept=".docx" hidden
+                      <input ref={(el) => { fileInputs.current.plagiarism_student_report = el; }} type="file" accept=".pdf,application/pdf" hidden
                         onChange={(e) => e.target.files?.[0] && uploadDoc.mutate({ type: "plagiarism_student_report", file: e.target.files[0] })} />
                       <button onClick={() => pickFile("plagiarism_student_report")} className="px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold hover:bg-[#178F8F]">Upload</button>
                     </>
@@ -280,7 +281,7 @@ export default function ThesisManagementPage() {
                 <p className="text-xs text-gray-500 mt-1">The library plagiarism report is confidential and is not shown to students.</p>
               </div>
 
-              {detail.can_edit && (
+              {detail.can_edit && detail.thesis_type === "final" && (
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-1">Thesis Abstract</label>
                   <textarea rows={5} value={abstractText} onChange={(e) => setAbstractText(e.target.value)}

@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Library Plagiarism Report - {{ d.student_name }}</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", "Noto Sans", Arial, sans-serif; font-size: 10.5pt; color: #1a1a1a; line-height: 1.5; }
+
+  .form-no { text-align: right; font-size: 9pt; color: #555; margin-bottom: 6px; }
+  .head { text-align: center; }
+  .head img { width: 64px; height: auto; margin-bottom: 4px; }
+  .univ-name { font-weight: 700; font-size: 15pt; margin: 4px 0 18px 0; text-transform: uppercase; }
+  .doc-title { text-align: center; font-weight: 700; text-decoration: underline; margin: 6px 0 8px 0; }
+  .doc-sub { text-align: center; font-weight: 700; margin: 0 0 20px 0; }
+
+  .address p { margin: 0; }
+  .body-text { margin: 14px 0; text-align: justify; }
+
+  table.results { width: 100%; border-collapse: collapse; margin: 10px 0 18px 0; }
+  table.results th, table.results td { border: 1px solid #ccc; padding: 8px 10px; text-align: left; vertical-align: top; }
+  table.results .val { width: 16%; }
+  .small { font-size: 9pt; color: #444; }
+
+  .sign-block { margin: 30px 0 0 auto; width: 46%; }
+  .signed { color: #1e8e3e; font-weight: 700; }
+  .pending { color: #9a6b00; font-weight: 700; }
+</style>
+</head>
+<body>
+
+  <div class="form-no">Annexure-V</div>
+  <div class="head">
+    {% if logo_data_uri %}<img src="{{ logo_data_uri }}" alt="AVFU Logo">{% endif %}
+    <p class="univ-name">{{ d.university }}</p>
+  </div>
+
+  <p class="doc-title">Format for forwarding a Thesis/Dissertation to DPGS for Evaluation</p>
+  <p class="doc-sub">(To be used by Chief Librarian/Deputy Librarian/Assistant Librarian/nominated academic faculty)</p>
+
+  <div class="address">
+    <p>The Director of Post Graduate Studies</p>
+    <p>{{ d.university }}</p>
+    <p>Khanapara - 781022</p>
+    <p>Dear Sir/Madam,</p>
+  </div>
+
+  <p class="body-text">
+    The digital copy of the thesis/dissertation entitled <b>{{ d.title or "—" }}</b> submitted by
+    <b>{{ d.student_name }}{% if d.student_roll %}, {{ d.student_roll }}{% endif %}</b> of the department of
+    <b>{{ d.department_name or "—" }}</b>{% if d.college_name %}, <b>{{ d.college_name }}</b>{% endif %}
+    has been checked by using <b>{{ d.software_name }}</b> (Name of the plagiarism detection software) and the
+    similarity percentage was found to be within the acceptable limit as defined in the policy of {{ d.university }}
+    for the promotion of academic integrity and prevention of plagiarism. All quoted works reproduced with all necessary
+    permission and/or attribution, all references, bibliography, table of content, preface, acknowledgement, generic
+    terms, laws, standard symbols and standard equations were excluded during the assessment. The details of the
+    assessment are furnished below.
+  </p>
+
+  <table class="results">
+    <tr><th>Particulars</th><th class="val">Results</th></tr>
+    <tr><td>Result of similarity checked by the software (%)</td><td class="val">{{ d.similarity_percent }}%</td></tr>
+    <tr>
+      <td>Total word counts in the thesis (nos.)<br>
+        <span class="small">[Include Abstract, Introduction, Review of Literature, Materials and Methods, Experimental Findings,
+        Discussion (or Results and Discussion), Summary and Conclusion and Bibliography Chapters]</span></td>
+      <td class="val">{{ d.word_count }}</td>
+    </tr>
+  </table>
+
+  <p>Action may be initiated for evaluation of the thesis/dissertation as per the set procedure of {{ d.university }}.</p>
+  <p>Dated: {{ d.dated or "—" }}</p>
+
+  <div class="sign-block">
+    {% if d.signed %}<span class="signed">(&#10003; Signed)</span>{% else %}<span class="pending">(Pending)</span>{% endif %}
+    {% if d.librarian_name %}<div>{{ d.librarian_name }}</div>{% endif %}
+    <div>Plagiarism Checking Authority</div>
+  </div>
+
+</body>
+</html>

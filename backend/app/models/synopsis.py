@@ -9,9 +9,9 @@ required by the Synopsis business rules:
   Synopsis through `parent_synopsis_id`). Exactly one "first" Synopsis per
   student is enforced by a PARTIAL UNIQUE INDEX in the database, so it holds
   regardless of what the API does; "revise" rows are outside that constraint.
-* **Uploaded PDF versions.** Every upload is an immutable `SynopsisFile` row; an
-  approval cycle points at the exact file it was submitted with, so an approval
-  always refers to one specific document.
+* **Typed content (migration 0066).** Items 2-7 of the form are text columns on
+  `Synopsis`, editable only while draft/reverted, so an active cycle always refers to
+  exactly what was submitted. The old PDF upload (`SynopsisFile`) is legacy/unused.
 * **Frozen final document.** When the DPGS approves, the approved cycle stores a
   JSON snapshot of everything the document shows (student data, committee,
   approvers) and the path/hash of the rendered final PDF. The approved document
@@ -57,6 +57,15 @@ class Synopsis(Base):
     # "Title of the Research Problem" (item 1 of the AAU reference form). Nullable while a
     # draft is incomplete; required at submit.
     title: Mapped[str | None] = mapped_column(Text)
+    # Items 2-7 of the AAU reference form, typed by the student (migration 0066 — replaced the PDF upload).
+    # Plain text, line breaks kept; all required at submit.
+    intro_objectives: Mapped[str | None] = mapped_column(Text)
+    work_resume: Mapped[str | None] = mapped_column(Text)
+    technical_programme: Mapped[str | None] = mapped_column(Text)
+    collaboration: Mapped[str | None] = mapped_column(Text)
+    tentative_budget: Mapped[str | None] = mapped_column(Text)
+    bibliography: Mapped[str | None] = mapped_column(Text)
+    declaration_accepted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default=text("false"))
     status: Mapped[str] = mapped_column(String(30), default="draft", nullable=False)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -79,7 +88,10 @@ class Synopsis(Base):
 
 
 class SynopsisFile(Base):
-    """One uploaded PDF version. The stored file lives under
+    """LEGACY — no longer written (the Synopsis is typed into a form since migration 0066). Kept only
+    because the production-cleanup script references the table; it holds no rows.
+
+    One uploaded PDF version. The stored file lives under
     `UPLOAD_DIR/synopsis/<synopsis_id>/<stored_filename>` (a server-generated
     name); the client never sees a filesystem path, only the authorized
     download endpoint. Rows referenced by an approval cycle are never deleted."""
@@ -109,7 +121,8 @@ class SynopsisApprovalCycle(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     synopsis_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_synopses.id", ondelete="CASCADE"), index=True)
     cycle_number: Mapped[int] = mapped_column(Integer, nullable=False)
-    file_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_synopsis_files.id"), nullable=False)
+    # Legacy (PDF upload, removed in 0066): NULL for every cycle submitted from the typed form.
+    file_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_synopsis_files.id"), nullable=True)
     title_snapshot: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
     submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

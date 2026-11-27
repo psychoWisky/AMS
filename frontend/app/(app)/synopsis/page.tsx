@@ -1,27 +1,32 @@
 "use client";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { toast } from "sonner";
-import { ScrollText, Loader2, Upload, Eye, Download, Send, Lock, Plus } from "lucide-react";
+import { ScrollText, Loader2, Eye, Download, Send, Lock, Plus, Save } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
-  ApprovalTable, PdfPreviewModal, RevertNotice, StudentInfoCard, SynopsisHistory, SynopsisStatusBadge,
-  apiErrorMessage, blobErrorMessage, downloadPdf, formatDateTime, type SynopsisDetail,
+  ApprovalTable, PdfPreviewModal, RevertNotice, StudentInfoCard, SynopsisHistory, SynopsisStatusBadge, SYNOPSIS_SECTIONS,
+  apiErrorMessage, blobErrorMessage, downloadPdf, formatDateTime, type SynopsisDetail, type SynopsisSectionKey,
 } from "@/components/ui/synopsis-parts";
 
 // Student's First Synopsis. Every value about the student (name, roll, programme, disciplines, college) comes from
-// the backend and is read-only here. The backend enforces ownership, the PDF-only upload, one First Synopsis per
-// student, and the workflow — this page only presents it.
+// the backend and is read-only here. The student types items 1-7 of the form; the backend generates the document,
+// enforces ownership, completeness at submit, one First Synopsis per student, and the workflow.
 
-const MAX_MB = 10;
+type FormState = { title: string; declaration_accepted: boolean } & Record<SynopsisSectionKey, string>;
+
+function formFrom(d: SynopsisDetail): FormState {
+  const f = { title: d.title ?? "", declaration_accepted: d.declaration_accepted } as FormState;
+  for (const { key } of SYNOPSIS_SECTIONS) f[key] = d[key] ?? "";
+  return f;
+}
 
 export default function SynopsisPage() {
   const qc = useQueryClient();
-  const fileInput = useRef<HTMLInputElement>(null);
-  const [draftTitle, setDraftTitle] = useState<string | null>(null);   // null = no unsaved edit
+  const [draft, setDraft] = useState<FormState | null>(null);   // null = no unsaved edit
   const [confirmSubmit, setConfirmSubmit] = useState(false);
-  const [preview, setPreview] = useState<"file" | "document" | null>(null);
+  const [preview, setPreview] = useState(false);
 
   const { data, isLoading, isError } = useQuery<SynopsisDetail | null>({
     queryKey: ["ams-synopsis-me"],
@@ -36,7 +41,9 @@ export default function SynopsisPage() {
     retry: false,
   });
 
-  const title = draftTitle ?? data?.title ?? "";
+  const saved = data ? formFrom(data) : null;
+  const form = draft ?? saved;
+  const setField = <K extends keyof FormState>(key: K, value: FormState[K]) => form && setDraft({ ...form, [key]: value });
 
   const refresh = () => qc.invalidateQueries({ queryKey: ["ams-synopsis-me"] });
 
@@ -45,20 +52,10 @@ export default function SynopsisPage() {
     onSuccess: () => { toast.success("Synopsis created."); refresh(); },
     onError: (e) => toast.error(apiErrorMessage(e, "Could not create the Synopsis.")),
   });
-  const saveTitle = useMutation({
-    mutationFn: () => api.patch(`/synopsis/${data?.id}`, { title }),
-    onSuccess: () => { toast.success("Title saved."); setDraftTitle(null); refresh(); },
-    onError: (e) => toast.error(apiErrorMessage(e, "Could not save the title.")),
-  });
-  const upload = useMutation({
-    mutationFn: (file: File) => {
-      const form = new FormData();
-      form.append("file", file);
-      // the shared client defaults to JSON; clearing it lets the browser set the multipart boundary (same as the bulk-upload modals)
-      return api.post(`/synopsis/${data?.id}/file`, form, { headers: { "Content-Type": undefined } });
-    },
-    onSuccess: () => { toast.success("PDF uploaded."); refresh(); },
-    onError: (e) => toast.error(apiErrorMessage(e, "Upload failed.")),
+  const save = useMutation({
+    mutationFn: () => api.patch(`/synopsis/${data?.id}`, form),
+    onSuccess: () => { toast.success("Synopsis saved."); setDraft(null); refresh(); },
+    onError: (e) => toast.error(apiErrorMessage(e, "Could not save the Synopsis.")),
   });
   const submit = useMutation({
     mutationFn: () => api.patch(`/synopsis/${data?.id}/submit`),
@@ -66,18 +63,9 @@ export default function SynopsisPage() {
     onError: (e) => { setConfirmSubmit(false); toast.error(apiErrorMessage(e, "Could not submit the Synopsis.")); },
   });
   const download = useMutation({
-    mutationFn: (kind: "file" | "document") => downloadPdf(`/synopsis/${data?.id}/${kind}`, kind === "file" ? "synopsis-upload.pdf" : "synopsis.pdf"),
+    mutationFn: () => downloadPdf(`/synopsis/${data?.id}/document`, "synopsis.pdf"),
     onError: async (e) => toast.error(await blobErrorMessage(e, "Download failed.")),
   });
-
-  function onPick(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    if (!file.name.toLowerCase().endsWith(".pdf")) { toast.error("Only PDF files can be uploaded."); return; }
-    if (file.size > MAX_MB * 1024 * 1024) { toast.error(`The file is larger than ${MAX_MB} MB.`); return; }
-    upload.mutate(file);
-  }
 
   if (isLoading) return <div className="flex justify-center py-24"><Loader2 className="animate-spin text-gray-600" /></div>;
   if (isError) return <div className="p-6"><p className="text-red-700">Could not load your Synopsis. Please try again.</p></div>;
@@ -89,7 +77,7 @@ export default function SynopsisPage() {
     </div>
   );
 
-  if (!data) {
+  if (!data || !form || !saved) {
     return (
       <div className="p-6 max-w-3xl space-y-6">
         {header}
@@ -105,11 +93,12 @@ export default function SynopsisPage() {
     );
   }
 
-  const titleDirty = title.trim() !== (data.title ?? "");
-  const canSubmit = data.can_edit && !!data.title?.trim() && !!data.file && !titleDirty;
-  const submitHint = !data.title?.trim() ? "Enter and save the Title of the Research Problem."
-    : titleDirty ? "Save your title changes before submitting."
-    : !data.file ? "Upload your Synopsis PDF." : null;
+  const dirty = JSON.stringify(form) !== JSON.stringify(saved);
+  const missing = [!saved.title.trim() && "1. Title of the Research Problem", ...SYNOPSIS_SECTIONS.filter((s) => !saved[s.key].trim()).map((s) => s.label)].filter(Boolean);
+  const canSubmit = data.can_edit && !dirty && missing.length === 0 && saved.declaration_accepted;
+  const submitHint = dirty ? "Save your changes before submitting."
+    : missing.length ? `Fill in: ${missing.join("; ")}.`
+    : !saved.declaration_accepted ? "Accept the declaration." : null;
   const resubmitting = data.status === "reverted";
 
   return (
@@ -137,43 +126,51 @@ export default function SynopsisPage() {
         <StudentInfoCard student={data.student} title={data.title} />
       </section>
 
-      <section className="bg-white rounded-2xl border border-gray-200 p-5 space-y-3">
-        <h2 className="text-lg font-bold text-gray-900">Title of the Research Problem</h2>
-        <textarea value={title} onChange={(e) => setDraftTitle(e.target.value)} rows={3} disabled={!data.can_edit}
-          placeholder="Enter the title of your research problem"
-          className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E] disabled:bg-gray-50" />
-        {data.can_edit && (
-          <button onClick={() => saveTitle.mutate()} disabled={!titleDirty || saveTitle.isPending}
-            className="px-4 py-2 bg-[#0D6E6E] text-white rounded-xl text-sm font-semibold hover:bg-[#178F8F] disabled:opacity-50">
-            {saveTitle.isPending ? "Saving…" : "Save Title"}
-          </button>
-        )}
+      <section className="bg-white rounded-2xl border border-gray-200 p-5 space-y-5">
+        <h2 className="text-lg font-bold text-gray-900">Synopsis</h2>
+        <label className="block space-y-1.5">
+          <span className="font-semibold text-gray-800">1. Title of the Research Problem</span>
+          <textarea value={form.title} onChange={(e) => setField("title", e.target.value)} rows={2} disabled={!data.can_edit}
+            placeholder="Enter the title of your research problem"
+            className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E] disabled:bg-gray-50" />
+        </label>
+        {SYNOPSIS_SECTIONS.map(({ key, label }) => (
+          <label key={key} className="block space-y-1.5">
+            <span className="font-semibold text-gray-800">{label}</span>
+            <textarea value={form[key]} onChange={(e) => setField(key, e.target.value)} rows={key === "collaboration" || key === "tentative_budget" ? 3 : 6}
+              disabled={!data.can_edit}
+              className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E] disabled:bg-gray-50 whitespace-pre-wrap" />
+          </label>
+        ))}
       </section>
 
-      <section className="bg-white rounded-2xl border border-gray-200 p-5 space-y-3">
-        <h2 className="text-lg font-bold text-gray-900">Synopsis PDF</h2>
-        {data.file ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-gray-50 rounded-xl px-4 py-3">
-            <div className="text-sm">
-              <p className="font-semibold text-gray-900">{data.file.original_filename}</p>
-              <p className="text-gray-600">{data.file.page_count} page{data.file.page_count === 1 ? "" : "s"} · {(data.file.size_bytes / 1024 / 1024).toFixed(2)} MB · uploaded {formatDateTime(data.file.uploaded_at)}</p>
-            </div>
-            <div className="flex gap-2">
-              <button onClick={() => setPreview("file")} className="flex items-center gap-1.5 px-3 py-1.5 border border-gray-300 rounded-lg text-sm font-semibold hover:bg-white"><Eye size={14} /> Preview</button>
-              <button onClick={() => download.mutate("file")} className="flex items-center gap-1.5 px-3 py-1.5 border border-gray-300 rounded-lg text-sm font-semibold hover:bg-white"><Download size={14} /> Download</button>
-            </div>
-          </div>
-        ) : <p className="text-sm text-gray-600">No PDF uploaded yet.</p>}
-        {data.can_edit && (
-          <div>
-            <input ref={fileInput} type="file" accept=".pdf,application/pdf" onChange={onPick} className="hidden" data-testid="synopsis-file-input" />
-            <button onClick={() => fileInput.current?.click()} disabled={upload.isPending}
-              className="flex items-center gap-2 px-4 py-2 border border-[#0D6E6E] text-[#0D6E6E] rounded-xl text-sm font-semibold hover:bg-[#E6F4F4] disabled:opacity-60">
-              {upload.isPending ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} />} {data.file ? "Replace PDF" : "Upload PDF"}
+      <section className="space-y-2">
+        <h2 className="text-lg font-bold text-gray-900">Advisory Committee</h2>
+        <ApprovalTable committee={data.committee} approvals={data.approvals} />
+      </section>
+
+      <section className="bg-white rounded-2xl border border-gray-200 p-5 space-y-4">
+        <label className="flex items-start gap-3">
+          <input type="checkbox" checked={form.declaration_accepted} disabled={!data.can_edit}
+            onChange={(e) => setField("declaration_accepted", e.target.checked)} className="mt-1 h-4 w-4 accent-[#0D6E6E]" />
+          <span className="text-gray-800"><span className="font-semibold">Declaration:</span> The work could be completed with the existing facilities of the university/collaborating institutes.</span>
+        </label>
+        <div className="flex flex-wrap gap-2">
+          {data.can_edit && (
+            <button onClick={() => save.mutate()} disabled={!dirty || save.isPending}
+              className="flex items-center gap-1.5 px-4 py-2 bg-[#0D6E6E] text-white rounded-xl text-sm font-semibold hover:bg-[#178F8F] disabled:opacity-50">
+              {save.isPending ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save
             </button>
-            <p className="text-xs text-gray-500 mt-1">PDF only, up to {MAX_MB} MB.</p>
-          </div>
-        )}
+          )}
+          <button onClick={() => setPreview(true)} disabled={dirty} title={dirty ? "Save first to preview your latest changes" : undefined}
+            className="flex items-center gap-1.5 px-4 py-2 border border-[#0D6E6E] text-[#0D6E6E] rounded-xl text-sm font-semibold hover:bg-[#E6F4F4] disabled:opacity-50">
+            <Eye size={15} /> {data.status === "approved" ? "View approved document" : "Preview generated synopsis"}
+          </button>
+          <button onClick={() => download.mutate()} disabled={download.isPending || dirty}
+            className="flex items-center gap-1.5 px-4 py-2 border border-gray-300 rounded-xl text-sm font-semibold hover:bg-gray-50 disabled:opacity-50">
+            {download.isPending ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />} Download PDF
+          </button>
+        </div>
       </section>
 
       {data.can_edit && (
@@ -184,25 +181,6 @@ export default function SynopsisPage() {
           </button>
           {submitHint && <p className="text-sm text-amber-700 mt-2">{submitHint}</p>}
           <p className="text-xs text-gray-500 mt-2">Submitting sends the Synopsis to your Major Advisor, then every Advisory Committee member, the HOD, the Incharge Academic Cell and the DPGS.</p>
-        </section>
-      )}
-
-      <section className="space-y-2">
-        <h2 className="text-lg font-bold text-gray-900">Approval progress</h2>
-        <ApprovalTable committee={data.committee} approvals={data.approvals} />
-      </section>
-
-      {data.file && (
-        <section className="bg-white rounded-2xl border border-gray-200 p-5 space-y-3">
-          <h2 className="text-lg font-bold text-gray-900">Generated Synopsis document</h2>
-          <p className="text-sm text-gray-600">{data.status === "approved" ? "The approved, frozen document." : "The AVFU Synopsis document — signatures appear here as your approvers sign."}</p>
-          <div className="flex gap-2">
-            <button onClick={() => setPreview("document")} className="flex items-center gap-1.5 px-4 py-2 bg-[#0D6E6E] text-white rounded-xl text-sm font-semibold hover:bg-[#178F8F]"><Eye size={15} /> View Document</button>
-            <button onClick={() => download.mutate("document")} disabled={download.isPending}
-              className="flex items-center gap-1.5 px-4 py-2 border border-[#0D6E6E] text-[#0D6E6E] rounded-xl text-sm font-semibold hover:bg-[#E6F4F4] disabled:opacity-60">
-              {download.isPending ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />} Download PDF
-            </button>
-          </div>
         </section>
       )}
 
@@ -219,8 +197,7 @@ export default function SynopsisPage() {
           confirmLabel="Yes, Submit" confirmClassName="bg-[#0D6E6E] hover:bg-[#178F8F] text-white"
           onConfirm={() => submit.mutate()} onCancel={() => setConfirmSubmit(false)} />
       )}
-      {preview === "file" && <PdfPreviewModal title="Uploaded Synopsis PDF" path={`/synopsis/${data.id}/file`} params={{ inline: "true" }} filename="synopsis-upload.pdf" onClose={() => setPreview(null)} />}
-      {preview === "document" && <PdfPreviewModal title="Synopsis Document" path={`/synopsis/${data.id}/document`} params={{ inline: "true" }} filename="synopsis.pdf" onClose={() => setPreview(null)} />}
+      {preview && <PdfPreviewModal title="Synopsis Document" path={`/synopsis/${data.id}/document`} params={{ inline: "true" }} filename="synopsis.pdf" onClose={() => setPreview(false)} />}
     </div>
   );
 }

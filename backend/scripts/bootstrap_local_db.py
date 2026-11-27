@@ -1,0 +1,70 @@
+"""Bootstrap a LOCAL development database from scratch (never run against a shared/production database).
+
+The Alembic history cannot build an empty database: `0001_baseline` is a no-op that assumes the tables `seed.py` once
+created already exist. This script reproduces that bootstrap for a fresh local `ams_db`:
+
+  1. `seed.py` (demo users, departments, programmes, courses);
+  2. `create_all` over EVERY model (seed.py imports only some of them);
+  3. the master data the HTTP test suites look up by code (department LPM, programmes MVSc / PhD(F) / MFSc / Ph.D(V));
+  4. the single-holder role index, which exists only in migrations;
+  5. `alembic stamp head`.
+
+shortcut: other migration-only indexes/constraints are NOT recreated, so the schema is close to but not identical with
+a migrated database; restore a schema dump from the team when an exact copy is needed.
+
+    cd backend && .venv/bin/python -m scripts.bootstrap_local_db
+"""
+import asyncio
+import importlib
+import pkgutil
+import subprocess
+import sys
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+import app.models as models_pkg
+import seed
+from app.core.config import settings
+from app.db.base import Base
+from app.models.user import Department, Program
+
+SINGLE_HOLDER_ROLES = (
+    "'INCHARGE_ACADEMIC_CELL_PG_VETERINARY', 'INCHARGE_ACADEMIC_CELL_UG_VETERINARY', "
+    "'INCHARGE_ACADEMIC_CELL_PG_FISHERY', 'INCHARGE_ACADEMIC_CELL_UG_FISHERY', "
+    "'DPGS', 'VICE_CHANCELLOR', 'REGISTRAR', 'CONTROLLER_OF_EXAMINATION', 'SAP_FINANCE'"
+)  # as left by migration 0061_sap_finance_role
+PROGRAMMES = [("Master of Veterinary Science", "MVSc", "PG", "Veterinary"), ("Doctor of Philosophy (Veterinary)", "Ph.D(V)", "PhD", "Veterinary"),
+              ("Master of Fishery Science", "MFSc", "PG", "Fishery"), ("Doctor of Philosophy (Fishery)", "PhD(F)", "PhD", "Fishery")]
+
+
+async def main() -> None:
+    if settings.ENVIRONMENT != "development" or "localhost" not in settings.DATABASE_URL:
+        sys.exit("refusing: only for ENVIRONMENT=development on a localhost database")
+    for m in pkgutil.iter_modules(models_pkg.__path__):
+        importlib.import_module(f"app.models.{m.name}")
+    engine = create_async_engine(settings.DATABASE_URL)
+    async with engine.connect() as conn:
+        seeded = (await conn.execute(text("select to_regclass('ams_users') is not null"))).scalar_one()
+    if not seeded:
+        seed.DATABASE_URL = settings.DATABASE_URL
+        await seed.seed()
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+        await conn.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_user_role_assignment_single_holder "
+            f"ON ams_user_role_assignments (role) WHERE role IN ({SINGLE_HOLDER_ROLES})"))
+    async with async_sessionmaker(engine)() as db:
+        if not (await db.execute(select(Department).where(Department.code == "LPM"))).scalar_one_or_none():
+            db.add(Department(name="Livestock Production & Management", code="LPM", stream="veterinary"))
+        for name, code, level, faculty in PROGRAMMES:
+            if not (await db.execute(select(Program).where(Program.code == code))).scalar_one_or_none():
+                db.add(Program(name=name, code=code, level=level, faculty=faculty))
+        await db.commit()
+    await engine.dispose()
+    subprocess.run([sys.executable, "-m", "alembic", "stamp", "head"], check=True)
+    print("local database ready")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

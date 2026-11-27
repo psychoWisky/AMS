@@ -10,9 +10,9 @@ export interface ThesisDocumentInfo {
 export interface ThesisStage {
   sequence: number; stage_type: string; role_label: string; assigned_to: string | null; status: string;
   acted_by: string | null; acted_role: string | null; acted_department: string | null; acted_at: string | null;
-  remark: string | null; requires_otp: boolean;
+  remark: string | null;
 }
-export interface SignatureRow { role_label: string; status: "Signed" | "Pending"; acted_at: string | null }
+export interface SignatureRow { role_label: string; status: "Signed" | "Approved" | "Pending"; acted_at: string | null }
 export interface RevertInfo { reverted_by: string | null; role: string | null; department: string | null; reverted_at: string | null; remark: string | null }
 export interface ExternalReportRow {
   id: string; name: string; status: string; report_available: boolean; submitted_at: string | null; dpgs_approved_at: string | null;
@@ -35,13 +35,14 @@ export interface ThesisDetail {
   id: string; thesis_type: "initial" | "final"; status: string; status_label: string; title: string | null;
   student: { name: string; roll_no: string | null; degree_name: string | null; department_name: string | null; college_name: string | null };
   plagiarism_student_percent: number | null; plagiarism_software_name: string | null; plagiarism_library_percent: number | null;
+  library_software_name: string | null; library_word_count: number | null;
   abstract: string | null;
   documents: Record<string, ThesisDocumentInfo | null>;
   pg25: Pg25Summary | null;
   pg25a: FinalCertSummary | null; viva: FinalCertSummary | null;
   is_owner: boolean; can_edit: boolean;
   revert_info: RevertInfo | null;
-  my_pending_stage: { stage_type: string; role_label: string; requires_otp: boolean } | null;
+  my_pending_stage: { stage_type: string; role_label: string } | null;
   my_evaluation: ExternalReportRow | null;
   stages?: ThesisStage[]; signature_table?: SignatureRow[];
   external_report?: ExternalReportRow[]; external_evaluation_completed?: boolean;
@@ -103,8 +104,8 @@ export function ThesisStatusBadge({ status, label }: { status: string; label: st
 }
 
 export function StageBadge({ stage }: { stage: ThesisStage }) {
-  const { status, requires_otp: signs } = stage;
-  if (status === "approved") return <span className="text-green-700 text-sm font-semibold">{signs ? "✓ Signed" : "✓ Approved"}</span>;
+  const { status } = stage;
+  if (status === "approved") return <span className="text-green-700 text-sm font-semibold">✓ Approved</span>;
   if (status === "reverted") return <span className="text-red-600 text-sm font-semibold">✗ Reverted</span>;
   if (status === "cancelled") return <span className="text-gray-400 text-sm">—</span>;
   return <span className="text-amber-600 text-sm font-semibold">Pending</span>;
@@ -134,7 +135,7 @@ export function StageTimeline({ stages }: { stages: ThesisStage[] }) {
         <tbody>
           {stages.map((s) => (
             <tr key={s.sequence} className="border-b border-gray-50 last:border-0">
-              <td className="px-4 py-2.5 font-semibold">{s.role_label}{!s.requires_otp && <span className="block text-xs font-normal text-gray-500">Workflow approval (not a signatory)</span>}</td>
+              <td className="px-4 py-2.5 font-semibold">{s.role_label}</td>
               <td className="px-4 py-2.5 text-gray-700">{s.assigned_to ?? "—"}</td>
               <td className="px-4 py-2.5"><StageBadge stage={s} /></td>
               <td className="px-4 py-2.5 text-gray-700">{s.status === "approved" || s.status === "reverted" ? s.acted_by : "—"}</td>
@@ -159,7 +160,7 @@ export function SignatureTable({ rows }: { rows: SignatureRow[] }) {
             <tr key={r.role_label} className="border-b border-gray-50 last:border-0">
               <td className="px-4 py-2.5 font-semibold text-gray-800">{r.role_label}</td>
               <td className="px-4 py-2.5">
-                <span className={r.status === "Signed" ? "text-green-700 font-semibold" : "text-amber-600 font-semibold"}>{r.status}</span>
+                <span className={r.status !== "Pending" ? "text-green-700 font-semibold" : "text-amber-600 font-semibold"}>{r.status}</span>
                 {r.acted_at && <span className="ml-2 text-gray-500">{formatDateTime(r.acted_at)}</span>}
               </td>
             </tr>

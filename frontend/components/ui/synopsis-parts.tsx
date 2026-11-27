@@ -9,10 +9,7 @@ import { api, blobErrorMessage } from "@/services/api";
 export interface SynopsisStage {
   sequence: number; stage_type: string; role_label: string; assigned_to: string | null; status: string;
   acted_by: string | null; acted_role: string | null; acted_department: string | null; acted_at: string | null;
-  remark: string | null; requires_otp: boolean;
-}
-export interface SynopsisFileMeta {
-  id: string; version: number; original_filename: string; size_bytes: number; page_count: number; uploaded_at: string | null;
+  remark: string | null;
 }
 export interface RevertInfo {
   cycle_number: number; reverted_by: string | null; role: string | null; acting_as: string | null;
@@ -20,18 +17,30 @@ export interface RevertInfo {
 }
 export interface SynopsisCycle {
   cycle_number: number; status: string; submitted_at: string | null; completed_at: string | null; reverted_at: string | null;
-  revert_remark: string | null; title: string | null; file: SynopsisFileMeta | null; stages: SynopsisStage[];
+  revert_remark: string | null; title: string | null; stages: SynopsisStage[];
 }
 export interface SynopsisStudent {
   student_name: string; student_roll: string | null; program_name: string | null; major_discipline: string | null;
   minor_discipline: string | null; supporting_discipline: string | null; college_name: string | null;
 }
-export interface SynopsisDetail {
+// Items 2-7 of the typed form (AAU reference numbering; item 1 is the title).
+export const SYNOPSIS_SECTIONS = [
+  { key: "intro_objectives", label: "2. Introduction and Objectives of Investigation" },
+  { key: "work_resume", label: "3. A brief resume of work done in India and abroad" },
+  { key: "technical_programme", label: "4. Technical Programme of Work (including location of place of work, facilities available, etc.)" },
+  { key: "collaboration", label: "5. Collaboration with other Departments (specify details)" },
+  { key: "tentative_budget", label: "6. Tentative budget" },
+  { key: "bibliography", label: "7. Bibliography" },
+] as const;
+export type SynopsisSectionKey = (typeof SYNOPSIS_SECTIONS)[number]["key"];
+
+export interface SynopsisDetail extends Record<SynopsisSectionKey, string | null> {
   id: string; synopsis_type: string; status: string; status_label: string; title: string | null;
-  submitted_at: string | null; approved_at: string | null; student: SynopsisStudent; file: SynopsisFileMeta | null;
+  declaration_accepted: boolean;
+  submitted_at: string | null; approved_at: string | null; student: SynopsisStudent;
   is_owner: boolean; can_edit: boolean; can_admin_edit: boolean; current_cycle_number: number | null;
   committee: SynopsisStage[]; approvals: SynopsisStage[]; revert_info: RevertInfo | null; frozen_document: boolean;
-  my_pending_stage: { stage_type: string; role_label: string; requires_otp: boolean } | null; history: SynopsisCycle[];
+  my_pending_stage: { stage_type: string; role_label: string } | null; history: SynopsisCycle[];
 }
 
 export function formatDateTime(iso: string | null | undefined): string {
@@ -74,8 +83,8 @@ export function SynopsisStatusBadge({ status, label }: { status: string; label: 
 }
 
 export function StageBadge({ stage }: { stage: SynopsisStage }) {
-  const { status, requires_otp: signs } = stage;
-  if (status === "approved") return <span className="text-green-700 text-sm font-semibold">{signs ? "✓ Signed" : "✓ Approved"}</span>;
+  const { status } = stage;
+  if (status === "approved") return <span className="text-green-700 text-sm font-semibold">✓ Approved</span>;
   if (status === "reverted") return <span className="text-red-600 text-sm font-semibold">✗ Reverted</span>;
   if (status === "cancelled") return <span className="text-gray-400 text-sm">—</span>;
   return <span className="text-amber-600 text-sm font-semibold">Pending</span>;
@@ -125,7 +134,7 @@ export function ApprovalTable({ committee, approvals }: { committee: SynopsisSta
             <tr key={s.sequence} className="border-b border-gray-50 last:border-0 bg-gray-50/50">
               <td className="px-4 py-2.5">—</td>
               <td className="px-4 py-2.5 text-gray-800">{s.status === "approved" || s.status === "reverted" ? stageWho(s) : "Awaiting"}</td>
-              <td className="px-4 py-2.5 font-semibold">{s.role_label}{!s.requires_otp && <span className="block text-xs font-normal text-gray-500">Workflow approval (not a signatory)</span>}</td>
+              <td className="px-4 py-2.5 font-semibold">{s.role_label}</td>
               <td className="px-4 py-2.5"><StageBadge stage={s} />{s.acted_at && <span className="block text-xs text-gray-500">{formatDateTime(s.acted_at)}</span>}</td>
             </tr>
           ))}
@@ -171,7 +180,6 @@ export function SynopsisHistory({ history }: { history: SynopsisCycle[] }) {
               {c.status === "active" ? "In progress" : c.status[0].toUpperCase() + c.status.slice(1)}
             </span>
             <span className="text-xs text-gray-500">Submitted {formatDateTime(c.submitted_at)}</span>
-            {c.file && <span className="text-xs text-gray-500">PDF: {c.file.original_filename} ({c.file.page_count} pp.)</span>}
           </div>
           {c.status === "reverted" && c.revert_remark && (
             <p className="text-sm text-red-800 bg-red-50 rounded-lg px-3 py-2 mb-2"><span className="font-semibold">Revert remark:</span> {c.revert_remark}</p>

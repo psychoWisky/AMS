@@ -118,11 +118,12 @@ export const NAV: NavItem[] = [
   { label: "Examiner Approvals", icon: ClipboardCheck, href: "/external-examiners/approvals", roles: ["hod","faculty",...INCHARGE_ROLES,"dpgs","vice_chancellor"] },
   { label: "VC Dashboard",     icon: LayoutGrid,      href: "/vc-dashboard", roles: ["vice_chancellor"] },
   { label: "Synopsis Approvals", icon: ClipboardCheck, href: "/synopsis/approvals", roles: ["hod","faculty",...INCHARGE_ROLES,"dpgs"] },
-  // Initial Thesis Management — the student's own page (create/track their ONE Initial
-  // Thesis) and the shared approver inbox for every role in the confirmed approval chain
-  // (Major Advisor/HOD/Librarian/Incharge Academic Cell/DPGS). Final Thesis is out of scope.
+  // Thesis Management — the student's own page (Initial + Final Thesis) and ONE shared inbox with
+  // Initial Thesis / Final Thesis filter buttons for every role in the approval chain (Advisory
+  // Committee/Major Advisor/HOD/Librarian/Incharge Academic Cell/DPGS); Super Admin and the Vice
+  // Chancellor get the same page as a read-only list of every submitted thesis.
   { label: "Thesis Management", icon: FileText,        href: "/thesis",        roles: ["student"] },
-  { label: "Thesis Approvals",  icon: ClipboardCheck,  href: "/thesis/approvals", roles: ["hod","faculty","librarian",...INCHARGE_ROLES,"dpgs"] },
+  { label: "Thesis Approvals",  icon: ClipboardCheck,  href: "/thesis/approvals", roles: ["hod","faculty","librarian",...INCHARGE_ROLES,"dpgs","super_admin","vice_chancellor"] },
   // Thesis Seminar Certificate (PG 25) — a distinct, pre-submission workflow (Sections 8-17 of
   // the confirmed rules), not part of the post-submission approval chain above. HOD records the
   // seminar outcome for their own department; Faculty sign as Advisory Committee members. HOD

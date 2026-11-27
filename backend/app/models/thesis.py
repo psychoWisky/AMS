@@ -48,7 +48,8 @@ from app.db.base import Base
 
 THESIS_TYPES = ("initial", "final")
 
-# draft -> major_advisor_pending -> hod_pending -> librarian_pending ->
+# draft -> committee_pending (every Advisory Committee member except the Major Advisor, any
+# order, no OTP — added by migration 0066) -> major_advisor_pending -> hod_pending -> librarian_pending ->
 # incharge_pending -> dpgs_pending -> external_examiner_pending ->
 # dpgs_final_pending -> approved ; "reverted" is reachable from any pending
 # state up to and including dpgs_pending and returns the Thesis to the
@@ -58,7 +59,7 @@ THESIS_TYPES = ("initial", "final")
 # dpgs_final_pending in this phase (see thesis.py Section "Revert" / the
 # implementation report's open questions).
 THESIS_STATUSES = (
-    "draft", "major_advisor_pending", "hod_pending", "librarian_pending",
+    "draft", "committee_pending", "major_advisor_pending", "hod_pending", "librarian_pending",
     "incharge_pending", "dpgs_pending", "external_examiner_pending",
     "dpgs_final_pending", "approved", "reverted",
 )
@@ -69,11 +70,13 @@ THESIS_CYCLE_STATUSES = ("active", "approved", "reverted")
 # "dpgs" appear in the printed Signature table (business form convention,
 # confirmed by inspection of the required table's exact 6 rows); "dpgs_final"
 # is tracked identically for audit/history but is not itself a printed row.
-THESIS_STAGE_TYPES = ("major_advisor", "hod", "librarian", "incharge_academic_cell", "dpgs", "dpgs_final")
+THESIS_STAGE_TYPES = ("committee_member", "major_advisor", "hod", "librarian", "incharge_academic_cell", "dpgs", "dpgs_final")
 THESIS_STAGE_STATUSES = ("pending", "approved", "reverted", "cancelled")
 
 THESIS_DOCUMENT_TYPES = (
     "thesis_file", "plagiarism_student_report", "plagiarism_library_report",
+    # AVFU-format (Annexure-V) Library Plagiarism Report, generated at the Librarian's approval.
+    "plagiarism_library_avfu_report",
     "payment_receipt", "seminar_proceedings", "clearance",
     "declaration_annexure1", "seminar_certificate_pg25", "certificate_i_pg27",
     # Final Thesis only (this revision) — see FINAL_THESIS_DOCUMENT_TYPES below.
@@ -85,7 +88,7 @@ THESIS_DOCUMENT_TYPES = (
 # file and its own plagiarism check — Section 26 of the Final Thesis rules: a Final Thesis's
 # plagiarism data must be entirely its own, never inherited from Initial, which is guaranteed
 # for free by Final Thesis being a SEPARATE `Thesis` row/thesis_id).
-_SHARED_DOCUMENT_TYPES = {"thesis_file", "plagiarism_student_report", "plagiarism_library_report"}
+_SHARED_DOCUMENT_TYPES = {"thesis_file", "plagiarism_student_report", "plagiarism_library_report", "plagiarism_library_avfu_report"}
 INITIAL_THESIS_DOCUMENT_TYPES = _SHARED_DOCUMENT_TYPES | {
     "payment_receipt", "seminar_proceedings", "clearance", "declaration_annexure1",
     "seminar_certificate_pg25", "certificate_i_pg27",
@@ -99,11 +102,11 @@ FINAL_THESIS_DOCUMENT_TYPES = _SHARED_DOCUMENT_TYPES | {"pg05a", "pg05b", "pg25a
 # Confidentiality (BUSINESS_LOGIC.md AD — "Plagiarism by Library"): this ONE document type is
 # never visible/downloadable by the student, enforced in the endpoint layer's authorization,
 # never merely by hiding a button. Every other document type is the student's own upload/view.
-CONFIDENTIAL_DOCUMENT_TYPES = {"plagiarism_library_report"}
+CONFIDENTIAL_DOCUMENT_TYPES = {"plagiarism_library_report", "plagiarism_library_avfu_report"}
 # These two are NEVER student-uploaded — they are system-generated (HOD / Major Advisor) and
 # only ever appear in `ams_thesis_documents` via the dedicated generation endpoints below,
 # never via the generic `POST /thesis/{id}/documents/{type}` upload route.
-SYSTEM_GENERATED_DOCUMENT_TYPES = {"seminar_certificate_pg25", "certificate_i_pg27", "pg25a_certificate", "viva_voce_certificate"}
+SYSTEM_GENERATED_DOCUMENT_TYPES = {"seminar_certificate_pg25", "certificate_i_pg27", "pg25a_certificate", "viva_voce_certificate", "plagiarism_library_avfu_report"}
 
 THESIS_EVALUATION_STATUSES = ("pending", "submitted", "approved")
 
@@ -127,8 +130,11 @@ class Thesis(Base):
     ppw_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_ppw.id", ondelete="SET NULL"))
     title_snapshot: Mapped[str | None] = mapped_column(Text)
     plagiarism_student_percent: Mapped[float | None] = mapped_column(Float)
-    plagiarism_software_name: Mapped[str | None] = mapped_column(String(200))
+    plagiarism_software_name: Mapped[str | None] = mapped_column(Text)  # unlimited since 0066
     plagiarism_library_percent: Mapped[float | None] = mapped_column(Float)
+    # Entered by the Librarian with the percentage (migration 0066) — printed on the Annexure-V report.
+    library_software_name: Mapped[str | None] = mapped_column(Text)
+    library_word_count: Mapped[int | None] = mapped_column(Integer)
     abstract: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(30), default="draft", nullable=False)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

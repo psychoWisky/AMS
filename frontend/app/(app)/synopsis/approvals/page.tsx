@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { toast } from "sonner";
 import { ClipboardCheck, Loader2, CheckCircle2, RotateCcw, X, Eye } from "lucide-react";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   ApprovalTable, PdfPreviewModal, StudentInfoCard, SynopsisHistory, SynopsisStatusBadge,
   apiErrorMessage, formatDateTime, type SynopsisDetail,
@@ -16,17 +17,16 @@ import {
 interface PendingRow {
   synopsis_id: string; student_name: string; student_roll: string | null; program_name: string | null;
   department_name: string | null; title: string | null; status: string; status_label: string;
-  acting_as: string; requires_otp: boolean; cycle_number: number | null; submitted_at: string | null;
+  acting_as: string; cycle_number: number | null; submitted_at: string | null;
 }
 
 export default function SynopsisApprovalsPage() {
   const qc = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [otp, setOtp] = useState("");
-  const [otpSent, setOtpSent] = useState(false);
+  const [confirmApprove, setConfirmApprove] = useState(false);
   const [showRevert, setShowRevert] = useState(false);
   const [remark, setRemark] = useState("");
-  const [preview, setPreview] = useState<"file" | "document" | null>(null);
+  const [preview, setPreview] = useState<"document" | null>(null);
 
   const { data: pending = [], isLoading } = useQuery<PendingRow[]>({
     queryKey: ["ams-synopsis-pending"],
@@ -38,22 +38,17 @@ export default function SynopsisApprovalsPage() {
     enabled: !!selectedId,
   });
 
-  function close() { setSelectedId(null); setOtp(""); setOtpSent(false); setShowRevert(false); setRemark(""); setPreview(null); }
+  function close() { setSelectedId(null); setConfirmApprove(false); setShowRevert(false); setRemark(""); setPreview(null); }
   function done() {
     qc.invalidateQueries({ queryKey: ["ams-synopsis-pending"] });
     qc.invalidateQueries({ queryKey: ["ams-synopsis-detail", selectedId] });
     close();
   }
 
-  const requestOtp = useMutation({
-    mutationFn: () => api.get(`/synopsis/${selectedId}/approval/otp`),
-    onSuccess: (res) => { setOtpSent(true); toast.success(res.data?.dev_otp ? `OTP sent. Dev OTP: ${res.data.dev_otp}` : "OTP sent to your email."); },
-    onError: (e) => toast.error(apiErrorMessage(e, "Could not send the OTP.")),
-  });
   const approve = useMutation({
-    mutationFn: () => api.post(`/synopsis/${selectedId}/approval/approve`, detail?.my_pending_stage?.requires_otp ? { otp } : {}),
-    onSuccess: () => { toast.success("Approved."); done(); },
-    onError: (e) => toast.error(apiErrorMessage(e, "Approval failed.")),
+    mutationFn: () => api.post(`/synopsis/${selectedId}/approval/approve`, {}),
+    onSuccess: () => { toast.success("Approved."); setConfirmApprove(false); done(); },
+    onError: (e) => { setConfirmApprove(false); toast.error(apiErrorMessage(e, "Approval failed.")); },
   });
   const revert = useMutation({
     mutationFn: () => api.post(`/synopsis/${selectedId}/approval/revert`, { remark: remark.trim() }),
@@ -92,7 +87,7 @@ export default function SynopsisApprovalsPage() {
                   <td className="px-4 py-2.5"><span className="px-2 py-0.5 rounded bg-amber-100 text-amber-700 text-xs font-semibold">{row.acting_as}</span></td>
                   <td className="px-4 py-2.5 text-gray-500">{formatDateTime(row.submitted_at)}{row.cycle_number && row.cycle_number > 1 ? ` (submission ${row.cycle_number})` : ""}</td>
                   <td className="px-4 py-2.5">
-                    <button onClick={() => { setSelectedId(row.synopsis_id); setOtp(""); setOtpSent(false); setShowRevert(false); }}
+                    <button onClick={() => { setSelectedId(row.synopsis_id); setShowRevert(false); }}
                       className="px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold hover:bg-[#178F8F]">Review</button>
                   </td>
                 </tr>
@@ -116,8 +111,7 @@ export default function SynopsisApprovalsPage() {
             <StudentInfoCard student={detail.student} title={detail.title} />
 
             <div className="flex flex-wrap gap-2">
-              {detail.file && <button onClick={() => setPreview("file")} className="flex items-center gap-1.5 px-3 py-1.5 border border-gray-300 rounded-lg text-sm font-semibold hover:bg-gray-50"><Eye size={14} /> View uploaded PDF ({detail.file.page_count} pp.)</button>}
-              {detail.file && <button onClick={() => setPreview("document")} className="flex items-center gap-1.5 px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] rounded-lg text-sm font-semibold hover:bg-[#E6F4F4]"><Eye size={14} /> View Synopsis document</button>}
+              <button onClick={() => setPreview("document")} className="flex items-center gap-1.5 px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] rounded-lg text-sm font-semibold hover:bg-[#E6F4F4]"><Eye size={14} /> View Synopsis document</button>
             </div>
 
             <div>
@@ -137,28 +131,10 @@ export default function SynopsisApprovalsPage() {
                 <p className="text-sm text-gray-700 mb-3">You are acting as <span className="font-semibold">{stage.role_label}</span>.</p>
                 {!showRevert ? (
                   <div className="flex flex-wrap items-center gap-3">
-                    {stage.requires_otp ? (
-                      !otpSent ? (
-                        <button onClick={() => requestOtp.mutate()} disabled={requestOtp.isPending}
-                          className="px-4 py-2 bg-[#0D6E6E] text-white rounded-xl text-sm font-semibold hover:bg-[#178F8F] disabled:opacity-60">
-                          {requestOtp.isPending ? "Sending…" : "Send OTP to Email"}
-                        </button>
-                      ) : (
-                        <>
-                          <input value={otp} onChange={(e) => setOtp(e.target.value)} placeholder="Enter 6-digit OTP" maxLength={6} inputMode="numeric"
-                            className="border border-gray-300 rounded-xl px-3 py-2 text-sm w-44 focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
-                          <button onClick={() => approve.mutate()} disabled={otp.length < 6 || approve.isPending}
-                            className="flex items-center gap-1.5 px-4 py-2 bg-green-600 text-white rounded-xl text-sm font-semibold hover:bg-green-700 disabled:opacity-50">
-                            <CheckCircle2 size={15} /> {approve.isPending ? "Approving…" : "Approve & Sign"}
-                          </button>
-                        </>
-                      )
-                    ) : (
-                      <button onClick={() => approve.mutate()} disabled={approve.isPending}
-                        className="flex items-center gap-1.5 px-4 py-2 bg-green-600 text-white rounded-xl text-sm font-semibold hover:bg-green-700 disabled:opacity-60">
-                        <CheckCircle2 size={15} /> {approve.isPending ? "Approving…" : "Approve"}
-                      </button>
-                    )}
+                    <button onClick={() => setConfirmApprove(true)} disabled={approve.isPending}
+                      className="flex items-center gap-1.5 px-4 py-2 bg-green-600 text-white rounded-xl text-sm font-semibold hover:bg-green-700 disabled:opacity-60">
+                      <CheckCircle2 size={15} /> {approve.isPending ? "Approving…" : "Approve"}
+                    </button>
                     <button onClick={() => setShowRevert(true)}
                       className="flex items-center gap-1.5 px-4 py-2 border border-red-300 text-red-700 rounded-xl text-sm font-semibold hover:bg-red-50">
                       <RotateCcw size={15} /> Revert
@@ -191,7 +167,11 @@ export default function SynopsisApprovalsPage() {
         </div>
       )}
 
-      {preview === "file" && detail && <PdfPreviewModal title="Uploaded Synopsis PDF" path={`/synopsis/${detail.id}/file`} params={{ inline: "true" }} filename="synopsis-upload.pdf" onClose={() => setPreview(null)} />}
+      {confirmApprove && detail?.my_pending_stage && (
+        <ConfirmDialog title={`Approve as ${detail.my_pending_stage.role_label}`} message="Approve this Synopsis and send it to the next stage?"
+          confirmLabel="Yes, Approve" confirmClassName="bg-green-600 hover:bg-green-700 text-white"
+          onConfirm={() => approve.mutate()} onCancel={() => setConfirmApprove(false)} />
+      )}
       {preview === "document" && detail && <PdfPreviewModal title="Synopsis Document" path={`/synopsis/${detail.id}/document`} params={{ inline: "true" }} filename="synopsis.pdf" onClose={() => setPreview(null)} />}
     </div>
   );
