@@ -9,6 +9,7 @@ import {
   ApprovalTable, PdfPreviewModal, RevertNotice, StudentInfoCard, SynopsisHistory, SynopsisStatusBadge, SYNOPSIS_SECTIONS,
   apiErrorMessage, blobErrorMessage, downloadPdf, formatDateTime, type SynopsisDetail, type SynopsisSectionKey,
 } from "@/components/ui/synopsis-parts";
+import { RevisionPanel } from "@/components/ui/revision-parts";
 
 // Student's First Synopsis. Every value about the student (name, roll, programme, disciplines, college) comes from
 // the backend and is read-only here. The student types items 1-7 of the form; the backend generates the document,
@@ -73,7 +74,7 @@ export default function SynopsisPage() {
   const header = (
     <div>
       <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><ScrollText size={24} className="text-[#0D6E6E]" />Synopsis</h1>
-      <p className="text-gray-700 text-base mt-1">Synopsis of Thesis/Dissertation Problem — First Synopsis</p>
+      <p className="text-gray-700 text-base mt-1">Synopsis of Thesis/Dissertation Problem — {data?.synopsis_type === "revise" ? "Revised Synopsis" : "First Synopsis"}</p>
     </div>
   );
 
@@ -119,6 +120,8 @@ export default function SynopsisPage() {
           </div>
         </div>
       )}
+
+      <RevisionPanel module="synopsis" targetId={data.id} canStart={data.status === "approved"} what="Synopsis" />
 
       <section className="space-y-2">
         <h2 className="text-lg font-bold text-gray-900">Your details</h2>

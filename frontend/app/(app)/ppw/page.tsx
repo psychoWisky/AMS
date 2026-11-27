@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
+import { RevisionPanel } from "@/components/ui/revision-parts";
 import { toast } from "sonner";
 import { FileSpreadsheet, Plus, X, Loader2, Search, CheckCircle2, Clock, RotateCcw, Download } from "lucide-react";
 import { levelLabel } from "@/lib/utils";
@@ -344,7 +345,9 @@ function PpwEditor({ ppw }: { ppw: Ppw }) {
         </div>
       )}
 
-      {!isDraft && !isReverted && (
+      <RevisionPanel module="ppw" targetId={ppw.id} canStart={ppw.status === "dpgs_approved"} what="PPW" />
+
+      {!isDraft && !isReverted && ppw.status !== "dpgs_approved" && (
         <div className="bg-blue-50 border border-blue-200 text-blue-800 rounded-2xl px-4 py-3 text-sm font-medium">
           This PPW has been submitted and is locked while under approval ({STATUS_LABELS[ppw.status] ?? ppw.status}). No further edits, course additions, or removals are possible until a new cycle begins.
         </div>

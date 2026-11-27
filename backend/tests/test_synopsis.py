@@ -782,6 +782,17 @@ async def t_major_advisor_change_lock_and_hod_authority():
     assert r.status_code == 400 and "Major Advisor" in r.json()["detail"], r.text
 
 
+async def _open_committee_revision(committee_id) -> None:
+    """BUSINESS_LOGIC.md AS: an approved committee changes only through an approved revision — record one whose
+    proceeding is already approved ("editing") so the committee edit below is allowed."""
+    from app.models.revision import RevisionRequest
+    async with AsyncSessionLocal() as db:
+        c = await db.get(AdvisoryCommittee, committee_id)
+        db.add(RevisionRequest(module="advisory_committee", target_id=c.id, student_id=c.student_id, revision_number=1,
+                               initiator_role="hod", reason="test", status="editing"))
+        await db.commit()
+
+
 async def t_committee_changes_allowed_after_final_approval_and_document_unchanged():
     """S2 is approved (no active cycle): committee changes follow the normal rules again, the frozen document and the
     approval history are unaffected."""
@@ -789,6 +800,7 @@ async def t_committee_changes_allowed_after_final_approval_and_document_unchange
     assert (await _row(sid)).status == "approved"
     before = (await _call("GET", f"/synopsis/{sid}/document", TOK["s2"])).content
     hist_before = (await _detail(sid, TOK["s2"]))["history"]
+    await _open_committee_revision(S["committee:s2"])
     r = await _call("DELETE", f"/research/committees/{cid}/members/{S['member:s2:incfac']}", TOK["ma"])
     assert r.status_code == 204, "an approved Synopsis does not lock the committee"
     # the Major Advisor reassignment is not blocked by the Synopsis either (it fails only on the existing committee-state rule)

@@ -27,6 +27,7 @@ from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, field_validator
 
 from app.db.base import get_db
+from app.core.revisions import mark_completed, mark_resubmitted
 from app.core.config import settings
 from app.core.email import send_email
 from app.core.dependencies import get_current_user, require_roles, require_incharge_academic_cell, find_role_holder_in_department
@@ -1065,6 +1066,7 @@ async def submit_ppw(
 
     p.status = "major_advisor_pending"
     p.submitted_at = now
+    await mark_resubmitted(db, "ppw", p.id, user)   # a revised PPW re-entering the chain (BUSINESS_LOGIC.md AS)
     try:
         await db.commit()
     except IntegrityError:
@@ -1208,6 +1210,7 @@ async def approve_ppw_stage(
         p.status = "dpgs_pending"
     elif stage.stage_type == "dpgs":
         p.status = "dpgs_approved"
+        await mark_completed(db, "ppw", p.id, user)
         cycle_row = await db.get(PpwApprovalCycle, cycle.id)
         cycle_row.status = "approved"
         cycle_row.completed_at = now

@@ -579,8 +579,50 @@ async def _logged(db):
     return out
 
 
+_REVISION_LABEL = {"synopsis": "Synopsis", "ppw": "PPW", "advisory_committee": "Advisory Committee"}
+
+
+async def _revisions(db):
+    """Post-approval revisions (BUSINESS_LOGIC.md AS): proceeding approval MA -> HOD -> Incharge, then changes, then
+    the original chain (tracked by the original workflow's own row)."""
+    from app.models.revision import RevisionRequest
+    events: dict = {}
+    for ev in (await db.execute(select(RequestEvent).where(RequestEvent.module == "revision").order_by(RequestEvent.created_at))).scalars().all():
+        events.setdefault(ev.request_id, []).append(Event(ev.created_at, ev.action, ev.stage_label or "", ev.actor_id, ev.remark))
+    ma_of = dict((await db.execute(
+        select(AdvisoryCommittee.student_id, CommitteeMember.faculty_id).join(CommitteeMember, CommitteeMember.committee_id == AdvisoryCommittee.id)
+        .where(CommitteeMember.role == "major_advisor", CommitteeMember.accepted == True))).all())  # noqa: E712
+    out = []
+    for r in (await db.execute(select(RevisionRequest))).scalars().all():
+        t = Tracked("revision", "Revised Request", str(r.id), f"{_REVISION_LABEL[r.module]} — Revision {r.revision_number}", r.student_id,
+                    r.initiated_by, "", None, student_href="/revisions", staff_href="/revisions")
+        t.events = list(events.get(str(r.id), []))
+        t.participants.update(x for x in (r.ma_approved_by, r.hod_approved_by, r.incharge_approved_by, r.reverted_by, ma_of.get(r.student_id)) if x)
+        t.steps_total = 3 - (1 if r.initiator_role in ("major_advisor", "hod") else 0)
+        t.steps_done = sum(1 for x in (r.ma_approved_at, r.hod_approved_at, r.incharge_approved_at) if x)
+        t.resubmitted = any(e.action == "reverted" for e in t.events)
+        t.state = {"approved": "approved", "cancelled": "cancelled", "reverted": "revised"}.get(r.status, "in_progress")
+        if r.status == "ma_pending":
+            t.stage_label = "Major Advisor (proceeding)"
+            if ma_of.get(r.student_id):
+                t.holder_users.add(ma_of[r.student_id])
+        elif r.status == "hod_pending":
+            t.stage_label = "HOD (proceeding)"; t.holder_roles.add(HOD)
+        elif r.status == "incharge_pending":
+            t.stage_label = "Incharge Academic Cell (proceeding)"; t.holder_roles.add(INCHARGE)
+        elif r.status == "editing":
+            t.stage_label = "Changes in progress"
+            t.holder_users.add(r.student_id if r.initiator_role == "student" else r.initiated_by)
+        elif r.status == "resubmitted":
+            t.stage_label = f"Revised {_REVISION_LABEL[r.module]} under re-approval"
+        elif r.status == "reverted" and r.initiated_by:
+            t.holder_users.add(r.initiated_by)
+        out.append(_finish(t))
+    return out
+
+
 ADAPTERS = (_synopsis, _thesis, _ppw, _progress_report, _external_examiner, _gradesheet, _pg25, _final_certificates,
-            _comprehensive, _migration, _withdrawals, _faculty_requests, _logged)
+            _comprehensive, _migration, _withdrawals, _faculty_requests, _logged, _revisions)
 
 
 async def all_requests(db: AsyncSession) -> list[Tracked]:

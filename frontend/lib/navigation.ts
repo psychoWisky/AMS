@@ -1,6 +1,6 @@
 import {
   LayoutDashboard, ListChecks, CalendarDays, BookOpen, Users, ClipboardList,
-  BarChart3, FlaskConical, Bell, GraduationCap, FileText, ClipboardCheck, IdCard, UserCog, ShieldCheck, FileSpreadsheet, ScrollText, UserSearch, LayoutGrid, GitBranch, TrendingUp,
+  BarChart3, FlaskConical, Bell, GraduationCap, FileText, ClipboardCheck, IdCard, UserCog, ShieldCheck, FileSpreadsheet, ScrollText, UserSearch, LayoutGrid, GitBranch, TrendingUp, FilePen,
   type LucideIcon,
 } from "lucide-react";
 // Incharge Academic Cell scope-split task (this revision) — the single
@@ -21,6 +21,8 @@ export const NAV: NavItem[] = [
   { label: "Dashboard",       icon: LayoutDashboard, href: "/dashboard",    roles: [] },
   // Request Tracker (BUSINESS_LOGIC.md AR) — every role; the backend decides which requests each user sees.
   { label: "Request Tracker", icon: ListChecks,      href: "/requests",     roles: [] },
+  // Revised Requests (BUSINESS_LOGIC.md AS) — post-approval revisions of Synopsis / PPW / Advisory Committee.
+  { label: "Revised Requests", icon: FilePen,        href: "/revisions",    roles: [] },
   { label: "Academic Calendar",icon: CalendarDays,   href: "/calendar",     roles: ["super_admin","hod","faculty","student"] },
   // "faculty" deliberately excluded here (BUSINESS_LOGIC.md Section N — Faculty
   // has no need for a generic all-courses catalog; their course-relevant view

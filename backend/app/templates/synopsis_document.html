@@ -75,7 +75,7 @@
     <p class="college-name">{{ d.college_name or "—" }}</p>
   </div>
 
-  <p class="doc-title">SYNOPSIS OF THESIS/DISSERTATION PROBLEM{% if d.program_name %} ({{ d.program_name }}){% endif %}</p>
+  <p class="doc-title">{% if d.revision_number %}REVISED SYNOPSIS (REVISION {{ d.revision_number }}) — {% endif %}SYNOPSIS OF THESIS/DISSERTATION PROBLEM{% if d.program_name %} ({{ d.program_name }}){% endif %}</p>
 
   <p class="info-line">Name of the student: {{ d.student_name }}</p>
   <p class="info-line">Roll No : {{ d.student_roll or "—" }}</p>

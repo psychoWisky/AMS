@@ -1,6 +1,7 @@
 "use client";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/services/api";
+import { OPEN_STATUSES, RevisionBadge, type Revision } from "@/components/ui/revision-parts";
 import { useUser, useRole } from "@/stores/auth.store";
 import { ROLES } from "@/lib/utils";
 import { DASHBOARD_ROUTE, STUDENT_PROFILE_GATE_ALLOWLIST, visibleNav, type NavItem } from "@/lib/navigation";
@@ -21,6 +22,7 @@ interface StudentCreditDetails {
 // itself, in sidebar order. One-line descriptions are kept where they already existed; other tiles show name + icon.
 const STUDENT_DESC: Record<string, string> = {
   "/requests": "Status and full approval history of requests",
+  "/revisions": "Revise your approved Synopsis or PPW",
   "/academic-progress": "Per-course credit ledger and summary",
   "/enrollment": "Courses selected/approved for your semester",
   "/course-registration": "Select courses from semester offerings",
@@ -36,6 +38,7 @@ const STUDENT_DESC: Record<string, string> = {
 };
 const STAFF_DESC: Record<string, string> = {
   "/requests": "Status and full approval history of requests",
+  "/revisions": "Revisions of approved Synopsis, PPW and Advisory Committee",
   "/calendar": "Semesters, exam dates, holidays",
   "/courses": "Course catalog & offerings",
   "/enrollment": "Course enrollment management",
@@ -53,7 +56,7 @@ function RequestSummary() {
     queryFn: async () => (await api.get("/requests/summary")).data,
   });
   const tabs: [string, string, string][] = [["new", "New", "text-sky-700"], ["pending", "Pending", "text-amber-700"],
-    ["revised", "Revised", "text-orange-700"], ["approved", "Approved", "text-green-700"], ["rejected", "Rejected", "text-red-700"]];
+    ["revised", "Returned for correction", "text-orange-700"], ["approved", "Approved", "text-green-700"], ["rejected", "Rejected", "text-red-700"]];
   return (
     <div className="bg-white rounded-2xl border border-gray-200 p-5 mb-6">
       <div className="flex items-center justify-between mb-3">
@@ -68,6 +71,41 @@ function RequestSummary() {
           </Link>
         ))}
       </div>
+    </div>
+  );
+}
+
+// Revised Requests (BUSINESS_LOGIC.md AS): open post-approval revisions, kept apart from first-time requests.
+function RevisedRequestsSection() {
+  const { data = [] } = useQuery<Revision[]>({
+    queryKey: ["ams-revisions", "all"],
+    queryFn: async () => (await api.get("/revisions", { params: { scope: "all" } })).data,
+  });
+  const open = data.filter((r) => OPEN_STATUSES.includes(r.status));
+  if (!data.length) return null;
+  return (
+    <div className="bg-white rounded-2xl border border-purple-200 p-5 mb-6">
+      <div className="flex items-center justify-between mb-3">
+        <h2 className="font-bold text-gray-800">Revised Requests</h2>
+        <Link href="/revisions" className="text-sm font-semibold text-[#0D6E6E] hover:underline">View all</Link>
+      </div>
+      <div className="grid grid-cols-3 gap-3 mb-3">
+        {([["Awaiting you", data.filter((r) => r.can_act || r.can_reupload).length, "text-purple-700"],
+           ["Open", open.length, "text-amber-700"], ["Approved", data.filter((r) => r.status === "approved").length, "text-green-700"]] as const).map(([label, n, color]) => (
+          <Link key={label} href="/revisions" className="rounded-xl border border-gray-200 px-3 py-2.5 hover:border-[#0D6E6E]">
+            <p className="text-sm text-gray-600">{label}</p><p className={`text-2xl font-bold ${color}`}>{n}</p>
+          </Link>
+        ))}
+      </div>
+      <ul className="divide-y divide-gray-100">
+        {open.slice(0, 5).map((r) => (
+          <li key={r.id} className="py-2 flex flex-wrap items-center gap-2 text-sm">
+            <RevisionBadge n={r.revision_number} /><span className="font-semibold">{r.module_label}</span>
+            {r.student_name && <span className="text-gray-600">— {r.student_name}</span>}
+            <span className="ml-auto text-gray-700">{r.status_label}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -172,6 +210,7 @@ function StudentDashboard({ user }: { user: NonNullable<ReturnType<typeof useUse
       {/* Module tiles — the same items as the sidebar. Section 28.15: an incomplete profile gates every tile except
           the allowlisted ones (same list the layout's route gate uses). */}
       <RequestSummary />
+      <RevisedRequestsSection />
       <h2 className="font-bold text-gray-800 mb-3">Modules</h2>
       <ModuleTiles items={visibleNav("student").filter((n) => n.href !== DASHBOARD_ROUTE)}
         describe={(n) => STUDENT_DESC[n.href]}
@@ -221,6 +260,7 @@ export default function DashboardPage() {
         </div>
       </div>
       <RequestSummary />
+      <RevisedRequestsSection />
       <ModuleTiles items={tiles} describe={describe} />
 
     </div>

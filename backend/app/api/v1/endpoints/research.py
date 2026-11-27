@@ -43,6 +43,7 @@ from pydantic import BaseModel, model_validator
 
 from app.db.base import get_db
 from app.core.request_tracker import log_event
+from app.core.revisions import mark_completed, mark_resubmitted, pending_work_for_student, require_editing
 from app.core.dependencies import get_current_user, require_roles, require_incharge_academic_cell, student_user_clause
 from app.core.faculty_scope import (
     faculty_has_department, faculty_has_other_department, faculty_department_ids,
@@ -309,6 +310,21 @@ async def _authorize_manage_members(committee: AdvisoryCommittee, user: User, db
 # Cell/DPGS for re-review, a second concurrent membership change is blocked
 # by this same status gate (see module docstring's concurrency note) rather
 # than by a separate version counter.
+
+async def _assert_member_has_no_pending_work(db: AsyncSession, faculty_id, student_id, verb: str) -> None:
+    """BUSINESS_LOGIC.md AS.6 — a committee member with pending work for THIS student cannot be removed or replaced."""
+    pending = await pending_work_for_student(db, faculty_id, student_id)
+    if pending:
+        raise HTTPException(409, f"This member cannot be {verb}: they still have " + ", ".join(pending) + " for this student.")
+
+
+async def _detach_finished_ppw_stages(db: AsyncSession, member_id) -> None:
+    """A removed/replaced member's already-signed PPW stages keep `approver_id` (who signed) but must stop pointing at
+    the deleted member row (FK). Pending stages never reach here (`_assert_member_has_no_pending_work`)."""
+    from sqlalchemy import update
+    from app.models.ppw import PpwApprovalStage
+    await db.execute(update(PpwApprovalStage).where(PpwApprovalStage.committee_member_id == member_id).values(committee_member_id=None))
+
 _MEMBER_MODIFIABLE_STATUSES = ("member_selection", "members_pending", "hod_pending", "dpgs_approved", "hod_approved", "reverted")
 
 
@@ -687,7 +703,11 @@ async def reassign_major_advisor(
     await _assert_no_external_examiner_under_approval(c.student_id, db, "change the Major Advisor", "the Major Advisor can be changed")
     await _assert_no_thesis_under_approval(c.student_id, db, "change the Major Advisor", "the Major Advisor can be changed")
     await _assert_no_progress_report_under_approval(c.student_id, db, "change the Major Advisor", "the Major Advisor can be changed")
+    if c.status in ("dpgs_approved", "hod_approved"):   # approved committee: only through an approved revision (BUSINESS_LOGIC.md AS)
+        await require_editing(db, "advisory_committee", c.id, "Advisory Committee")
     ma = await _get_major_advisor_member(c, db)
+    if ma and ma.faculty_id:
+        await _assert_member_has_no_pending_work(db, ma.faculty_id, c.student_id, "replaced")
     # Incharge Academic Cell / DPGS task (Section 28) — HOD may now also
     # change the Major Advisor when the committee has been returned to
     # `hod_pending` by an Incharge/DPGS revert (distinguished from the
@@ -713,10 +733,13 @@ async def reassign_major_advisor(
     await _validate_faculty_department_eligibility("major_advisor", body.major_advisor_id, student_department_id, db)
     await _check_advisor_capacity(body.major_advisor_id, db)
 
+    if ma:
+        await _detach_finished_ppw_stages(db, ma.id)
     await db.delete(ma)
     db.add(CommitteeMember(committee_id=c.id, faculty_id=body.major_advisor_id, role="major_advisor"))
     c.status = "major_advisor_pending"; c.revert_remark = None; c.reverted_at = None
     log_event(db, "advisory_committee", c.id, "resubmitted", user, "HOD proposed a new Major Advisor")
+    await mark_resubmitted(db, "advisory_committee", c.id, user)
     await db.commit()
     return {"message": "New Major Advisor proposed. Awaiting their response."}
 
@@ -780,6 +803,8 @@ async def add_member(
     await _assert_no_external_examiner_under_approval(c.student_id, db, "add a committee member", "the committee can be changed")
     await _assert_no_thesis_under_approval(c.student_id, db, "add a committee member", "the committee can be changed")
     await _assert_no_progress_report_under_approval(c.student_id, db, "add a committee member", "the committee can be changed")
+    if c.status in ("dpgs_approved", "hod_approved"):   # approved committee: only through an approved revision (BUSINESS_LOGIC.md AS)
+        await require_editing(db, "advisory_committee", c.id, "Advisory Committee")
     if c.status not in _MEMBER_MODIFIABLE_STATUSES:
         raise HTTPException(400, "Members can only be added while the committee is in member-selection stage, awaiting HOD approval, or after DPGS final approval (which reopens the approval chain).")
     if body.role not in _MEMBER_ROLES:
@@ -836,6 +861,7 @@ async def add_member(
     c.status = _recompute_committee_member_stage(others.scalars().all())
     c.revert_remark = None; c.reverted_at = None
     log_event(db, "advisory_committee", c.id, "member_added", user, "Major Advisor added a member")
+    await mark_resubmitted(db, "advisory_committee", c.id, user)
     await db.commit()
     return {"message": "Member added.", "stage": c.status}
 
@@ -863,12 +889,17 @@ async def remove_member(
     await _assert_no_external_examiner_under_approval(c.student_id, db, "remove a committee member", "the committee can be changed")
     await _assert_no_thesis_under_approval(c.student_id, db, "remove a committee member", "the committee can be changed")
     await _assert_no_progress_report_under_approval(c.student_id, db, "remove a committee member", "the committee can be changed")
+    if c.status in ("dpgs_approved", "hod_approved"):   # approved committee: only through an approved revision (BUSINESS_LOGIC.md AS)
+        await require_editing(db, "advisory_committee", c.id, "Advisory Committee")
     if c.status not in _MEMBER_MODIFIABLE_STATUSES:
         raise HTTPException(400, "Members can only be removed while the committee is in member-selection stage, awaiting HOD approval, after a member decline, or after DPGS final approval (which reopens the approval chain).")
     m = await db.get(CommitteeMember, member_id)
     if not m or m.committee_id != committee_id or m.role == "major_advisor":
         raise HTTPException(404, "Member not found.")
+    if m.faculty_id:
+        await _assert_member_has_no_pending_work(db, m.faculty_id, c.student_id, "removed")
 
+    await _detach_finished_ppw_stages(db, m.id)
     await db.delete(m)
     await db.flush()
     remaining = await db.execute(select(CommitteeMember).where(
@@ -877,6 +908,7 @@ async def remove_member(
     c.status = _recompute_committee_member_stage(remaining.scalars().all())
     c.revert_remark = None; c.reverted_at = None
     log_event(db, "advisory_committee", c.id, "member_removed", user, "Major Advisor removed a member")
+    await mark_resubmitted(db, "advisory_committee", c.id, user)
     await db.commit()
 
 
@@ -1024,6 +1056,7 @@ async def dpgs_committee_approval(
         c.status = "dpgs_approved"
         c.revert_remark = None; c.reverted_at = None
         log_event(db, "advisory_committee", c.id, "approved", user, "DPGS")
+        await mark_completed(db, "advisory_committee", c.id, user)
         await db.commit()
         return {"message": "Committee given final approval by DPGS.", "stage": c.status}
 

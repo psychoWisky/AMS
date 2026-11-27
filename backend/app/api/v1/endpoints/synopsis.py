@@ -46,6 +46,7 @@ from starlette.concurrency import run_in_threadpool
 from app.api.v1.endpoints.ppw import _PPW_LOAD_OPTIONS, _ppw_dict
 from app.core.config import settings
 from app.core.dependencies import get_current_user, require_roles
+from app.core.revisions import mark_completed, mark_resubmitted
 from app.core.student_scope import (
     resolve_student_department_id, INCHARGE_SCOPE_ROLES, incharge_scopes_held,
     incharge_can_access_program, resolve_student_program,
@@ -257,6 +258,9 @@ async def _authorize_view(s: Synopsis, user: User, db: AsyncSession) -> None:
     role = user.active_role
     if role == UserRole.SUPER_ADMIN:
         return
+    # A version superseded by a revision is kept for the Super Admin only (BUSINESS_LOGIC.md AS.4).
+    if (await db.execute(select(Synopsis.id).where(Synopsis.parent_synopsis_id == s.id).limit(1))).first():
+        raise _not_found()
     if role == UserRole.STUDENT:
         if s.student_id == user.id:
             return
@@ -454,11 +458,16 @@ async def _build_document_context(s: Synopsis, db: AsyncSession) -> dict:
     else:
         rows = await _live_committee_rows(s.student_id, db)
     title = cycle.title_snapshot if (s.status == "approved" and cycle) else s.title
+    revision_number = None
+    if s.synopsis_type == "revise":
+        from app.models.revision import RevisionRequest
+        revision_number = (await db.execute(select(RevisionRequest.revision_number).where(RevisionRequest.new_target_id == s.id))).scalar_one_or_none()
     # Incharge Academic Cell approves in the workflow but is deliberately absent from the document.
     return {
         "university": UNIVERSITY_NAME,
         **block,
         "title": title,
+        "revision_number": revision_number,
         "sections": [{"heading": heading, "body": getattr(s, key)} for key, heading in CONTENT_FIELDS],
         "declaration_accepted": s.declaration_accepted,
         "status": s.status,
@@ -607,8 +616,9 @@ async def create_first_synopsis(
 
 @router.get("/me")
 async def get_my_synopsis(db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.STUDENT))):
+    # The NEWEST version: a revised Synopsis (BUSINESS_LOGIC.md AS) supersedes the one it revises.
     s = (await db.execute(
-        select(Synopsis.id).where(Synopsis.student_id == user.id, Synopsis.synopsis_type == "first")
+        select(Synopsis.id).where(Synopsis.student_id == user.id).order_by(Synopsis.created_at.desc()).limit(1)
     )).scalar_one_or_none()
     if not s:
         raise HTTPException(404, "You have not created a Synopsis yet.")
@@ -788,6 +798,8 @@ async def submit_synopsis(
         seq += 1
         db.add(SynopsisApprovalStage(cycle_id=cycle.id, sequence=seq, stage_type=stage_type, role_label=label))
     s.status = "major_advisor_pending"
+    if s.synopsis_type == "revise":
+        await mark_resubmitted(db, "synopsis", s.id, user)
     s.submitted_at = now
     try:
         await db.commit()
@@ -855,6 +867,8 @@ async def approve_synopsis_stage(
         s.approved_at = now
         cycle.status = "approved"
         cycle.completed_at = now
+        if s.synopsis_type == "revise":
+            await mark_completed(db, "synopsis", s.id, user)
         await _freeze_final_document(s, cycle, db)
 
     frozen_name = cycle.frozen_pdf_filename if s.status == "approved" else None

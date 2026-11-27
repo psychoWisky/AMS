@@ -822,6 +822,22 @@ async def t_revert_major_advisor_and_resubmit():
     assert len(await _cycles(sid)) == 2
 
 
+async def _committee_state(committee_id) -> str:
+    async with AsyncSessionLocal() as db:
+        return (await db.get(AdvisoryCommittee, committee_id)).status
+
+
+async def _open_committee_revision(committee_id) -> None:
+    """BUSINESS_LOGIC.md AS: an approved committee changes only through an approved revision — record one whose
+    proceeding is already approved ("editing") so the committee edit below is allowed."""
+    from app.models.revision import RevisionRequest
+    async with AsyncSessionLocal() as db:
+        c = await db.get(AdvisoryCommittee, committee_id)
+        db.add(RevisionRequest(module="advisory_committee", target_id=c.id, student_id=c.student_id, revision_number=1,
+                               initiator_role="hod", reason="test", status="editing"))
+        await db.commit()
+
+
 async def t_committee_lock():
     await _create("s_lock", S["CAL2"].id, S["SEM2A"].id, expected_completion="Yes")
     await _submit("s_lock")
@@ -837,6 +853,8 @@ async def t_committee_lock():
     assert r.status_code == 409 and "Progress Report" in r.json()["detail"], r.text
 
     # release via a Major-Advisor-level revert
+    if (await _committee_state(cid)) in ("dpgs_approved", "hod_approved"):
+        await _open_committee_revision(cid)
     await _revert(sid, TOK["ma_lock"], "ZZTEST release the lock")
     assert (await _cycles(sid))[-1].status == "reverted"
     r = await _call("DELETE", f"/research/committees/{cid}/members/{MEMBER['s_lock:cm_lock']}", S["SA"])
@@ -845,6 +863,8 @@ async def t_committee_lock():
     # release also happens once a (separate) report reaches full DPGS approval
     approved_sid = PR["s_px"]
     assert (await _row(approved_sid)).status == "approved"
+    if (await _committee_state(COMMITTEE["s_px"])) in ("dpgs_approved", "hod_approved"):
+        await _open_committee_revision(COMMITTEE["s_px"])
     r = await _call("POST", f"/research/committees/{COMMITTEE['s_px']}/members", S["SA"], json={"faculty_id": str(U["x"]), "role": "member_minor"})
     assert r.status_code != 409, "the lock must have released after full DPGS approval"
 

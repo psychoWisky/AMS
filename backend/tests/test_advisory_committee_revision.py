@@ -33,6 +33,7 @@ from app.core.security import create_access_token
 from app.db.base import AsyncSessionLocal
 from app.main import app
 from app.models.research import AdvisoryCommittee, CommitteeMember
+from app.models.revision import RevisionRequest
 from app.models.user import Department, Program, RefreshToken, User, UserRole, UserRoleAssignment
 
 _TAG = uuid.uuid4().hex[:6]
@@ -95,6 +96,25 @@ async def _committee_status(committee_id: uuid.UUID) -> str:
     async with AsyncSessionLocal() as db:
         c = await db.get(AdvisoryCommittee, committee_id)
         return c.status
+
+
+async def _approved_revision(committee_id: uuid.UUID, student_key: str, edit) -> httpx.Response:
+    """BUSINESS_LOGIC.md AS: an approved committee changes only through an approved revision. Checks the edit is
+    refused (409) without one, then records a revision whose proceeding is already approved ("editing") and retries."""
+    r = await edit()
+    assert r.status_code == 409 and "revision" in r.text, (r.status_code, r.text)
+    async with AsyncSessionLocal() as db:
+        n = (await db.execute(select(func.count()).select_from(RevisionRequest).where(RevisionRequest.target_id == committee_id))).scalar_one()
+        db.add(RevisionRequest(module="advisory_committee", target_id=committee_id, student_id=U[student_key], revision_number=n + 1,
+                               initiator_role="hod", reason="test", status="editing"))
+        await db.commit()
+    return await edit()
+
+
+async def _revision_status(committee_id: uuid.UUID) -> list[str]:
+    async with AsyncSessionLocal() as db:
+        return list((await db.execute(select(RevisionRequest.status).where(RevisionRequest.target_id == committee_id)
+                                      .order_by(RevisionRequest.revision_number))).scalars())
 
 
 async def _download(committee_id: uuid.UUID, token):
@@ -221,9 +241,9 @@ async def t_unauthorized_user_cannot_add_member():
 
 
 async def t_add_member_leaves_approved_state_and_blocks_download():
-    r = await _call("POST", f"/research/committees/{C['stu1']}/members", TOK["ma1"], json={
+    r = await _approved_revision(C["stu1"], "stu1", lambda: _call("POST", f"/research/committees/{C['stu1']}/members", TOK["ma1"], json={
         "role": "supporting", "faculty_id": str(U["new_supporting"]),
-    })
+    }))
     assert r.status_code == 201, r.text
     status = await _committee_status(C["stu1"])
     assert status == "members_pending", status  # new member not yet accepted
@@ -265,6 +285,7 @@ async def t_new_member_acceptance_required_then_hod_then_incharge_then_dpgs():
     r = await _call("PATCH", f"/research/committees/{C['stu1']}/dpgs-approval", TOK["dpgs"], json={"approved": True})
     assert r.status_code == 200, r.text
     assert await _committee_status(C["stu1"]) == "dpgs_approved"
+    assert await _revision_status(C["stu1"]) == ["approved"], "DPGS approval completes the revision"
 
 
 async def t_student_can_download_revised_document_with_new_member():
@@ -286,9 +307,9 @@ async def t_stu2_gets_a_second_member_before_the_removal_scenario():
     members). To actually exercise "restart at HOD approval" (at least one
     member remains, already accepted), add a second member first and drive
     it through its own full reapproval cycle."""
-    r = await _call("POST", f"/research/committees/{C['stu2']}/members", TOK["ma1"], json={
+    r = await _approved_revision(C["stu2"], "stu2", lambda: _call("POST", f"/research/committees/{C['stu2']}/members", TOK["ma1"], json={
         "role": "supporting", "faculty_id": str(U["new_supporting2"]),
-    })
+    }))
     assert r.status_code == 201, r.text
     detail = (await _call("GET", f"/research/committees/student/{U['stu2']}", TOK["hod1"])).json()
     new_member_id = next(m["id"] for m in detail["members"] if m["role"] == "supporting")
@@ -305,7 +326,7 @@ async def t_stu2_gets_a_second_member_before_the_removal_scenario():
 
 
 async def t_member_removal_without_replacement_restarts_at_hod_approval():
-    r = await _call("DELETE", f"/research/committees/{C['stu2']}/members/{M['stu2:member_minor']}", TOK["ma1"])
+    r = await _approved_revision(C["stu2"], "stu2", lambda: _call("DELETE", f"/research/committees/{C['stu2']}/members/{M['stu2:member_minor']}", TOK["ma1"]))
     assert r.status_code == 204, r.text
     # new_supporting2 remains and was already accepted -> no acceptance step
     # needed, lands directly on hod_pending.
@@ -338,7 +359,7 @@ async def t_unauthorized_hod_cannot_change_major_advisor_across_departments():
 
 
 async def t_hod_initiates_ma_change_does_not_auto_approve_and_blocks_download():
-    r = await _call("POST", f"/research/committees/{C['stu3']}/reassign-major-advisor", TOK["hod1"], json={"major_advisor_id": str(U["ma2"])})
+    r = await _approved_revision(C["stu3"], "stu3", lambda: _call("POST", f"/research/committees/{C['stu3']}/reassign-major-advisor", TOK["hod1"], json={"major_advisor_id": str(U["ma2"])}))
     assert r.status_code == 200, r.text
     status = await _committee_status(C["stu3"])
     assert status == "major_advisor_pending", f"HOD's initiation must NOT auto-approve the revised committee — got {status}"

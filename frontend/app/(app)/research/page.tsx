@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
+import { RevisionPanel } from "@/components/ui/revision-parts";
 import { useRole, useUser } from "@/stores/auth.store";
 import { toast } from "sonner";
 import { FlaskConical, Plus, Loader2, Eye, X, CheckCircle2, XCircle, UserPlus, Trash2, Download } from "lucide-react";
@@ -161,6 +162,7 @@ function StudentCommitteeView() {
               <div><p className="text-gray-500">Student Session</p><p className="font-semibold">{committee.student_session ?? "—"}</p></div>
             </div>
             {committee.stage === "reverted" && <div className="mt-3"><RevertNotice remark={committee.revert_remark} /></div>}
+            <div className="mt-3"><RevisionPanel module="advisory_committee" targetId={committee.id} canStart={false} what="Advisory Committee" /></div>
             {committee.stage === "dpgs_approved" && (
               <div className="mt-3">
                 <button onClick={() => downloadDocument.mutate()} disabled={downloadDocument.isPending}
@@ -811,6 +813,9 @@ function StaffCommitteeView() {
                       )}
                     </div>
                   )}
+
+                  <RevisionPanel module="advisory_committee" targetId={selected.id}
+                    canStart={["dpgs_approved", "hod_approved"].includes(selected.stage) && (role === "hod" || role === "faculty")} what="Advisory Committee" />
 
                   {selected.stage === "hod_approved" && (
                     <div className="bg-green-50 border border-green-200 rounded-xl p-4 text-sm font-semibold text-green-800">

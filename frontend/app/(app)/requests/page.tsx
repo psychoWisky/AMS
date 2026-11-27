@@ -10,7 +10,7 @@ import { useRole } from "@/stores/auth.store";
 
 const REQUEST_TABS = [
   { key: "new", label: "New" }, { key: "pending", label: "Pending" }, { key: "approved", label: "Approved" },
-  { key: "revised", label: "Revised" }, { key: "rejected", label: "Rejected" }, { key: "history", label: "History" },
+  { key: "revised", label: "Returned for correction" }, { key: "rejected", label: "Rejected" }, { key: "history", label: "History" },
 ] as const;
 type TabKey = (typeof REQUEST_TABS)[number]["key"];
 
