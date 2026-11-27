@@ -1,26 +1,39 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useSyncExternalStore } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { useIsLoggedIn, useUser } from "@/stores/auth.store";
-import { AMSSidebar } from "@/components/layouts/sidebar";
+import { AMSSidebar, SIDEBAR_COLLAPSED_PX, SIDEBAR_EXPANDED_PX } from "@/components/layouts/sidebar";
+import { AMSTopBar } from "@/components/layouts/top-bar";
 import { AccessDenied } from "@/components/ui/access-denied";
-import { canAccessRoute } from "@/lib/navigation";
-import { cn } from "@/lib/utils";
+import { canAccessRoute, STUDENT_PROFILE_GATE_ALLOWLIST } from "@/lib/navigation";
 
 // BUSINESS_LOGIC.md Section N (student profile-completion gating) — routes a
 // student with an incomplete mandatory profile may still reach directly (via
 // sidebar or URL); everything else redirects to Student Management. This is
 // the single, centralized enforcement point for the "sidebar stays visible,
 // but clicking a restricted module must not bypass the gate" requirement —
-// no per-page/per-route guard hacks.
-const STUDENT_PROFILE_GATE_ALLOWLIST = ["/dashboard", "/student-management", "/notifications"];
+// no per-page/per-route guard hacks. (The allowlist lives in lib/navigation.ts so the Dashboard tiles use it too.)
+
+// Expanded/collapsed is remembered per browser (default: expanded). Below 1024px the sidebar starts collapsed and,
+// when expanded, opens OVER the page instead of squeezing it.
+const SIDEBAR_PREF_KEY = "ams-sidebar-collapsed";
+const SMALL_SCREEN = "(max-width: 1023px)";
+const subscribeSmall = (cb: () => void) => { const m = window.matchMedia(SMALL_SCREEN); m.addEventListener("change", cb); return () => m.removeEventListener("change", cb); };
+const isSmallNow = () => window.matchMedia(SMALL_SCREEN).matches;
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const isLoggedIn = useIsLoggedIn();
   const user = useUser();
   const router = useRouter();
   const pathname = usePathname();
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsedPref, setCollapsedPref] = useState(() => typeof window !== "undefined" && localStorage.getItem(SIDEBAR_PREF_KEY) === "1");
+  const isSmall = useSyncExternalStore(subscribeSmall, isSmallNow, () => false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const collapsed = isSmall ? !mobileOpen : collapsedPref;
+  function toggleSidebar() {
+    if (isSmall) { setMobileOpen((o) => !o); return; }
+    setCollapsedPref((c) => { localStorage.setItem(SIDEBAR_PREF_KEY, c ? "0" : "1"); return !c; });
+  }
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => { setMounted(true); }, []);
@@ -58,10 +71,13 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen bg-[#F5F7FA] text-gray-900">
-      <AMSSidebar collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} />
-      <main className={cn("transition-all duration-200 min-h-screen", collapsed ? "ml-16" : "ml-[220px]")}>
-        {routeAllowed ? children : <AccessDenied />}
-      </main>
+      <AMSSidebar collapsed={collapsed} onToggle={toggleSidebar} onNavigate={isSmall ? () => setMobileOpen(false) : undefined} />
+      {isSmall && mobileOpen && <div className="fixed inset-0 bg-black/30 z-30" onClick={() => setMobileOpen(false)} aria-hidden="true" />}
+      <div className="transition-all duration-200 min-h-screen"
+        style={{ marginLeft: isSmall || collapsed ? SIDEBAR_COLLAPSED_PX : SIDEBAR_EXPANDED_PX }}>
+        <AMSTopBar />
+        <main>{routeAllowed ? children : <AccessDenied />}</main>
+      </div>
     </div>
   );
 }

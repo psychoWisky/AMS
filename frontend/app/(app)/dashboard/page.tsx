@@ -3,13 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { useUser, useRole } from "@/stores/auth.store";
 import { ROLES } from "@/lib/utils";
-import { canAccessRoute } from "@/lib/navigation";
-import {
-  GraduationCap, BookOpen, CalendarDays, ClipboardList, BarChart3, Bell,
-  IdCard, Coins, FlaskConical, ClipboardCheck, FileText, FileSpreadsheet,
-  ArrowRightLeft, BookMarked, CheckSquare, Presentation, TrendingUp, ScrollText,
-  BookText, MessageSquare, Pencil, type LucideIcon,
-} from "lucide-react";
+import { DASHBOARD_ROUTE, STUDENT_PROFILE_GATE_ALLOWLIST, visibleNav, type NavItem } from "@/lib/navigation";
+import { Pencil } from "lucide-react";
 import Link from "next/link";
 
 interface StudentCreditDetails {
@@ -22,40 +17,62 @@ interface StudentCreditDetails {
   credit_summary: { total_credit_taken: number };
 }
 
-interface DashboardTile {
-  key: string;
-  title: string;
-  description: string;
-  icon: LucideIcon;
-  color: string;
-  implemented: boolean;
-  href?: string;
-}
+// Dashboard tiles = exactly the sidebar items of the ACTIVE role (same `visibleNav` list), minus the Dashboard
+// itself, in sidebar order. One-line descriptions are kept where they already existed; other tiles show name + icon.
+const STUDENT_DESC: Record<string, string> = {
+  "/academic-progress": "Per-course credit ledger and summary",
+  "/enrollment": "Courses selected/approved for your semester",
+  "/course-registration": "Select courses from semester offerings",
+  "/research": "Your committee members and roles",
+  "/progress-report": "Submit and track your progress report",
+  "/ppw": "Proposed Programme of Work",
+  "/migration": "Student migration request",
+  "/comprehensive-exam": "Comprehensive examination status",
+  "/result-tracking": "Track your semester results",
+  "/result-management": "Published results, marksheets and grade cards",
+  "/synopsis": "Research synopsis submission",
+  "/thesis": "Thesis submission and status",
+};
+const STAFF_DESC: Record<string, string> = {
+  "/calendar": "Semesters, exam dates, holidays",
+  "/courses": "Course catalog & offerings",
+  "/enrollment": "Course enrollment management",
+  "/grading": "Course gradesheets, approval & signatures",
+  "/result-compilation": "Compile & publish student semester results",
+  "/research": "Advisory committees, PhD tracking",
+};
+const TILE_COLORS = ["bg-blue-50 text-blue-700", "bg-teal-50 text-teal-700", "bg-purple-50 text-purple-700", "bg-orange-50 text-orange-700",
+  "bg-green-50 text-green-700", "bg-indigo-50 text-indigo-700", "bg-amber-50 text-amber-700", "bg-red-50 text-red-700"];
 
-// Every module confirmed on the AVFU Student Dashboard (BUSINESS_LOGIC.md Section K.4).
-// `implemented` reflects the ACTUAL current repository state, not the business
-// requirement — verified against STUDENT_SIDE_IMPLEMENTATION_PLAN.md Sections 3/19
-// before assigning each tile a route. A tile is only ever marked implemented when a
-// real, non-fake, student-authorized route already serves that module's data today.
-const STUDENT_TILES: DashboardTile[] = [
-  { key: "registration", title: "Student Registration", description: "View your registration record", icon: IdCard, color: "bg-blue-50 text-blue-700", implemented: false },
-  { key: "credit-details", title: "Student Credit Details", description: "Per-course credit ledger and summary", icon: Coins, color: "bg-teal-50 text-teal-700", implemented: true, href: "/academic-progress" },
-  { key: "my-courses", title: "My Courses", description: "Courses selected/approved for your semester", icon: BookOpen, color: "bg-purple-50 text-purple-700", implemented: true, href: "/enrollment" },
-  { key: "course-registration", title: "Course Registration", description: "Select courses from semester offerings", icon: ClipboardList, color: "bg-orange-50 text-orange-700", implemented: true, href: "/course-registration" },
-  { key: "advisory-committee", title: "Advisory Committee", description: "Your committee members and roles", icon: FlaskConical, color: "bg-green-50 text-green-700", implemented: true, href: "/research" },
-  { key: "admission-result", title: "Admission & Result", description: "Admission status and results", icon: ClipboardCheck, color: "bg-blue-50 text-blue-700", implemented: false },
-  { key: "progress-report", title: "Progress Report", description: "Submit and track your progress report", icon: FileText, color: "bg-amber-50 text-amber-700", implemented: true, href: "/progress-report" },
-  { key: "ppw", title: "PPW", description: "Proposed Programme of Work", icon: FileSpreadsheet, color: "bg-amber-50 text-amber-700", implemented: true, href: "/ppw" },
-  { key: "migration", title: "Migration", description: "Student migration request", icon: ArrowRightLeft, color: "bg-red-50 text-red-700", implemented: true, href: "/migration" },
-  { key: "publication", title: "Publication", description: "Your research publications", icon: BookMarked, color: "bg-indigo-50 text-indigo-700", implemented: false },
-  { key: "comprehensive-exam", title: "Comprehensive Exam", description: "Comprehensive examination status", icon: CheckSquare, color: "bg-purple-50 text-purple-700", implemented: true, href: "/comprehensive-exam" },
-  { key: "conference", title: "Conference", description: "Conference participation records", icon: Presentation, color: "bg-teal-50 text-teal-700", implemented: false },
-  { key: "result-tracking", title: "Result Tracking", description: "Track your semester results", icon: TrendingUp, color: "bg-green-50 text-green-700", implemented: true, href: "/result-tracking" },
-  { key: "result-management", title: "Result Management", description: "Published results, marksheets and grade cards", icon: FileText, color: "bg-teal-50 text-teal-700", implemented: true, href: "/result-management" },
-  { key: "synopsis", title: "Synopsis", description: "Research synopsis submission", icon: ScrollText, color: "bg-orange-50 text-orange-700", implemented: true, href: "/synopsis" },
-  { key: "thesis", title: "Thesis", description: "Thesis submission and status", icon: BookText, color: "bg-indigo-50 text-indigo-700", implemented: true, href: "/thesis" },
-  { key: "feedback", title: "Feedback", description: "Submit course/faculty feedback", icon: MessageSquare, color: "bg-red-50 text-red-700", implemented: false },
-];
+function ModuleTiles({ items, describe, blocked }: { items: NavItem[]; describe: (item: NavItem) => string | undefined; blocked?: (item: NavItem) => boolean }) {
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+      {items.map((item, i) => {
+        const color = TILE_COLORS[i % TILE_COLORS.length];
+        const desc = describe(item);
+        if (blocked?.(item)) {
+          return (
+            <div key={item.href} aria-disabled="true" title="Complete your student profile first"
+              className="bg-white rounded-2xl border border-gray-200 p-5 opacity-60 cursor-not-allowed select-none">
+              <div className={`w-12 h-12 rounded-xl flex items-center justify-center mb-4 ${color} opacity-70`}><item.icon size={22} aria-hidden="true" /></div>
+              <h3 className="font-bold text-gray-900">{item.label}</h3>
+              {desc && <p className="text-sm text-gray-700 mt-1">{desc}</p>}
+              <span className="inline-block mt-3 px-2 py-0.5 rounded-full text-xs font-semibold bg-gray-100 text-gray-600">Complete Profile First</span>
+            </div>
+          );
+        }
+        return (
+          <Link key={item.href} href={item.href}
+            className="bg-white rounded-2xl border border-gray-200 p-5 hover:shadow-md transition-all group hover:border-[#0D6E6E]">
+            <div className={`w-12 h-12 rounded-xl flex items-center justify-center mb-4 ${color}`}><item.icon size={22} aria-hidden="true" /></div>
+            <h3 className="font-bold text-gray-900 group-hover:text-[#0D6E6E] transition-colors">{item.label}</h3>
+            {desc && <p className="text-sm text-gray-700 mt-1">{desc}</p>}
+          </Link>
+        );
+      })}
+    </div>
+  );
+}
 
 function StudentDashboard({ user }: { user: NonNullable<ReturnType<typeof useUser>> }) {
   // Reuses the existing Student Credit Details endpoint (already student-self-authorized)
@@ -124,45 +141,12 @@ function StudentDashboard({ user }: { user: NonNullable<ReturnType<typeof useUse
         </div>
       </div>
 
-      {/* Module tiles — every confirmed module is visible; unimplemented ones are inert. */}
+      {/* Module tiles — the same items as the sidebar. Section 28.15: an incomplete profile gates every tile except
+          the allowlisted ones (same list the layout's route gate uses). */}
       <h2 className="font-bold text-gray-800 mb-3">Modules</h2>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        {STUDENT_TILES.map((tile) => {
-          // Section 28.15: mandatory profile completion gates access to the
-          // student's own action tiles, but never affects non-student roles
-          // (this branch only renders for role === "student").
-          const blockedByProfile = tile.implemented && !user.profile_complete;
-          if (tile.implemented && tile.href && !blockedByProfile) {
-            return (
-              <Link key={tile.key} href={tile.href}
-                className="bg-white rounded-2xl border border-gray-200 p-5 hover:shadow-md transition-all group hover:border-[#0D6E6E]"
-                aria-label={`${tile.title} — available`}>
-                <div className={`w-12 h-12 rounded-xl flex items-center justify-center mb-4 ${tile.color}`}>
-                  <tile.icon size={22} aria-hidden="true" />
-                </div>
-                <h3 className="font-bold text-gray-900 group-hover:text-[#0D6E6E] transition-colors">{tile.title}</h3>
-                <p className="text-sm text-gray-700 mt-1">{tile.description}</p>
-                <span className="inline-block mt-3 px-2 py-0.5 rounded-full text-xs font-semibold bg-green-100 text-green-700">Available</span>
-              </Link>
-            );
-          }
-          return (
-            <div key={tile.key}
-              aria-disabled="true"
-              title={blockedByProfile ? "Complete your student profile first" : undefined}
-              className="bg-white rounded-2xl border border-gray-200 p-5 opacity-60 cursor-not-allowed select-none">
-              <div className={`w-12 h-12 rounded-xl flex items-center justify-center mb-4 ${tile.color} opacity-70`}>
-                <tile.icon size={22} aria-hidden="true" />
-              </div>
-              <h3 className="font-bold text-gray-900">{tile.title}</h3>
-              <p className="text-sm text-gray-700 mt-1">{tile.description}</p>
-              <span className="inline-block mt-3 px-2 py-0.5 rounded-full text-xs font-semibold bg-gray-100 text-gray-600">
-                {blockedByProfile ? "Complete Profile First" : "Coming Soon"}
-              </span>
-            </div>
-          );
-        })}
-      </div>
+      <ModuleTiles items={visibleNav("student").filter((n) => n.href !== DASHBOARD_ROUTE)}
+        describe={(n) => STUDENT_DESC[n.href]}
+        blocked={(n) => !user.profile_complete && !STUDENT_PROFILE_GATE_ALLOWLIST.some((p) => n.href.startsWith(p))} />
     </div>
   );
 }
@@ -180,28 +164,9 @@ export default function DashboardPage() {
     return <StudentDashboard user={user} />;
   }
 
-  // Generic staff/admin dashboard — unchanged for every non-student role
-  // EXCEPT Faculty, which now excludes the generic "Courses" and
-  // "Enrollment" cards (Student/Faculty module-cleanup task, this
-  // revision): neither is a confirmed Faculty module (BUSINESS_LOGIC.md
-  // M.1's 17-tile Faculty list has no "Courses" tile, and M.9 explicitly
-  // confirms "Course Request" — not this generic Enrollment view — as the
-  // intended Faculty workflow). Super Admin/Academic Admin/HOD/Registrar
-  // are entirely unaffected — both cards/routes/backends remain exactly as
-  // before for them.
-  const allCards = [
-    { key: "calendar", label: "Academic Calendar", icon: CalendarDays, href: "/calendar", desc: "Semesters, exam dates, holidays", color: "bg-blue-50 text-blue-700" },
-    { key: "courses", label: "Courses", icon: BookOpen, href: "/courses", desc: "Course catalog & offerings", color: "bg-teal-50 text-teal-700" },
-    { key: "enrollment", label: "Enrollment", icon: ClipboardList, href: "/enrollment", desc: "Course enrollment management", color: "bg-purple-50 text-purple-700" },
-    { key: "grading", label: "Gradesheet", icon: BarChart3, href: "/grading", desc: "Course gradesheets, approval & signatures", color: "bg-orange-50 text-orange-700" },
-    { key: "result-compilation", label: "Result Compilation", icon: ClipboardCheck, href: "/result-compilation", desc: "Compile & publish student semester results", color: "bg-indigo-50 text-indigo-700" },
-    { key: "advisory-committee", label: "Advisory Committee", icon: GraduationCap, href: "/research", desc: "Advisory committees, PhD tracking", color: "bg-green-50 text-green-700" },
-    { key: "notifications", label: "Notifications", icon: Bell, href: "/notifications", desc: `${notifications.length} unread`, color: "bg-red-50 text-red-700" },
-  ];
-  // Only cards for pages the ACTIVE role can actually open (same route-access
-  // list as the sidebar/route guard) — this subsumes the Faculty exclusions
-  // described above (Courses/Enrollment are not Faculty routes).
-  const cards = allCards.filter((c) => canAccessRoute(c.href, role));
+  // Staff/admin dashboard: one tile per sidebar item of the active role (previously a fixed list of 7 cards).
+  const tiles = visibleNav(role).filter((n) => n.href !== DASHBOARD_ROUTE);
+  const describe = (n: NavItem) => n.href === "/notifications" ? `${notifications.length} unread` : STAFF_DESC[n.href];
 
   return (
     <div className="p-6 max-w-6xl mx-auto">
@@ -210,18 +175,7 @@ export default function DashboardPage() {
         <p className="text-gray-700 mt-1">{ROLES[role as keyof typeof ROLES] ?? role} · AVFU Academic Management System</p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {cards.map((card) => (
-          <Link key={card.href} href={card.href}
-            className="bg-white rounded-2xl border border-gray-200 p-5 hover:shadow-md transition-all group hover:border-[#0D6E6E]">
-            <div className={`w-12 h-12 rounded-xl flex items-center justify-center mb-4 ${card.color}`}>
-              <card.icon size={22} />
-            </div>
-            <h3 className="font-bold text-gray-900 group-hover:text-[#0D6E6E] transition-colors">{card.label}</h3>
-            <p className="text-sm text-gray-700 mt-1">{card.desc}</p>
-          </Link>
-        ))}
-      </div>
+      <ModuleTiles items={tiles} describe={describe} />
 
       {/* Quick info */}
       <div className="mt-8 bg-white rounded-2xl border border-gray-200 p-5">

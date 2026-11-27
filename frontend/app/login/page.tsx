@@ -4,7 +4,8 @@ import { useRouter } from "next/navigation";
 import { api } from "@/services/api";
 import { useAuthStore } from "@/stores/auth.store";
 import { toast } from "sonner";
-import { Loader2, GraduationCap } from "lucide-react";
+import { Loader2 } from "lucide-react";
+import Image from "next/image";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -34,9 +35,7 @@ export default function LoginPage() {
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-[#0D6E6E] to-[#1a8a8a] p-4">
       <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md p-8 text-gray-900">
         <div className="flex flex-col items-center mb-8">
-          <div className="w-16 h-16 rounded-2xl bg-[#0D6E6E] flex items-center justify-center mb-4">
-            <GraduationCap size={32} className="text-white" />
-          </div>
+          <Image src="/avfu-logo.png" alt="Assam Veterinary And Fishery University logo" width={96} height={96} priority className="mb-4" />
           <h1 className="text-2xl font-bold text-gray-900">AVFU AMS</h1>
           <p className="text-gray-700 text-base mt-1">Academic Management System</p>
         </div>

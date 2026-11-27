@@ -158,6 +158,15 @@ export const NAV: NavItem[] = [
   { label: "Notifications",   icon: Bell,            href: "/notifications",roles: [] },
 ];
 
+// The menu the ACTIVE role sees — the single list behind both the sidebar and the Dashboard tiles, so the two can
+// never drift apart. `hidden` entries stay route-accessible (canAccessRoute below) but are not listed.
+export function visibleNav(role: string | null | undefined): NavItem[] {
+  return NAV.filter((n) => !n.hidden && (n.roles.length === 0 || !role || n.roles.includes(role)));
+}
+
+// A student with an incomplete profile may only open these (the layout redirects everything else).
+export const STUDENT_PROFILE_GATE_ALLOWLIST = ["/dashboard", "/student-management", "/notifications"];
+
 // Which roles may open `pathname`, from the most specific matching NAV entry
 // (so "/ppw/approvals" is not governed by "/ppw"). Several entries may share
 // one href (e.g. "Enrollment"/"My Courses") — their roles are combined. A
