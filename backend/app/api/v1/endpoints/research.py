@@ -42,6 +42,7 @@ from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, model_validator
 
 from app.db.base import get_db
+from app.core.request_tracker import log_event
 from app.core.dependencies import get_current_user, require_roles, require_incharge_academic_cell, student_user_clause
 from app.core.faculty_scope import (
     faculty_has_department, faculty_has_other_department, faculty_department_ids,
@@ -620,6 +621,7 @@ async def create_committee(
     )
     db.add(c); await db.flush()
     db.add(CommitteeMember(committee_id=c.id, faculty_id=body.major_advisor_id, role="major_advisor"))
+    log_event(db, "advisory_committee", c.id, "submitted", user, "Committee created — Major Advisor proposed")
     await db.commit(); await db.refresh(c)
     return {"id": str(c.id), "message": "Major Advisor proposed. Awaiting their response."}
 
@@ -658,6 +660,7 @@ async def major_advisor_response(
         ))
         c.status = _recompute_committee_member_stage(others.scalars().all())
         c.revert_remark = None; c.reverted_at = None
+        log_event(db, "advisory_committee", c.id, "accepted", user, "Major Advisor")
         await db.commit()
         return {"message": "Major Advisor role accepted.", "stage": c.status}
 
@@ -665,6 +668,7 @@ async def major_advisor_response(
         raise HTTPException(400, "A remark is required when declining.")
     ma.accepted = False; ma.accepted_at = now; ma.remark = body.remark
     c.status = "reverted"; c.revert_remark = body.remark; c.reverted_at = now
+    log_event(db, "advisory_committee", c.id, "reverted", user, "Major Advisor (declined)", body.remark)
     await db.commit()
     return {"message": "Major Advisor proposal declined. HOD must propose a different Major Advisor."}
 
@@ -712,6 +716,7 @@ async def reassign_major_advisor(
     await db.delete(ma)
     db.add(CommitteeMember(committee_id=c.id, faculty_id=body.major_advisor_id, role="major_advisor"))
     c.status = "major_advisor_pending"; c.revert_remark = None; c.reverted_at = None
+    log_event(db, "advisory_committee", c.id, "resubmitted", user, "HOD proposed a new Major Advisor")
     await db.commit()
     return {"message": "New Major Advisor proposed. Awaiting their response."}
 
@@ -830,6 +835,7 @@ async def add_member(
     ))
     c.status = _recompute_committee_member_stage(others.scalars().all())
     c.revert_remark = None; c.reverted_at = None
+    log_event(db, "advisory_committee", c.id, "member_added", user, "Major Advisor added a member")
     await db.commit()
     return {"message": "Member added.", "stage": c.status}
 
@@ -870,6 +876,7 @@ async def remove_member(
     ))
     c.status = _recompute_committee_member_stage(remaining.scalars().all())
     c.revert_remark = None; c.reverted_at = None
+    log_event(db, "advisory_committee", c.id, "member_removed", user, "Major Advisor removed a member")
     await db.commit()
 
 
@@ -898,6 +905,7 @@ async def accept_membership(
 
     if not accepted:
         c.status = "reverted"; c.revert_remark = remark; c.reverted_at = now
+        log_event(db, "advisory_committee", c.id, "reverted", user, "Committee member (declined)", remark)
         await db.commit()
         return {"message": "Membership declined. The Major Advisor must select a replacement."}
 
@@ -908,6 +916,7 @@ async def accept_membership(
     all_members = others.scalars().all()
     if all_members and all(x.accepted is True for x in all_members):
         c.status = "hod_pending"
+    log_event(db, "advisory_committee", c.id, "accepted", user, "Committee member")
     await db.commit()
     return {"message": "Response recorded."}
 
@@ -932,6 +941,7 @@ async def hod_approval(
         # "the committee, as HOD-approved, was formed at this time").
         c.status = "incharge_pending"; c.formed_at = datetime.now(timezone.utc)
         c.revert_remark = None; c.reverted_at = None
+        log_event(db, "advisory_committee", c.id, "approved", user, "HOD")
         await db.commit()
         return {"message": "Committee approved by HOD.", "stage": c.status}
 
@@ -939,6 +949,7 @@ async def hod_approval(
         raise HTTPException(400, "A remark is required when reverting.")
     c.status = "members_pending"  # revert to the immediately previous level (Rule 2)
     c.revert_remark = body.remark; c.reverted_at = datetime.now(timezone.utc)
+    log_event(db, "advisory_committee", c.id, "reverted", user, "HOD", body.remark)
     await db.commit()
     return {"message": "Committee reverted to the member stage.", "stage": c.status}
 
@@ -973,6 +984,7 @@ async def incharge_committee_approval(
     if body.approved:
         c.status = "dpgs_pending"
         c.revert_remark = None; c.reverted_at = None
+        log_event(db, "advisory_committee", c.id, "approved", user, "Incharge Academic Cell")
         await db.commit()
         return {"message": "Committee approved by Incharge Academic Cell.", "stage": c.status}
 
@@ -984,6 +996,7 @@ async def incharge_committee_approval(
     # workflow (and from Course Registration/PPW's revert-to-student rule).
     c.status = "hod_pending"
     c.revert_remark = body.remark; c.reverted_at = datetime.now(timezone.utc)
+    log_event(db, "advisory_committee", c.id, "reverted", user, "DPGS" if user.active_role == UserRole.DPGS else "Incharge Academic Cell", body.remark)
     await db.commit()
     return {"message": "Committee reverted to HOD.", "stage": c.status}
 
@@ -1010,6 +1023,7 @@ async def dpgs_committee_approval(
     if body.approved:
         c.status = "dpgs_approved"
         c.revert_remark = None; c.reverted_at = None
+        log_event(db, "advisory_committee", c.id, "approved", user, "DPGS")
         await db.commit()
         return {"message": "Committee given final approval by DPGS.", "stage": c.status}
 
@@ -1017,6 +1031,7 @@ async def dpgs_committee_approval(
         raise HTTPException(400, "A remark is required when reverting.")
     c.status = "hod_pending"
     c.revert_remark = body.remark; c.reverted_at = datetime.now(timezone.utc)
+    log_event(db, "advisory_committee", c.id, "reverted", user, "DPGS" if user.active_role == UserRole.DPGS else "Incharge Academic Cell", body.remark)
     await db.commit()
     return {"message": "Committee reverted to HOD.", "stage": c.status}
 

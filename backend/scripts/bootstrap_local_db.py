@@ -71,6 +71,20 @@ async def main() -> None:
             if not (await db.execute(select(Program).where(Program.code == code))).scalar_one_or_none():
                 db.add(Program(name=name, code=code, level=level, faculty=faculty))
         await db.commit()
+    # Test-suite prerequisites (Comprehensive Exam / Progress Report / Gradesheet scope rules): every PG/PhD programme
+    # has a Veterinary/Fishery faculty, and there are two academic years with two semesters each.
+    async with engine.begin() as conn:
+        await conn.execute(text("UPDATE ams_programs SET faculty = 'Veterinary' WHERE faculty IS NULL AND level IN ('PG', 'PhD')"))
+        if (await conn.execute(text("SELECT count(*) FROM ams_academic_calendars"))).scalar_one() < 2:
+            await conn.execute(text("INSERT INTO ams_academic_calendars (id, name, academic_year, start_date, end_date, status, created_at, updated_at) "
+                                    "VALUES (gen_random_uuid(), '2025-26', '2025-26', '2025-07-01', '2026-06-30', 'draft', now(), now())"))
+        await conn.execute(text("""
+            INSERT INTO ams_semesters (id, calendar_id, name, sem_type, start_date, end_date, status, holidays, created_at)
+            SELECT gen_random_uuid(), c.id, s.n, s.t, (c.start_date + s.o)::date, (c.start_date + s.o + 180)::date, 'upcoming', '[]', now()
+            FROM ams_academic_calendars c CROSS JOIN (VALUES ('Semester I', 'odd', 0), ('Semester II', 'even', 184)) AS s(n, t, o)
+            WHERE (SELECT count(*) FROM ams_semesters x WHERE x.calendar_id = c.id) < 2
+              AND NOT EXISTS (SELECT 1 FROM ams_semesters x WHERE x.calendar_id = c.id AND x.name = s.n)
+        """))
     await engine.dispose()
     subprocess.run([sys.executable, "-m", "alembic", "stamp", "head"], check=True)
     print("local database ready")

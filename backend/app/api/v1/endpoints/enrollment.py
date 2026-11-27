@@ -77,6 +77,7 @@ from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, field_validator
 
 from app.db.base import get_db
+from app.core.request_tracker import log_event
 from app.core.dependencies import get_current_user, require_roles, require_incharge_academic_cell, require_advisory_committee_established, find_role_holder_in_department
 from app.models.user import User, UserRole, Program, Department
 from app.models.enrollment import StudentEnrollment, CourseRegistration, WithdrawalRequest
@@ -1354,6 +1355,7 @@ async def submit_registration_card(
     r.stage = "major_advisor_pending"
     r.card_submitted_at = datetime.now(timezone.utc)
     r.revert_remark = None; r.reverted_at = None
+    log_event(db, "course_registration", r.id, "submitted", user, "Registration Card submitted by student")
     await db.commit()
     return {"message": "Registration Card submitted.", "stage": r.stage, "status_label": _REGISTRATION_STAGE_LABELS[r.stage]}
 
@@ -1702,6 +1704,8 @@ async def _apply_enrollment_decision(e: StudentEnrollment, status: str, remarks:
     e.processed_by = user.id
     e.processed_at = datetime.now(timezone.utc)
     e.remarks = remarks
+    if e.registration_id:   # BUSINESS_LOGIC.md AR — approval audit trail
+        log_event(db, "course_registration", e.registration_id, status, user, "Course Teacher", remarks)
     await db.commit()
 
     if not e.registration_id:
@@ -1827,6 +1831,7 @@ async def major_advisor_approval(
     if body.approved:
         r.stage = "hod_pending"
         r.revert_remark = None; r.reverted_at = None
+        log_event(db, "course_registration", r.id, "approved", user, "Major Advisor")
         await db.commit()
         return {"message": "Approved by Major Advisor.", "stage": r.stage, "status_label": _REGISTRATION_STAGE_LABELS[r.stage]}
 
@@ -1839,6 +1844,7 @@ async def major_advisor_approval(
     items = (await db.execute(select(StudentEnrollment).where(StudentEnrollment.registration_id == r.id))).scalars().all()
     for item in items:
         item.status = "pending"; item.processed_by = None; item.processed_at = None; item.remarks = None
+    log_event(db, "course_registration", r.id, "reverted", user, "Major Advisor", body.remark)
     await db.commit()
     return {"message": "Reverted to Course Teacher stage.", "stage": r.stage, "status_label": _REGISTRATION_STAGE_LABELS[r.stage]}
 
@@ -1861,6 +1867,7 @@ async def hod_registration_approval(
         # terminates the chain; it continues to Incharge Academic Cell.
         r.stage = "incharge_pending"
         r.revert_remark = None; r.reverted_at = None
+        log_event(db, "course_registration", r.id, "approved", user, "HOD")
         await db.commit()
         return {"message": "Approved by HOD.", "stage": r.stage, "status_label": _REGISTRATION_STAGE_LABELS[r.stage]}
 
@@ -1868,6 +1875,7 @@ async def hod_registration_approval(
         raise HTTPException(400, "A remark is required when reverting.")
     r.stage = "major_advisor_pending"  # immediately previous level (Rule 2)
     r.revert_remark = body.remark; r.reverted_at = datetime.now(timezone.utc)
+    log_event(db, "course_registration", r.id, "reverted", user, "HOD", body.remark)
     await db.commit()
     return {"message": "Reverted to Major Advisor stage.", "stage": r.stage, "status_label": _REGISTRATION_STAGE_LABELS[r.stage]}
 
@@ -1898,6 +1906,7 @@ async def incharge_registration_approval(
     if body.approved:
         r.stage = "dpgs_pending"
         r.revert_remark = None; r.reverted_at = None
+        log_event(db, "course_registration", r.id, "approved", user, "Incharge Academic Cell")
         await db.commit()
         return {"message": "Approved by Incharge Academic Cell.", "stage": r.stage, "status_label": _REGISTRATION_STAGE_LABELS[r.stage]}
 
@@ -1908,6 +1917,7 @@ async def incharge_registration_approval(
     # workflow), so a resubmission always replays the identical original
     # approval chain from the very first stage.
     await _revert_registration_to_student(r, body.remark, db)
+    log_event(db, "course_registration", r.id, "reverted", user, "Incharge Academic Cell", body.remark)
     await db.commit()
     return {"message": "Reverted to the student for correction.", "stage": r.stage, "status_label": _REGISTRATION_STAGE_LABELS[r.stage]}
 
@@ -1933,11 +1943,13 @@ async def dpgs_registration_approval(
         r.dpgs_approved_by = user.id
         r.dpgs_approved_at = datetime.now(timezone.utc)
         r.revert_remark = None; r.reverted_at = None
+        log_event(db, "course_registration", r.id, "approved", user, "DPGS")
         await db.commit()
         return {"message": "Approved and signed by DPGS.", "stage": r.stage, "status_label": _REGISTRATION_STAGE_LABELS[r.stage]}
 
     if not body.remark:
         raise HTTPException(400, "A remark is required when reverting.")
     await _revert_registration_to_student(r, body.remark, db)
+    log_event(db, "course_registration", r.id, "reverted", user, "DPGS", body.remark)
     await db.commit()
     return {"message": "Reverted to the student for correction.", "stage": r.stage, "status_label": _REGISTRATION_STAGE_LABELS[r.stage]}

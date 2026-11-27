@@ -20,6 +20,7 @@ interface StudentCreditDetails {
 // Dashboard tiles = exactly the sidebar items of the ACTIVE role (same `visibleNav` list), minus the Dashboard
 // itself, in sidebar order. One-line descriptions are kept where they already existed; other tiles show name + icon.
 const STUDENT_DESC: Record<string, string> = {
+  "/requests": "Status and full approval history of requests",
   "/academic-progress": "Per-course credit ledger and summary",
   "/enrollment": "Courses selected/approved for your semester",
   "/course-registration": "Select courses from semester offerings",
@@ -34,6 +35,7 @@ const STUDENT_DESC: Record<string, string> = {
   "/thesis": "Thesis submission and status",
 };
 const STAFF_DESC: Record<string, string> = {
+  "/requests": "Status and full approval history of requests",
   "/calendar": "Semesters, exam dates, holidays",
   "/courses": "Course catalog & offerings",
   "/enrollment": "Course enrollment management",
@@ -43,6 +45,32 @@ const STAFF_DESC: Record<string, string> = {
 };
 const TILE_COLORS = ["bg-blue-50 text-blue-700", "bg-teal-50 text-teal-700", "bg-purple-50 text-purple-700", "bg-orange-50 text-orange-700",
   "bg-green-50 text-green-700", "bg-indigo-50 text-indigo-700", "bg-amber-50 text-amber-700", "bg-red-50 text-red-700"];
+
+// Request Tracker summary (BUSINESS_LOGIC.md AR): counts per tab, each linking into the tracker.
+function RequestSummary() {
+  const { data } = useQuery<{ counts: Record<string, number> }>({
+    queryKey: ["ams-requests", "summary"],
+    queryFn: async () => (await api.get("/requests/summary")).data,
+  });
+  const tabs: [string, string, string][] = [["new", "New", "text-sky-700"], ["pending", "Pending", "text-amber-700"],
+    ["revised", "Revised", "text-orange-700"], ["approved", "Approved", "text-green-700"], ["rejected", "Rejected", "text-red-700"]];
+  return (
+    <div className="bg-white rounded-2xl border border-gray-200 p-5 mb-6">
+      <div className="flex items-center justify-between mb-3">
+        <h2 className="font-bold text-gray-800">Requests</h2>
+        <Link href="/requests?tab=history" className="text-sm font-semibold text-[#0D6E6E] hover:underline">View all</Link>
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        {tabs.map(([key, label, color]) => (
+          <Link key={key} href={`/requests?tab=${key}`} className="rounded-xl border border-gray-200 px-3 py-2.5 hover:border-[#0D6E6E] hover:shadow-sm">
+            <p className="text-sm text-gray-600">{label}</p>
+            <p className={`text-2xl font-bold ${color}`}>{data?.counts[key] ?? "—"}</p>
+          </Link>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function ModuleTiles({ items, describe, blocked }: { items: NavItem[]; describe: (item: NavItem) => string | undefined; blocked?: (item: NavItem) => boolean }) {
   return (
@@ -143,6 +171,7 @@ function StudentDashboard({ user }: { user: NonNullable<ReturnType<typeof useUse
 
       {/* Module tiles — the same items as the sidebar. Section 28.15: an incomplete profile gates every tile except
           the allowlisted ones (same list the layout's route gate uses). */}
+      <RequestSummary />
       <h2 className="font-bold text-gray-800 mb-3">Modules</h2>
       <ModuleTiles items={visibleNav("student").filter((n) => n.href !== DASHBOARD_ROUTE)}
         describe={(n) => STUDENT_DESC[n.href]}
@@ -171,14 +200,12 @@ export default function DashboardPage() {
   return (
     <div className="p-6 max-w-6xl mx-auto">
       <div className="mb-8">
-        <h1 className="text-3xl font-bold text-gray-900">Welcome back, {user?.full_name?.split(" ")[0]}!</h1>
+        <h1 className="text-3xl font-bold text-gray-900">Welcome back, {user?.full_name}!</h1>
         <p className="text-gray-700 mt-1">{ROLES[role as keyof typeof ROLES] ?? role} · AVFU Academic Management System</p>
       </div>
 
-      <ModuleTiles items={tiles} describe={describe} />
-
       {/* Quick info */}
-      <div className="mt-8 bg-white rounded-2xl border border-gray-200 p-5">
+      <div className="mb-6 bg-white rounded-2xl border border-gray-200 p-5">
         <h2 className="font-bold text-gray-800 mb-3">Your Profile</h2>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 text-sm">
           <div><p className="text-gray-700">Name</p><p className="font-semibold">{user?.full_name}</p></div>
@@ -193,6 +220,9 @@ export default function DashboardPage() {
           <div><p className="text-gray-700">College/Outstation</p><p className="font-semibold">{user?.college_name ?? "Not assigned"}</p></div>
         </div>
       </div>
+      <RequestSummary />
+      <ModuleTiles items={tiles} describe={describe} />
+
     </div>
   );
 }

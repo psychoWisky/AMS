@@ -1,5 +1,5 @@
 import {
-  LayoutDashboard, CalendarDays, BookOpen, Users, ClipboardList,
+  LayoutDashboard, ListChecks, CalendarDays, BookOpen, Users, ClipboardList,
   BarChart3, FlaskConical, Bell, GraduationCap, FileText, ClipboardCheck, IdCard, UserCog, ShieldCheck, FileSpreadsheet, ScrollText, UserSearch, LayoutGrid, GitBranch, TrendingUp,
   type LucideIcon,
 } from "lucide-react";
@@ -19,6 +19,8 @@ export interface NavItem { label: string; icon: LucideIcon; href: string; roles:
 // still authorizes independently.
 export const NAV: NavItem[] = [
   { label: "Dashboard",       icon: LayoutDashboard, href: "/dashboard",    roles: [] },
+  // Request Tracker (BUSINESS_LOGIC.md AR) — every role; the backend decides which requests each user sees.
+  { label: "Request Tracker", icon: ListChecks,      href: "/requests",     roles: [] },
   { label: "Academic Calendar",icon: CalendarDays,   href: "/calendar",     roles: ["super_admin","hod","faculty","student"] },
   // "faculty" deliberately excluded here (BUSINESS_LOGIC.md Section N — Faculty
   // has no need for a generic all-courses catalog; their course-relevant view
