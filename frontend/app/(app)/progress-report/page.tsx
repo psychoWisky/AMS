@@ -5,7 +5,7 @@ import { api } from "@/services/api";
 import { toast } from "sonner";
 import { GraduationCap, Loader2, Plus, Eye, X } from "lucide-react";
 import {
-  ApprovalHistoryTable, ProgressReportStatusBadge, RevertNotice, StudentInfoCard,
+  ApprovalHistoryTable, PreviewReportButton, ProgressReportStatusBadge, RevertNotice, StageTimeline, StudentInfoCard, SubmissionInfo,
   apiErrorMessage, formatDate, type ProgressReportDetail,
 } from "@/components/ui/progress-report-parts";
 
@@ -295,6 +295,20 @@ export default function ProgressReportPage() {
               </div>
             </section>
 
+
+            {/* BUSINESS_LOGIC.md AW.1/2/4 — submission time, PDF preview and the full approval chain with each status */}
+            {detail.submitted_at && (
+              <section className="flex flex-wrap items-center justify-between gap-3">
+                <SubmissionInfo r={detail} />
+                <PreviewReportButton r={detail} />
+              </section>
+            )}
+            {detail.stages.length > 0 && (
+              <section className="space-y-2">
+                <h3 className="text-base font-bold text-gray-900">Approval Chain</h3>
+                <StageTimeline stages={detail.stages} />
+              </section>
+            )}
 
             <section className="space-y-2">
               <h3 className="text-base font-bold text-gray-900">Approval History</h3>

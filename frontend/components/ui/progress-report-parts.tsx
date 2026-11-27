@@ -1,4 +1,7 @@
 "use client";
+import { useState } from "react";
+import { Eye } from "lucide-react";
+import { PdfPreviewModal } from "@/components/ui/synopsis-parts";
 // Shared building blocks for the Student Progress Report module (the student's own page +
 // the shared approver inbox). Everything shown here is returned by the backend; nothing is
 // derived or trusted client-side. Session Year/Session Semester are computed server-side
@@ -40,6 +43,10 @@ export interface ProgressReportDetail {
   advisory_remark?: string | null; overall_progress?: string | null; student_conduct?: string | null;
   can_edit_advisor_fields?: boolean;
   submitted_at: string | null; approved_at: string | null;
+  submissions: { cycle_number: number; submitted_at: string | null }[];
+  // BUSINESS_LOGIC.md AW.3 — approvers only (absent for the student)
+  can_edit_as_incharge?: boolean;
+  record_changes?: { by: string | null; at: string | null; changes: { field: string; old: unknown; new: unknown }[] }[];
 }
 
 export function formatDate(iso: string | null | undefined): string {
@@ -176,6 +183,53 @@ export function MajorAdvisorAssessment({ r }: { r: ProgressReportDetail }) {
         <div key={label}>
           <p className="text-xs font-semibold text-gray-500">{label}:</p>
           <p className="text-sm text-gray-800 whitespace-pre-wrap">{value || "—"}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// BUSINESS_LOGIC.md AW.4 — latest submission time, plus every earlier (re)submission.
+export function SubmissionInfo({ r }: { r: ProgressReportDetail }) {
+  if (!r.submitted_at) return null;
+  const earlier = r.submissions.slice(0, -1);
+  return (
+    <div className="text-sm text-gray-700">
+      <p><span className="font-semibold">Submitted on:</span> {formatDateTime(r.submitted_at)}{r.submissions.length > 1 ? ` (submission ${r.submissions.length})` : ""}</p>
+      {earlier.length > 0 && <p className="text-xs text-gray-500">Earlier: {earlier.map((x) => `#${x.cycle_number} ${formatDateTime(x.submitted_at)}`).join(" · ")}</p>}
+    </div>
+  );
+}
+
+// BUSINESS_LOGIC.md AW.2 — "Preview Progress Report" opens the PDF generated from the current record.
+export function PreviewReportButton({ r }: { r: ProgressReportDetail }) {
+  const [open, setOpen] = useState(false);
+  if (!r.submitted_at) return null;
+  return (
+    <>
+      <button onClick={() => setOpen(true)}
+        className="inline-flex items-center gap-1.5 px-4 py-2 border border-[#0D6E6E] text-[#0D6E6E] rounded-xl text-sm font-semibold hover:bg-[#E6F4F4]">
+        <Eye size={15} /> Preview Progress Report
+      </button>
+      {open && <PdfPreviewModal title="Progress Report" path={`/progress-reports/${r.id}/document`} params={{ inline: "true" }}
+        filename={`Progress-Report-${(r.student.roll_no ?? r.id).replace(/[^a-zA-Z0-9_-]/g, "-")}.pdf`} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+// BUSINESS_LOGIC.md AW.3 — corrections made by the Incharge Academic Cell (approvers only).
+export function RecordChanges({ r }: { r: ProgressReportDetail }) {
+  if (!r.record_changes?.length) return null;
+  const show = (v: unknown) => (v === null || v === undefined || v === "" ? "—" : String(v));
+  return (
+    <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-2 text-sm">
+      <p className="font-bold text-amber-900">Record updated by the Incharge Academic Cell</p>
+      {r.record_changes.map((c, i) => (
+        <div key={i}>
+          <p className="text-xs text-amber-900">{c.by ?? "—"} · {formatDateTime(c.at)}</p>
+          <ul className="list-disc pl-5 text-gray-800">
+            {c.changes.map((x) => <li key={x.field}><span className="font-semibold">{x.field}:</span> {show(x.old)} → {show(x.new)}</li>)}
+          </ul>
         </div>
       ))}
     </div>

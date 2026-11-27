@@ -71,6 +71,7 @@ interface Registration {
   program_name: string | null; program_level: string | null; department_name: string | null;
   semester_name: string | null; academic_year: string | null;
   major_advisor_name: string | null; hod_name: string | null; student_mobile: string | null;
+  signatures: { level: string; title: string; signed: boolean; action: string; name: string | null; signed_at: string | null }[];
   // Manual discipline-selection task (this revision) — the student
   // explicitly searches and selects each Department record; these ids are
   // what gets stored/submitted (see enrollment.py's RegistrationDisciplineIn
@@ -887,17 +888,23 @@ export default function CourseRegistrationPage() {
 
                 <p className="text-sm mt-4">Status: <span className="font-bold">{currentRegistration.status_label}</span></p>
 
-                <div className="grid grid-cols-3 gap-6 mt-10 text-center text-xs">
-                  <div className="border-t border-gray-400 pt-2"><p className="font-semibold">Signature of Student</p></div>
-                  <div className="border-t border-gray-400 pt-2">
-                    <p className="font-semibold">Signature of Major Advisor</p>
-                    {currentRegistration.major_advisor_name && <p className="text-gray-500 mt-0.5">{currentRegistration.major_advisor_name}</p>}
-                  </div>
-                  <div className="border-t border-gray-400 pt-2">
-                    <p className="font-semibold">Signature of Head of the Dept.</p>
-                    {currentRegistration.hod_name && <p className="text-gray-500 mt-0.5">{currentRegistration.hod_name}</p>}
-                  </div>
-                </div>
+                {/* BUSINESS_LOGIC.md AV.1 — signatures (no manual signing) */}
+                <p className="font-bold text-sm mt-6 mb-2">Signatures</p>
+                <table className="w-full text-xs border border-gray-300">
+                  <thead className="bg-gray-50"><tr>{["Role", "Signed by", "Status", "Date & Time"].map((h) => <th key={h} className="text-left px-2 py-1.5 border border-gray-300">{h}</th>)}</tr></thead>
+                  <tbody>
+                    {currentRegistration.signatures.map((sig) => (
+                      <tr key={sig.level}>
+                        <td className="px-2 py-1.5 border border-gray-300">{sig.title}</td>
+                        <td className="px-2 py-1.5 border border-gray-300">{sig.name ?? "—"}</td>
+                        <td className="px-2 py-1.5 border border-gray-300">
+                          {sig.signed ? <span className="text-green-700 font-semibold">✓ {sig.action}</span> : <span className="text-amber-700">Pending</span>}
+                        </td>
+                        <td className="px-2 py-1.5 border border-gray-300">{sig.signed_at ?? "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
           )}

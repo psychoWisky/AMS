@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
+import { RegistrationTrackingButton } from "@/components/ui/registration-tracking";
 import { useRole } from "@/stores/auth.store";
 import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -228,6 +229,7 @@ export default function CourseRequestPage() {
 
   return (
     <div className="p-6 w-full space-y-8">
+      <div className="flex justify-end"><RegistrationTrackingButton /></div>
       {role === "faculty" && (
         <div>
           <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2 mb-2"><ClipboardList size={24} className="text-[#0D6E6E]" />Course Request</h1>

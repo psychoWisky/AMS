@@ -149,7 +149,7 @@ export const NAV: NavItem[] = [
   // confirmed chain (Major Advisor/Committee Member = Faculty, HOD, Incharge Academic
   // Cell, DPGS). Distinct from "/academic-progress", which is unrelated Credit Details.
   { label: "Progress Report",      icon: ClipboardList, href: "/progress-report",     roles: ["student"] },
-  { label: "Progress Report Approvals", icon: ClipboardCheck, href: "/progress-report/approvals", roles: ["hod","faculty",...INCHARGE_ROLES,"dpgs"] },
+  { label: "Progress Report Approvals", icon: ClipboardCheck, href: "/progress-report/approvals", roles: ["hod","faculty",...INCHARGE_ROLES,"dpgs","super_admin","vice_chancellor"] },
   // Comprehensive Examination — one page serves the student's own application and every
   // approver role in the confirmed chain (Major Advisor/HOD/Incharge Academic Cell/DPGS), plus
   // the Vice Chancellor for the PhD External Panel's final selection stage.

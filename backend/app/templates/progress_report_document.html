@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Progress Report - {{ r.student_name_snapshot }}</title>
+<style>
+  /* BUSINESS_LOGIC.md AW.2 — no official AVFU format exists; same house style as the Synopsis / PPW documents. */
+  @page { size: A4; margin: 16mm 15mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", "Noto Sans", Arial, sans-serif; font-size: 10.5pt; color: #1a1a1a; line-height: 1.45; }
+  table { width: 100%; border-collapse: collapse; }
+  tr { break-inside: avoid; }
+  .head { text-align: center; }
+  .head img { width: 64px; height: auto; margin-bottom: 4px; }
+  .univ-name { font-weight: 700; font-size: 15pt; margin: 4px 0 2px 0; }
+  .doc-title { text-align: center; text-decoration: underline; font-weight: 700; font-size: 12pt; margin: 12px 0 16px 0; }
+  .section { font-weight: 700; margin: 16px 0 6px 0; }
+  table.grid th, table.grid td { border: 1px solid #999; padding: 5px 7px; vertical-align: top; text-align: left; font-size: 10pt; }
+  table.grid th { background: #eef3f3; font-weight: 700; width: 30%; }
+  table.sig th { width: auto; }
+  .body-text { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #999; padding: 6px 8px; min-height: 40px; }
+  .ok { color: #166534; font-weight: 700; }
+  .back { color: #b3261e; font-weight: 700; }
+  .wait { color: #92400e; }
+  .remark { display: block; font-size: 8.5pt; color: #b3261e; }
+  .footer-note { margin-top: 24px; font-size: 8pt; color: #777; text-align: center; }
+</style>
+</head>
+<body>
+  <div class="head">
+    {% if logo_data_uri %}<img src="{{ logo_data_uri }}" alt="AVFU">{% endif %}
+    <p class="univ-name">ASSAM VETERINARY AND FISHERY UNIVERSITY</p>
+  </div>
+  <p class="doc-title">STUDENT PROGRESS REPORT</p>
+
+  <p class="section">Student details</p>
+  <table class="grid">
+    <tr><th>Name</th><td>{{ r.student_name_snapshot }}</td><th>Roll No.</th><td>{{ r.student_roll_snapshot or "—" }}</td></tr>
+    <tr><th>Programme</th><td>{{ r.program_snapshot or "—" }}</td><th>Department</th><td>{{ department_name or "—" }}</td></tr>
+    <tr><th>Academic Year</th><td>{{ r.academic_year.academic_year if r.academic_year else "—" }}</td><th>Semester</th><td>{{ r.semester.name if r.semester else "—" }}</td></tr>
+    <tr><th>Period</th><td>{{ r.period_from.strftime("%d-%b-%Y") if r.period_from else "—" }} to {{ r.period_to.strftime("%d-%b-%Y") if r.period_to else "—" }}</td><th>Semesters completed</th><td>{{ r.semester_completed or "—" }}{% if session_year %} ({{ session_year }}, {{ session_semester }}){% endif %}</td></tr>
+    <tr><th>Submitted on</th><td>{{ submitted_at or "—" }}</td><th>Status</th><td>{{ status_label }}</td></tr>
+  </table>
+
+  <p class="section">Courses and credits</p>
+  <table class="grid">
+    <tr><th>Total courses (programme)</th><td>{{ r.total_courses if r.total_courses is not none else "—" }}</td><th>Total credits (programme)</th><td>{{ r.total_credits_programme if r.total_credits_programme is not none else "—" }}</td></tr>
+    <tr><th>Courses this semester</th><td>{{ r.current_semester_courses if r.current_semester_courses is not none else "—" }}</td><th>Credits this semester</th><td>{{ r.current_semester_credits if r.current_semester_credits is not none else "—" }}</td></tr>
+    <tr><th>Courses completed till date</th><td>{{ r.courses_completed_till_date if r.courses_completed_till_date is not none else "—" }}</td><th>Credits completed till date</th><td>{{ r.credits_completed_till_date if r.credits_completed_till_date is not none else "—" }}</td></tr>
+  </table>
+
+  <p class="section">Research</p>
+  <table class="grid"><tr><th>Research title</th><td>{{ r.research_title or "—" }}</td></tr></table>
+  <p class="section">Progress of research work</p>
+  <div class="body-text">{{ r.research_progress or "—" }}</div>
+
+  <p class="section">Other details</p>
+  <table class="grid">
+    <tr><th>Leave availed</th><td>{{ r.leave_availed or "—" }}</td></tr>
+    <tr><th>Fellowship / stipend</th><td>{{ r.fellowship_stipend or "—" }}</td></tr>
+    <tr><th>Expected to complete on time</th><td>{{ expected_completion or "—" }}{% if r.completion_delay_reason %} — {{ r.completion_delay_reason }}{% endif %}</td></tr>
+  </table>
+
+  <p class="section">Major Advisor's assessment</p>
+  <table class="grid">
+    <tr><th>Overall progress</th><td>{{ r.overall_progress or "—" }}</td></tr>
+    <tr><th>Student conduct</th><td>{{ r.student_conduct or "—" }}</td></tr>
+    <tr><th>Advisory remark</th><td>{{ r.advisory_remark or "—" }}</td></tr>
+  </table>
+
+  <p class="section">Signatures</p>
+  <table class="grid sig">
+    <thead><tr><th>Role</th><th>Name</th><th>Status</th><th>Date &amp; Time</th></tr></thead>
+    <tbody>
+    {% for s in signatures %}
+      <tr>
+        <td>{{ s.role }}</td>
+        <td>{{ s.name or "—" }}</td>
+        <td>
+          {% if s.status in ("Submitted", "Approved") %}<span class="ok">&#10003; {{ s.status }}</span>
+          {% elif s.status == "Returned" %}<span class="back">Returned</span>{% if s.remark %}<span class="remark">{{ s.remark }}</span>{% endif %}
+          {% else %}<span class="wait">{{ s.status }}</span>{% endif %}
+        </td>
+        <td>{{ s.at or "—" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+
+  <p class="footer-note">Generated by AVFU AMS on {{ generated_at }} — Status: {{ status_label }}</p>
+</body>
+</html>

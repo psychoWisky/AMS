@@ -12,3 +12,5 @@ backend/venv/
 deploy.sh
 # Uploaded documents (Synopsis PDFs, admission documents) — personal data, never committed.
 backend/uploads/
+CLAUDE.md
+.claude/

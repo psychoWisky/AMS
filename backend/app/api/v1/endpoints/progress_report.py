@@ -53,6 +53,7 @@ from app.models.progress_report import (
     ProgressReport, ProgressReportApprovalCycle, ProgressReportApprovalStage, ProgressReportProceedings, ProgressReportSignature,
 )
 from app.models.research import AdvisoryCommittee, CommitteeMember
+from app.models.audit import AuditLog
 from app.models.user import Department, Program, User, UserRole
 from app.utils.pdf_merge import InvalidPdf, inspect_pdf
 
@@ -411,7 +412,7 @@ async def _authorize_view(r: ProgressReport, user: User, db: AsyncSession) -> No
         raise _not_found()
     if r.status == "draft":
         raise _not_found()
-    if role == UserRole.DPGS:
+    if role in (UserRole.DPGS, UserRole.VICE_CHANCELLOR):   # VC: read-only oversight (BUSINESS_LOGIC.md AW.5)
         return
     if role in INCHARGE_SCOPE_ROLES:
         student_program = await resolve_student_program(r.student_id, db)
@@ -572,6 +573,8 @@ async def _report_dict(r: ProgressReport, viewer: User, db: AsyncSession) -> dic
             if my_stage else None
         ),
         "submitted_at": _iso(r.submitted_at), "approved_at": _iso(r.approved_at),
+        # AW.4 — every submission (the first and each resubmission after a revert)
+        "submissions": [{"cycle_number": c.cycle_number, "submitted_at": _iso(c.submitted_at)} for c in sorted(r.cycles, key=lambda c: c.cycle_number)],
     }
     if viewer.active_role != UserRole.STUDENT:
         body["proceedings"] = proceedings if is_advisor_viewer or viewer.active_role in (UserRole.HOD, *INCHARGE_SCOPE_ROLES, UserRole.DPGS, UserRole.SUPER_ADMIN) else None
@@ -583,6 +586,16 @@ async def _report_dict(r: ProgressReport, viewer: User, db: AsyncSession) -> dic
         body["overall_progress"] = r.overall_progress
         body["student_conduct"] = r.student_conduct
         body["can_edit_advisor_fields"] = _is_live_major_advisor(r, cycle, viewer)
+        # AW.3 — the Incharge may correct the record while it is at their stage; the changes are shown to approvers
+        # only (never to the student).
+        body["can_edit_as_incharge"] = bool(my_stage and my_stage.stage_type == "incharge_academic_cell")
+        logs = (await db.execute(select(AuditLog).where(AuditLog.entity_type == "progress_report", AuditLog.entity_id == str(r.id),
+                                                        AuditLog.action == _INCHARGE_EDIT_ACTION).order_by(AuditLog.created_at))).scalars().all()
+        editors = {u.id: u for u in (await db.execute(select(User).where(User.id.in_([a.user_id for a in logs if a.user_id])))).scalars().all()}
+        body["record_changes"] = [{
+            "by": _name_designation(editors.get(a.user_id)) if a.user_id in editors else None, "at": _iso(a.created_at),
+            "changes": [{"field": _FIELD_LABELS.get(k, k), "old": (a.old_value or {}).get(k), "new": v} for k, v in (a.new_value or {}).items()],
+        } for a in logs]
     return body
 
 
@@ -688,6 +701,37 @@ async def list_pending_approvals(db: AsyncSession = Depends(get_db), user: User 
     return rows
 
 
+@router.get("/all")
+async def list_all_reports(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_roles(UserRole.SUPER_ADMIN, UserRole.VICE_CHANCELLOR, *_APPROVER_ROLES)),
+):
+    """BUSINESS_LOGIC.md AW.5 — every submitted Progress Report the caller may view (same rule as the detail:
+    committee their students, HOD department, Incharge scope, DPGS / Super Admin / VC all) with its latest decision.
+    shortcut: authorizes per report in Python — fine for one university's volume; add SQL scoping if it grows."""
+    reports = (await db.execute(select(ProgressReport).options(*_LOAD_OPTIONS).where(ProgressReport.submitted_at.is_not(None))
+                                .order_by(ProgressReport.submitted_at.desc()))).scalars().all()
+    rows = []
+    for r in reports:
+        try:
+            await _authorize_view(r, user, db)
+        except HTTPException:
+            continue
+        acted = [st for c in r.cycles for st in c.stages if st.status in ("approved", "reverted") and st.acted_at]
+        last = max(acted, key=lambda st: st.acted_at, default=None)
+        session_year, session_semester = _session_labels(r.semester_completed)
+        rows.append({
+            "report_id": str(r.id), "student_name": r.student_name_snapshot, "student_roll": r.student_roll_snapshot,
+            "academic_year": r.academic_year.academic_year if r.academic_year else None,
+            "semester_name": r.semester.name if r.semester else None, "session_year": session_year, "session_semester": session_semester,
+            "status": r.status, "status_label": _STATUS_LABELS.get(r.status, r.status),
+            "submitted_at": _iso(r.submitted_at), "approved_at": _iso(r.approved_at), "submissions": len(r.cycles),
+            "last_decision": {"action": "Approved" if last.status == "approved" else "Returned", "by": _name_designation(last.approver) if last.approver else None,
+                              "role": last.role_label, "at": _iso(last.acted_at), "remark": last.remark} if last else None,
+        })
+    return rows
+
+
 @router.get("/{report_id}")
 async def get_report(report_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     r = await _get_report(report_id, db)
@@ -712,6 +756,107 @@ async def update_report(
     _apply_completion_fields(r, data)
     await db.commit()
     return await _report_dict(await _get_report(report_id, db), user, db)
+
+
+_INCHARGE_EDIT_ACTION = "progress_report.incharge_edit"
+_FIELD_LABELS = {
+    "period_from": "Period from", "period_to": "Period to", "semester_completed": "Semesters completed",
+    "total_courses": "Total courses (programme)", "total_credits_programme": "Total credits (programme)",
+    "current_semester_courses": "Courses this semester", "current_semester_credits": "Credits this semester",
+    "courses_completed_till_date": "Courses completed till date", "credits_completed_till_date": "Credits completed till date",
+    "research_title": "Research title", "research_progress": "Research progress", "leave_availed": "Leave availed",
+    "fellowship_stipend": "Fellowship / stipend", "expected_completion": "Expected to complete on time",
+    "completion_delay_reason": "Reason for delay",
+}
+
+
+def _wire(v):
+    return v.isoformat() if isinstance(v, date) else v
+
+
+@router.patch("/{report_id}/incharge-fields")
+async def incharge_update_report(
+    report_id: UUID, body: ProgressReportUpdateIn, request: Request, db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_roles(*INCHARGE_SCOPE_ROLES)),
+):
+    """BUSINESS_LOGIC.md AW.3 — the Incharge Academic Cell may correct the student-entered record while the report is
+    at THEIR stage. Editing is not approving (the stage stays pending). Every change is audited (old -> new); the
+    generated PDF always reflects the current values."""
+    r = await _get_report(report_id, db)
+    stage = await _find_my_stage(r, user, db)
+    if not stage or stage.stage_type != "incharge_academic_cell":
+        raise HTTPException(403, "Only the Incharge Academic Cell may update this Progress Report, and only while it is at their stage.")
+    fields = list(_FIELD_LABELS)
+    before = {k: _wire(getattr(r, k)) for k in fields}
+    before["expected_completion"] = _completion_wire(r.expected_completion)
+    data = body.model_dump(exclude_unset=True)
+    for k, v in data.items():
+        if k in ("expected_completion", "completion_delay_reason") or v is None:
+            continue
+        setattr(r, k, v)
+    _apply_completion_fields(r, data)
+    after = {k: _wire(getattr(r, k)) for k in fields}
+    after["expected_completion"] = _completion_wire(r.expected_completion)
+    changed = {k: after[k] for k in fields if after[k] != before[k]}
+    if changed:
+        db.add(AuditLog(
+            user_id=user.id, action=_INCHARGE_EDIT_ACTION, entity_type="progress_report", entity_id=str(r.id),
+            old_value={k: before[k] for k in changed}, new_value=changed, metadata_={"stage_id": str(stage.id)},
+            ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent"),
+            role_context=user.active_role.value,
+        ))
+    await db.commit()
+    return await _report_dict(await _get_report(report_id, db), user, db)
+
+
+def _ist(dt: Optional[datetime]) -> Optional[str]:
+    from zoneinfo import ZoneInfo
+    return dt.astimezone(ZoneInfo("Asia/Kolkata")).strftime("%d-%b-%Y %I:%M %p IST") if dt else None
+
+
+_DOC_STATUS = {"approved": "Approved", "reverted": "Returned", "pending": "Pending", "cancelled": "Not required"}
+
+
+@router.get("/{report_id}/document")
+async def progress_report_document(
+    report_id: UUID, inline: bool = False, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    """BUSINESS_LOGIC.md AW.2 — the Progress Report as an A4 PDF, generated from the CURRENT record (so an Incharge
+    correction shows at once) as soon as the student has submitted it. Same viewers as the report itself."""
+    import urllib.parse
+    from jinja2 import Environment, FileSystemLoader, select_autoescape
+    from starlette.concurrency import run_in_threadpool
+    from app.utils.pdf import ChromiumRenderFailed, ChromiumUnavailable, get_logo_data_uri, render_ppw_pdf
+    r = await _get_report(report_id, db)
+    await _authorize_view(r, user, db)
+    if not r.submitted_at:
+        raise HTTPException(400, "The Progress Report PDF is generated once the report is submitted.")
+    cycle = _latest_cycle(r)
+    session_year, session_semester = _session_labels(r.semester_completed)
+    dept = await resolve_student_department_id(r.student_id, db)
+    department = await db.get(Department, dept) if dept else None
+    signatures = [{"role": "Student", "name": r.student_name_snapshot, "status": "Submitted", "at": _ist(cycle.submitted_at if cycle else r.submitted_at)}]
+    for st in _live_stages(cycle) if cycle else []:
+        person = st.approver if st.status in ("approved", "reverted") else st.assignee
+        signatures.append({"role": st.role_label, "name": _name_designation(person) if person else None,
+                           "status": _DOC_STATUS.get(st.status, st.status.title()), "at": _ist(st.acted_at), "remark": st.remark})
+    ctx = {
+        "r": r, "session_year": session_year, "session_semester": session_semester,
+        "department_name": department.name if department else None, "expected_completion": _completion_wire(r.expected_completion),
+        "status_label": _STATUS_LABELS.get(r.status, r.status), "submitted_at": _ist(r.submitted_at), "signatures": signatures,
+        "logo_data_uri": get_logo_data_uri(), "generated_at": _ist(datetime.now(timezone.utc)),
+    }
+    env = Environment(loader=FileSystemLoader(str(Path(__file__).resolve().parents[3] / "templates")), autoescape=select_autoescape(["html"]))
+    html = env.get_template("progress_report_document.html").render(**ctx)
+    try:
+        pdf = await run_in_threadpool(render_ppw_pdf, html)
+    except ChromiumUnavailable:
+        raise HTTPException(503, "PDF generation service is currently unavailable.")
+    except ChromiumRenderFailed:
+        raise HTTPException(422, "Unable to generate the Progress Report document.")
+    filename = urllib.parse.quote(f"Progress-Report-{(r.student_roll_snapshot or str(r.id)).replace('/', '-')}.pdf", safe="")
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{filename}"})
 
 
 # ── Major Advisor fields (separate from approval; Major-Advisor-only) ────────

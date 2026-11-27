@@ -664,6 +664,27 @@ async def t_full_approval_chain_and_related():
     assert (await _call("POST", f"/progress-reports/{sid}/approval/approve", TOK["dpgs"], json={"otp": "1"})).status_code == 403, "DPGS blocked before Incharge"
     # Incharge: no OTP possible/required
     assert (await _call("GET", f"/progress-reports/{sid}/approval/otp", TOK["incharge"])).status_code == 400
+    # AW.3 — the Incharge may correct the record at their stage (others may not); audited; approvers see it, the student does not
+    for who in ("hod1", "dpgs", "ma1", "s_px"):
+        assert (await _call("PATCH", f"/progress-reports/{sid}/incharge-fields", TOK[who], json={"research_title": "hijack"})).status_code == 403, who
+    assert (await _detail(sid, TOK["incharge"]))["can_edit_as_incharge"] is True
+    r = await _call("PATCH", f"/progress-reports/{sid}/incharge-fields", TOK["incharge"], json={"research_title": "ZZTEST Corrected Title", "total_courses": 17})
+    assert r.status_code == 200, r.text
+    row = await _row(sid)
+    assert row.status == "incharge_academic_cell_pending", "editing is not approving"
+    assert (row.research_title, row.total_courses) == ("ZZTEST Corrected Title", 17)
+    changes = (await _detail(sid, TOK["hod1"]))["record_changes"]
+    assert len(changes) == 1 and {c["field"] for c in changes[0]["changes"]} == {"Research title", "Total courses (programme)"}, changes
+    d_stu = await _detail(sid, TOK["s_px"])
+    assert "record_changes" not in d_stu and "can_edit_as_incharge" not in d_stu, "the student never sees Incharge changes"
+    # AW.2 — the PDF (generated after submission) shows the corrected value
+    from pypdf import PdfReader
+    r = await _call("GET", f"/progress-reports/{sid}/document", TOK["s_px"], params={"inline": "true"})
+    assert r.status_code == 200 and r.content[:5] == b"%PDF-" and r.headers["content-disposition"].startswith("inline"), r.status_code
+    text_ = " ".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(r.content)).pages)
+    assert "ZZTEST Corrected Title" in text_ and "STUDENT PROGRESS REPORT" in text_ and "Signatures" in text_
+    assert (await _call("GET", f"/progress-reports/{sid}/document", TOK["x"])).status_code == 404, "same viewers as the report"
+
     await _incharge_approve(sid, TOK["incharge"])
     assert (await _row(sid)).status == "dpgs_pending"
     d_dpgs = await _detail(sid, TOK["dpgs"])
@@ -679,6 +700,13 @@ async def t_full_approval_chain_and_related():
     d_sa = await _detail(sid, S["SA"])
     assert (d_sa["advisory_remark"], d_sa["overall_progress"], d_sa["student_conduct"]) == (
         "ZZTEST Good steady progress.", "ZZTEST On track.", "ZZTEST Excellent.")
+    # AW.4/AW.5 — submission times; the historical list is scoped like the detail
+    assert len(d_sa["submissions"]) == 1 and d_sa["submissions"][0]["submitted_at"] == d_sa["submitted_at"]
+    for who, tok in (("SA", S["SA"]), ("dpgs", TOK["dpgs"]), ("hod1", TOK["hod1"]), ("incharge", TOK["incharge"]), ("ma1", TOK["ma1"])):
+        r = await _call("GET", "/progress-reports/all", tok)
+        assert r.status_code == 200 and any(x["report_id"] == str(sid) and x["last_decision"]["action"] == "Approved" for x in r.json()), who
+    assert not any(x["report_id"] == str(sid) for x in (await _call("GET", "/progress-reports/all", TOK["x"])).json()), "unrelated faculty"
+    assert (await _call("GET", "/progress-reports/all", TOK["s_px"])).status_code == 403, "students use /mine"
     # confidentiality-by-omission holds for the student even after full approval
     d_student_final = await _detail(sid, TOK["s_px"])
     assert "advisory_remark" not in d_student_final and "overall_progress" not in d_student_final and "student_conduct" not in d_student_final

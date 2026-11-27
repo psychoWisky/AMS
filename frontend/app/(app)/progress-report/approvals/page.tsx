@@ -6,9 +6,10 @@ import { toast } from "sonner";
 import { useRole } from "@/stores/auth.store";
 import { ClipboardCheck, Loader2, CheckCircle2, RotateCcw, X, Upload, FileText } from "lucide-react";
 import {
-  ApprovalHistoryTable, MajorAdvisorAssessment, RevertNotice, StageTimeline, StudentInfoCard, ProgressReportStatusBadge,
+  ApprovalHistoryTable, MajorAdvisorAssessment, PreviewReportButton, RecordChanges, RevertNotice, StageTimeline, StudentInfoCard, SubmissionInfo, ProgressReportStatusBadge,
   apiErrorMessage, formatDateTime, type ProgressReportDetail,
 } from "@/components/ui/progress-report-parts";
+import { AllProgressReportsButton, InchargeEditForm } from "@/components/ui/progress-report-extras";
 
 // Approver inbox for Major Advisor (Faculty) / Advisory Committee Member (Faculty) / HOD /
 // Incharge Academic Cell / DPGS — follows the PPW/Synopsis/Thesis approvals-page pattern.
@@ -38,6 +39,7 @@ export default function ProgressReportApprovalsPage() {
   const { data: pending = [], isLoading } = useQuery<PendingRow[]>({
     queryKey: ["ams-progress-report-pending"],
     queryFn: async () => (await api.get("/progress-reports/pending-approvals")).data,
+    enabled: role !== "super_admin" && role !== "vice_chancellor",   // oversight roles: history only (AW.5)
   });
   const { data: detail } = useQuery<ProgressReportDetail>({
     queryKey: ["ams-progress-report-detail-approver", selectedId],
@@ -112,6 +114,7 @@ export default function ProgressReportApprovalsPage() {
       <div>
         <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><ClipboardCheck size={24} className="text-[#0D6E6E]" />Progress Report Approvals</h1>
         <p className="text-gray-600 text-base mt-1">Progress Reports awaiting your action in your current role.</p>
+        <div className="mt-3"><AllProgressReportsButton /></div>
       </div>
 
       {isLoading ? (
@@ -215,6 +218,10 @@ export default function ProgressReportApprovalsPage() {
             </div>
 
             {!isMajorAdvisor && detail.advisory_remark !== undefined && <MajorAdvisorAssessment r={detail} />}
+
+            <div className="flex flex-wrap items-center justify-between gap-3"><SubmissionInfo r={detail} /><PreviewReportButton r={detail} /></div>
+            <RecordChanges r={detail} />
+            {detail.can_edit_as_incharge && <InchargeEditForm key={JSON.stringify(detail.record_changes ?? [])} r={detail} />}
 
             <div>
               <p className="text-sm font-semibold text-gray-700 mb-2">Approval Progress</p>

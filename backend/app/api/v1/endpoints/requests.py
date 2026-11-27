@@ -67,6 +67,12 @@ class _Ctx:
             st = self.student(t)
             if st and incharge_can_access_program(self.scopes, st.program):
                 return True
+        if t.module == "course_registration":   # BUSINESS_LOGIC.md AV.2: DPGS sees all, an HOD their whole department
+            if self.role == UserRole.DPGS:
+                return True
+            st = self.student(t)
+            if self.role == UserRole.HOD and st and self.user.active_department_id and st.department_id == self.user.active_department_id:
+                return True
         return self.user.id in t.participants or self.holds(t)
 
     def oversight(self) -> bool:

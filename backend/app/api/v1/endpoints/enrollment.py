@@ -545,6 +545,48 @@ async def _semester_scoped_enrollments(student_id: UUID, semester_id: UUID, db: 
     return list(by_id.values())
 
 
+# Registration Card signatures (BUSINESS_LOGIC.md AV.1): each approving level shows a tick, the ACTUAL approver's name
+# and the date/time as soon as it signs, for the CURRENT cycle only (a revert restarts at the Course Teachers, so only
+# approvals after the latest card submission count). Read from the approval log (`ams_request_events`).
+_SIGNATORIES = (("Major Advisor", "Major Advisor"), ("HOD", "Head of the Dept."), ("Incharge Academic Cell", "Incharge Academic Cell"), ("DPGS", "D.P.G.S"))
+_STAGE_RANK = {"major_advisor_pending": 0, "hod_pending": 1, "hod_approved": 2, "incharge_pending": 2, "incharge_approved": 3,
+               "dpgs_pending": 3, "dpgs_approved": 4}   # how many signatory levels have approved at each stage
+
+
+async def _card_signatures(r: CourseRegistration, db: AsyncSession) -> list[dict]:
+    # shortcut: 2-3 queries per registration, like the rest of _registration_dict; batch them if registration lists get long.
+    from zoneinfo import ZoneInfo
+    from app.models.request_tracking import RequestEvent
+    events = (await db.execute(select(RequestEvent).where(
+        RequestEvent.module == "course_registration", RequestEvent.request_id == str(r.id)).order_by(RequestEvent.created_at))).scalars().all()
+    last_submit = max((e.created_at for e in events if e.action == "submitted"), default=None)
+    signed = {e.stage_label: e for e in events if e.action == "approved" and (last_submit is None or e.created_at >= last_submit)}
+    names = {u.id: u.full_name for u in (await db.execute(select(User).where(User.id.in_(
+        [e.actor_id for e in signed.values() if e.actor_id] + [x for x in (r.dpgs_approved_by, r.student_id) if x])))).scalars().all()}
+    rank = _STAGE_RANK.get(r.stage, 0)
+    fallback = {}   # registrations approved before the approval log existed: live names, no date
+    if not events and rank:
+        ma_id = await _get_major_advisor_id(r.student_id, db)
+        dept = await _student_department_id(r.student_id, db)
+        hod_id = await find_role_holder_in_department(UserRole.HOD, dept, db) if dept else None
+        live = {u.id: u.full_name for u in (await db.execute(select(User).where(User.id.in_([x for x in (ma_id, hod_id) if x])))).scalars().all()}
+        fallback = {"Major Advisor": live.get(ma_id), "HOD": live.get(hod_id)}
+    ist = ZoneInfo("Asia/Kolkata")
+    # No manual signatures (AV.1): the student's Registration Card submission IS the student's digital signature.
+    submitted = r.stage in _STAGE_RANK and r.card_submitted_at is not None
+    out = [{"level": "Student", "title": "Student", "signed": submitted, "action": "Submitted",
+            "name": names.get(r.student_id) if submitted else None,
+            "signed_at": r.card_submitted_at.astimezone(ist).strftime("%d-%b-%Y %I:%M %p IST") if submitted else None}]
+    for i, (level, title) in enumerate(_SIGNATORIES):
+        ev = signed.get(level)
+        at = ev.created_at if ev else (r.dpgs_approved_at if level == "DPGS" else None)
+        name = names.get(ev.actor_id) if ev else (names.get(r.dpgs_approved_by) if level == "DPGS" and r.dpgs_approved_by else fallback.get(level))
+        is_signed = bool(ev) or (level == "DPGS" and r.stage == "dpgs_approved") or (not events and i < rank)
+        out.append({"level": level, "title": title, "signed": is_signed, "action": "Approved", "name": name if is_signed else None,
+                    "signed_at": at.astimezone(ist).strftime("%d-%b-%Y %I:%M %p IST") if is_signed and at else None})
+    return out
+
+
 async def _registration_dict(r: CourseRegistration, db: AsyncSession) -> dict:
     # Course Registration display-bug fix (this revision): Selected Courses
     # and the credit total are now BOTH derived from the same semester-scoped
@@ -608,6 +650,7 @@ async def _registration_dict(r: CourseRegistration, db: AsyncSession) -> dict:
         "academic_year": calendar.academic_year if calendar else None,
         "major_advisor_name": major_advisor.full_name if major_advisor else None,
         "hod_name": hod.full_name if hod else None,
+        "signatures": await _card_signatures(r, db),
         # Manual discipline-selection task (this revision).
         "major_department_id": str(r.major_department_id) if r.major_department_id else None,
         "minor_department_id": str(r.minor_department_id) if r.minor_department_id else None,
@@ -1455,23 +1498,6 @@ async def _build_registration_card_context(r: CourseRegistration, db: AsyncSessi
             total_credits += row["credits"]
         classifications.append({"classification": key, "label": CARD_CLASSIFICATION_LABELS[key], "courses": rows})
 
-    # HOD signature status is derived the same way _authorize_hod_registration
-    # resolves the student's HOD — live, never a stored/cached value. HOD is
-    # not a persisted signatory (unchanged by this task — see model docstring).
-    hod_dept_id = await _student_department_id(r.student_id, db)
-    hod = None
-    if hod_dept_id:
-        # Multi-role/multi-department task (this revision) — resolved via
-        # UserRoleAssignment, not User.role/department_id (see the other
-        # call site's identical comment above in this file).
-        hod_id = await find_role_holder_in_department(UserRole.HOD, hod_dept_id, db)
-        hod = await db.get(User, hod_id) if hod_id else None
-
-    # DPGS IS the final, persisted signatory (Section 17) — the ACTUAL
-    # authenticated user who approved, never a live "whoever holds DPGS
-    # right now" lookup (deliberately unlike the HOD lookup above).
-    dpgs_approver = await db.get(User, r.dpgs_approved_by) if r.dpgs_approved_by else None
-
     from app.utils.pdf import get_logo_data_uri
     return {
         "registration": await _registration_dict(r, db),
@@ -1487,13 +1513,6 @@ async def _build_registration_card_context(r: CourseRegistration, db: AsyncSessi
         "semester_name": semester.name if semester else None,
         "academic_year": calendar.academic_year if calendar else None,
         "major_advisor_name": major_advisor.full_name if major_advisor else None,
-        "hod_name": hod.full_name if hod else None,
-        # Incharge Academic Cell is workflow-approval-only and deliberately
-        # has NO field here at all (Section 13 — never a signatory). DPGS is
-        # the final signatory; both fields are None until the actual DPGS
-        # approval event has happened.
-        "dpgs_name": dpgs_approver.full_name if dpgs_approver else None,
-        "dpgs_signed_at": r.dpgs_approved_at.isoformat() if r.dpgs_approved_at else None,
         "classifications": classifications,
         "total_credits": total_credits,
         "logo_data_uri": get_logo_data_uri(),
