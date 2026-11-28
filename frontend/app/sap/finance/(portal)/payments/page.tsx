@@ -28,7 +28,7 @@ export default function FinancePayments() {
       <h1 className="text-2xl font-bold mb-4">Payments</h1>
       <div className="flex gap-2 mb-4 flex-wrap">
         {[["", "All"], ["confirmed", "Confirmed"], ["pending", "Pending"], ["needs_review", "Held for review"], ["expired", "Expired"]].map(([k, l]) => (
-          <button key={k} onClick={() => setStatus(k)} className={`px-3 py-1.5 rounded-full text-sm ${status === k ? "bg-[#1F3A5F] text-white" : "bg-white border border-gray-300"}`}>{l}</button>
+          <button key={k} onClick={() => setStatus(k)} className={`px-3 py-1.5 rounded-full text-sm ${status === k ? "bg-[#0D6E6E] text-white" : "bg-white border border-gray-300"}`}>{l}</button>
         ))}
       </div>
       <Card>

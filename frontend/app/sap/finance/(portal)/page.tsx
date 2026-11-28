@@ -20,14 +20,14 @@ export default function FinanceHome() {
       {data && (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-5">
-            <Link href="/sap/finance/requests" className="bg-white rounded-2xl shadow p-5 block hover:ring-2 hover:ring-[#1F3A5F]">
+            <Link href="/sap/finance/requests" className="bg-white rounded-2xl shadow p-5 block hover:ring-2 hover:ring-[#0D6E6E]">
               <p className="text-3xl font-bold">{pending}</p><p className="text-sm text-gray-600">Requests awaiting your decision</p>
               <p className="text-xs text-gray-500 mt-1">Reopening clearance: {data.pending_requests.reopen_clearance ?? 0} · Expiry confirmation: {data.pending_requests.expiry_confirmation ?? 0}</p>
             </Link>
-            <Link href="/sap/finance/refunds" className="bg-white rounded-2xl shadow p-5 block hover:ring-2 hover:ring-[#1F3A5F]">
+            <Link href="/sap/finance/refunds" className="bg-white rounded-2xl shadow p-5 block hover:ring-2 hover:ring-[#0D6E6E]">
               <p className="text-3xl font-bold">{data.awaiting_initiation}</p><p className="text-sm text-gray-600">Refunds awaiting initiation</p>
             </Link>
-            <Link href="/sap/finance/refunds" className="bg-white rounded-2xl shadow p-5 block hover:ring-2 hover:ring-[#1F3A5F]">
+            <Link href="/sap/finance/refunds" className="bg-white rounded-2xl shadow p-5 block hover:ring-2 hover:ring-[#0D6E6E]">
               <p className="text-3xl font-bold">{data.unknown_refunds}</p><p className="text-sm text-gray-600">Refunds with an unknown or in-flight outcome</p>
             </Link>
           </div>
@@ -40,7 +40,7 @@ export default function FinanceHome() {
           </Card>
         </>
       )}
-      <Link href="/sap/finance/change-password" className="inline-block mt-2 text-sm text-[#1F3A5F] underline">Change password</Link>
+      <Link href="/sap/finance/change-password" className="inline-block mt-2 text-sm text-[#0D6E6E] underline">Change password</Link>
     </div>
   );
 }

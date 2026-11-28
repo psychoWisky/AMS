@@ -110,7 +110,7 @@ export default function AdmissionDetail() {
           <Table head={["Version", "Submitted", "File", "Review"]}>
             {[...cl.history].reverse().map((h) => (
               <tr key={h.version} className="border-b border-gray-100"><td className={td}>v{h.version}</td><td className={td}>{fmtDate(h.submitted_at)}</td>
-                <td className={td}><button className="text-[#1F3A5F] underline" onClick={() => downloadFile(api, `/sap/student/files/${h.file.id}`, h.file.name)}>{h.file.name}</button></td>
+                <td className={td}><button className="text-[#0D6E6E] underline" onClick={() => downloadFile(api, `/sap/student/files/${h.file.id}`, h.file.name)}>{h.file.name}</button></td>
                 <td className={td}>{h.reviews.length ? h.reviews.map((r, i) => <div key={i}><Badge status={r.decision} />{r.remark ? <span className="text-xs text-gray-600"> {r.remark}</span> : null}</div>) : <span className="text-xs text-gray-500">Awaiting review</span>}</td></tr>
             ))}
           </Table>
@@ -157,7 +157,7 @@ function PaymentBlock({ p, instructions, onChanged, onCancel }: { p: Pay; instru
       <div className="text-xs text-gray-500">Reference {p.ref} · {fmtDate(p.created_at)}{p.method === "online" && p.expires_at && ["created", "initiated", "pending"].includes(p.status) ? <> · complete before {fmtDate(p.expires_at)}</> : null}</div>
       {p.latest_remark && p.display_status === "returned_for_correction" && <div className="bg-amber-50 border border-amber-200 rounded-lg p-2 text-sm mt-2"><b>Correction requested:</b> {p.latest_remark}</div>}
       {p.status === "rejected" && p.latest_remark && <div className="bg-red-50 border border-red-200 rounded-lg p-2 text-sm mt-2">Rejected: {p.latest_remark}</div>}
-      {p.method === "online" && ["initiated", "pending", "created"].includes(p.status) && <a className="text-sm text-[#1F3A5F] underline" href={`/sap/payments/return?ref=${encodeURIComponent(p.ref)}`}>Check payment status</a>}
+      {p.method === "online" && ["initiated", "pending", "created"].includes(p.status) && <a className="text-sm text-[#0D6E6E] underline" href={`/sap/payments/return?ref=${encodeURIComponent(p.ref)}`}>Check payment status</a>}
       {p.method === "offline" && p.status === "awaiting_evidence" && (
         <div className="mt-3">
           <div className="text-sm bg-blue-50 border border-blue-200 rounded-lg p-2 mb-2">{instructions ? <span className="whitespace-pre-line">{instructions}</span> : "The university has not published offline payment instructions yet. Please contact the administrator."}</div>
@@ -172,7 +172,7 @@ function PaymentBlock({ p, instructions, onChanged, onCancel }: { p: Pay; instru
         <Table head={["Proof", "Submitted", "File", "Decision"]}>
           {[...p.evidence].reverse().map((e) => (
             <tr key={e.version} className="border-b border-gray-100"><td className={td}>v{e.version}</td><td className={td}>{fmtDate(e.submitted_at)}</td>
-              <td className={td}><button className="text-[#1F3A5F] underline" onClick={() => downloadFile(api, `/sap/student/files/${e.file.id}`, e.file.name)}>{e.file.name}</button></td>
+              <td className={td}><button className="text-[#0D6E6E] underline" onClick={() => downloadFile(api, `/sap/student/files/${e.file.id}`, e.file.name)}>{e.file.name}</button></td>
               <td className={td}>{e.review ? <><Badge status={e.review.decision} />{e.review.remark ? <span className="text-xs text-gray-600"> {e.review.remark}</span> : null}</> : <span className="text-xs text-gray-500">Awaiting review</span>}</td></tr>
           ))}
         </Table>

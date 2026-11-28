@@ -34,7 +34,7 @@ export function Card({ title, actions, children }: { title?: string; actions?: R
 export function Btn({ children, onClick, disabled, tone = "primary", type = "button", title }: {
   children: React.ReactNode; onClick?: () => void; disabled?: boolean; tone?: "primary" | "secondary" | "danger"; type?: "button" | "submit"; title?: string;
 }) {
-  const cls = tone === "primary" ? "bg-[#1F3A5F] text-white hover:bg-[#2F5D8C]" : tone === "danger" ? "bg-red-600 text-white hover:bg-red-700" : "bg-white text-gray-800 border border-gray-300 hover:bg-gray-50";
+  const cls = tone === "primary" ? "bg-[#0D6E6E] text-white hover:bg-[#0A5858]" : tone === "danger" ? "bg-red-600 text-white hover:bg-red-700" : "bg-white text-gray-800 border border-gray-300 hover:bg-gray-50";
   return (
     <button type={type} title={title} onClick={onClick} disabled={disabled} className={`px-3 py-1.5 rounded-lg text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed ${cls}`}>
       {children}
@@ -42,7 +42,7 @@ export function Btn({ children, onClick, disabled, tone = "primary", type = "but
   );
 }
 
-export const inputCls = "w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#1F3A5F]";
+export const inputCls = "w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]";
 
 export function Field({ label: text, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
   return (

@@ -19,7 +19,7 @@ from app.core.sap.common import now, sap_txn
 from app.db.base import get_db
 from app.models.audit import AuditLog
 from app.models.sap import (
-    DUPLICATE_REVIEW_REASONS, FeeComponent, FeeObligation, FeeStructure, GatewayAttempt, GatewayVerification, Payment, PaymentConfirmation,
+    DUPLICATE_REVIEW_REASONS, AdmissionWindow, Batch, ClearanceCase, FeeComponent, FeeObligation, FeeStructure, GatewayAttempt, GatewayVerification, Payment, PaymentConfirmation,
     FinanceRequest, PaymentEvent, PaymentStatusHistory, ReconciliationFinding, ReconciliationRun, Refund, SemesterAdmission,
 )
 from app.models.user import User
@@ -360,6 +360,43 @@ async def payments_overview(db: AsyncSession = Depends(get_db), user: User = Dep
                            "last_run": ({"id": str(last.id), "status": last.status, "source": last.source, "started_at": _iso(last.started_at), "finished_at": _iso(last.finished_at),
                                          "gateway_health": last.gateway_health, "counts": last.counts, "error": last.error} if last else None)},
         "worker": await heartbeat.status(db),
+    }
+
+
+@router.get("/dashboard")
+async def dashboard(db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
+    """The administrator's home-page figures: what is running (batches, windows), what waits for the administrator (clearances, admissions, payments) and the
+    money. Read-only counts over existing rows; every figure is also reachable on its own page."""
+    async def by(col, *where):
+        q = select(col, func.count()).group_by(col)
+        for w in where:
+            q = q.where(w)
+        return {k: n for k, n in (await db.execute(q)).all()}
+
+    async def money(*where):
+        q = select(Payment.currency, func.coalesce(func.sum(Payment.amount), 0)).group_by(Payment.currency)
+        for w in where:
+            q = q.where(w)
+        return {c: str(a) for c, a in (await db.execute(q)).all()}
+
+    pay = await by(Payment.status)
+    clr = await by(ClearanceCase.status)
+    refunded = {c: str(a) for c, a in (await db.execute(select(Payment.currency, func.coalesce(func.sum(Refund.amount), 0)).join(Payment, Payment.id == Refund.payment_id)
+                                                        .where(Refund.status == "succeeded").group_by(Payment.currency))).all()}
+    return {
+        "batches": await by(Batch.status),
+        "windows": await by(AdmissionWindow.status),
+        "clearances": {"awaiting_review": clr.get("submitted", 0) + clr.get("resubmitted", 0), "returned_for_correction": clr.get("returned_for_correction", 0),
+                       "approved": clr.get("approved", 0), "not_submitted": clr.get("not_submitted", 0)},
+        "admissions": await by(SemesterAdmission.status),
+        "obligations": await by(FeeObligation.status),
+        "payments": pay,
+        "payments_needing_attention": pay.get("gateway_verified", 0) + pay.get("awaiting_offline_review", 0) + pay.get("needs_review", 0),
+        "collected": await money(Payment.status == "confirmed"),
+        "refunded": refunded,
+        "open_findings": (await db.execute(select(func.count()).where(ReconciliationFinding.resolved_at.is_(None)))).scalar_one(),
+        "refunds": await by(Refund.status),
+        "finance_requests_pending": (await db.execute(select(func.count()).where(FinanceRequest.status == "pending"))).scalar_one(),
     }
 
 

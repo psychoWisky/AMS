@@ -89,7 +89,7 @@ function AdmissionModal({ id, onClose }: { id: string; onClose: () => void }) {
               )}
               <Btn onClick={() => setDlg("reopen")}>Reopen admission</Btn>
               {a.payments.filter((p) => p.status === "confirmed").map((p) => (
-                <p key={p.id} className="mt-2">Refund: <Link className="underline text-[#1F3A5F]" href={`/sap/admin/payments?open=${p.id}`}>decide whether payment {p.ref} is refundable</Link> (a confirmed payment of a rejected admission; refunds are always in full).</p>
+                <p key={p.id} className="mt-2">Refund: <Link className="underline text-[#0D6E6E]" href={`/sap/admin/payments?open=${p.id}`}>decide whether payment {p.ref} is refundable</Link> (a confirmed payment of a rejected admission; refunds are always in full).</p>
               ))}
             </div>
           )}

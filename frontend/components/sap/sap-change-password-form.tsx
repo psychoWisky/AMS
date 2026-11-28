@@ -37,7 +37,7 @@ export function SapChangePasswordForm({ portal }: { portal: SapPortal }) {
     }
   }
 
-  const field = "w-full border border-gray-300 rounded-xl px-4 py-3 text-base focus:outline-none focus:ring-2 focus:ring-[#1F3A5F]";
+  const field = "w-full border border-gray-300 rounded-xl px-4 py-3 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]";
   return (
     <div className="max-w-md mx-auto bg-white rounded-2xl shadow p-6 mt-8 text-gray-900">
       <h2 className="text-xl font-bold mb-1">Change password</h2>
@@ -49,7 +49,7 @@ export function SapChangePasswordForm({ portal }: { portal: SapPortal }) {
         <input type="password" value={next} onChange={(e) => setNext(e.target.value)} required minLength={8} placeholder="New password (min. 8 characters)" autoComplete="new-password" className={field} />
         <input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required minLength={8} placeholder="Confirm new password" autoComplete="new-password" className={field} />
         <button type="submit" disabled={loading}
-          className="w-full py-3 bg-[#1F3A5F] text-white rounded-xl font-bold text-base disabled:opacity-60 flex items-center justify-center gap-2">
+          className="w-full py-3 bg-[#0D6E6E] text-white rounded-xl font-bold text-base disabled:opacity-60 flex items-center justify-center gap-2">
           {loading ? <><Loader2 size={18} className="animate-spin" /> Saving…</> : "Change password"}
         </button>
       </form>

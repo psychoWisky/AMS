@@ -40,7 +40,7 @@ function Inner() {
           </>
         )}
       </Card>
-      <Link href="/sap/admission" className="text-sm text-[#1F3A5F] underline">Back to my admission</Link>
+      <Link href="/sap/admission" className="text-sm text-[#0D6E6E] underline">Back to my admission</Link>
     </div>
   );
 }

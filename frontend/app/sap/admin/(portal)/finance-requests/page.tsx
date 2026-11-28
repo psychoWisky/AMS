@@ -58,7 +58,7 @@ export default function FinanceRequestsPage() {
       <p className="text-sm text-gray-600 mb-4">Requests are raised from a payment (expiry, cancellation) or a rejected admission (reopening). Finance &amp; Accounts decides; an approval can be used once, only while the payment / admission is unchanged.</p>
       <div className="flex gap-2 mb-3 flex-wrap items-center">
         {STATUS.map(([k, l]) => (
-          <button key={k} onClick={() => pickStatus(k)} className={`px-3 py-1.5 rounded-full text-sm ${status === k ? "bg-[#1F3A5F] text-white" : "bg-white border border-gray-300"}`}>{l}</button>
+          <button key={k} onClick={() => pickStatus(k)} className={`px-3 py-1.5 rounded-full text-sm ${status === k ? "bg-[#0D6E6E] text-white" : "bg-white border border-gray-300"}`}>{l}</button>
         ))}
         <select aria-label="Request kind" value={kind} onChange={(e) => pickKind(e.target.value)} className="ml-auto border border-gray-300 rounded-lg px-3 py-1.5 text-sm bg-white">
           <option value="">All kinds</option>
@@ -89,8 +89,8 @@ export default function FinanceRequestsPage() {
                     <div className="flex flex-col gap-1 items-start">
                       {act && <Btn tone={act === "cancel" ? "danger" : "primary"} onClick={() => setDlg({ req: r, act })}>{ACT[act].confirm}</Btn>}
                       {["pending", "approved"].includes(r.status) && <Btn tone="secondary" onClick={() => setDlg({ req: r, act: "withdraw" })}>Withdraw</Btn>}
-                      <Link className="text-xs text-[#1F3A5F] underline" href={`/sap/admin/payments?open=${r.payment_id}`}>Open payment</Link>
-                      {r.admission_id && <Link className="text-xs text-[#1F3A5F] underline" href={`/sap/admin/admissions?open=${r.admission_id}`}>Open admission</Link>}
+                      <Link className="text-xs text-[#0D6E6E] underline" href={`/sap/admin/payments?open=${r.payment_id}`}>Open payment</Link>
+                      {r.admission_id && <Link className="text-xs text-[#0D6E6E] underline" href={`/sap/admin/admissions?open=${r.admission_id}`}>Open admission</Link>}
                     </div>
                   </td>
                 </tr>

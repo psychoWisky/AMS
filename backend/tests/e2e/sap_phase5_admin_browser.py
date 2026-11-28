@@ -93,6 +93,14 @@ def row(page, text):
     return page.locator("tr", has_text=text).first
 
 
+def shot(page, name):
+    """Optional screenshots for a visual review: only when SAP_E2E_SHOTS names a directory."""
+    d = os.environ.get("SAP_E2E_SHOTS")
+    if d:
+        os.makedirs(d, exist_ok=True)
+        page.screenshot(path=os.path.join(d, name + ".png"), full_page=False)
+
+
 def run():
     admin_tok, fin_tok = login_api("admin", D["admin"]), login_api("finance", D["finance"])
     # ── seed through the running stack ───────────────────────────────────────────────────────────────────────────
@@ -120,6 +128,17 @@ def run():
         for pg, who in ((admin, "admin"), (stud, "student"), (fin, "finance")):
             pg.on("pageerror", lambda e, who=who: errs.append(f"{who}: {e}"))
         ui_login(admin, "admin", D["admin"], "/sap/admin")
+        shot(admin, "01_home")
+        dash = api("GET", "/sap/admin/dashboard", admin_tok).json()
+        n_conf = dash["payments"].get("confirmed", 0)
+        admin.get_by_test_id("stat-payments-confirmed").filter(has_text=re.compile(rf"{n_conf}")).wait_for(timeout=15000)      # the figures load after the page
+        tile = lambda t: admin.get_by_test_id(t).inner_text()                                                                          # noqa: E731
+        check("the home dashboard shows the figures of GET /sap/admin/dashboard (batches, clearances, admissions, payments, requests)",
+              n_conf >= 4 and re.search(rf"{dash['batches'].get('active', 0)}", tile("stat-active-batches")) and re.search(rf"{dash['clearances']['awaiting_review']}", tile("stat-clearances-due"))
+              and re.search(rf"{dash['payments_needing_attention']}", tile("stat-payments-attention")) and re.search(rf"{dash['finance_requests_pending']}", tile("stat-finance-pending"))
+              and re.search(rf"{dash['admissions'].get('awaiting_confirmation', 0)}", tile("stat-admissions-awaiting")) and f"{n_conf * 9000:,}" in tile("stat-collected"), (dash, tile("stat-collected")))
+        check("the dashboard figures are for the SAP Administrator only (Finance 403, unauthenticated refused)",
+              api("GET", "/sap/admin/dashboard", fin_tok).status_code == 403 and api("GET", "/sap/admin/dashboard").status_code in (401, 403))
         check("administrator navigation links the Finance requests and Refunds queues", all(admin.get_by_role("link", name=n, exact=True).count() >= 1 for n in ("Finance requests", "Refunds")))
 
         # ── manual expiry with Finance confirmation ──────────────────────────────────────────────────────────────────
@@ -247,6 +266,7 @@ def run():
         assert tot > 25, tot
         admin.goto(f"{FE}/sap/admin/finance-requests"); admin.get_by_role("button", name="Withdrawn", exact=True).click()
         settle(admin, f"of {tot}")
+        shot(admin, "02_finance_requests_paged")
         check("finance requests: page 1 shows 25 rows and the TOTAL matching records", rng(admin) == f"Showing 1–25 of {tot}" and admin.locator("tr[data-request-id]").count() == 25, rng(admin))
         check("finance requests: Previous is disabled on the first page", admin.get_by_role("button", name="Previous", exact=True).is_disabled())
         admin.get_by_role("button", name="Next", exact=True).click(); settle(admin, f"26–{min(tot, 50)} of {tot}")
@@ -270,6 +290,7 @@ def run():
         assert rtot > 25, rtot
         admin.goto(f"{FE}/sap/admin/refunds"); admin.get_by_role("button", name="Withdrawn", exact=True).click(); settle(admin, f"of {rtot}")
         check("refunds: page 1 shows 25 rows and the TOTAL matching records", rng(admin) == f"Showing 1–25 of {rtot}" and admin.locator("tr[data-refund-id]").count() == 25, rng(admin))
+        shot(admin, "03_refunds_paged")
         admin.get_by_role("button", name="Next", exact=True).click(); settle(admin, "26–")
         api_r2 = [x["id"] for x in api("GET", "/sap/admin/refunds?status=withdrawn&limit=25&offset=25", admin_tok).json()["items"]]
         check("refunds: Next shows exactly the API's second page", [e.get_attribute("data-refund-id") for e in admin.locator("tr[data-refund-id]").all()] == api_r2)

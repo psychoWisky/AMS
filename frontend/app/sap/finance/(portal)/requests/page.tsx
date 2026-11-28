@@ -85,7 +85,7 @@ export default function RequestsPage() {
       <h1 className="text-2xl font-bold mb-4">Requests</h1>
       <div className="flex gap-2 mb-4 flex-wrap">
         {[["pending", "Awaiting decision"], ["approved", "Approved"], ["rejected", "Rejected"], ["consumed", "Used"], ["", "All"]].map(([k, l]) => (
-          <button key={k} onClick={() => setStatus(k)} className={`px-3 py-1.5 rounded-full text-sm ${status === k ? "bg-[#1F3A5F] text-white" : "bg-white border border-gray-300"}`}>{l}</button>
+          <button key={k} onClick={() => setStatus(k)} className={`px-3 py-1.5 rounded-full text-sm ${status === k ? "bg-[#0D6E6E] text-white" : "bg-white border border-gray-300"}`}>{l}</button>
         ))}
       </div>
       <Card>

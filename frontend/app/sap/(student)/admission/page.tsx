@@ -37,7 +37,7 @@ export default function AdmissionOverview() {
         {s?.windows.length ? s.windows.map((w) => (
           <div key={w.id} className="flex items-center justify-between gap-3 border-b border-gray-100 py-3">
             <div><div className="font-semibold">{w.name}</div><div className="text-sm text-gray-600">Admission to {w.target_term} · window <Badge status={w.status} /></div></div>
-            {w.admission_id ? <Link href={`/sap/admission/${w.admission_id}`} className="text-sm text-[#1F3A5F] underline">{w.admission_status && <Badge status={w.admission_status} map={ADMISSION_STATUS_LABEL} />} Open</Link>
+            {w.admission_id ? <Link href={`/sap/admission/${w.admission_id}`} className="text-sm text-[#0D6E6E] underline">{w.admission_status && <Badge status={w.admission_status} map={ADMISSION_STATUS_LABEL} />} Open</Link>
               : w.can_apply ? <Btn onClick={() => apply.mutate(w.id)} disabled={apply.isPending}>Apply</Btn> : <span className="text-sm text-gray-500">Window closed</span>}
           </div>
         )) : <Empty>{st.isLoading ? "Loading…" : "You have not been confirmed as eligible for any admission window yet."}</Empty>}
