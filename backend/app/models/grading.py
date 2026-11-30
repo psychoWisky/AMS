@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
-from sqlalchemy import String, Boolean, DateTime, ForeignKey, Text, Integer, Float, Numeric, UniqueConstraint, Index, text
+from sqlalchemy import String, Boolean, DateTime, ForeignKey, Text, Integer, Float, Numeric, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID
 from app.db.base import Base
@@ -77,12 +77,9 @@ class GradeSheet(Base):
     practical_pass_marks: Mapped[Decimal]  = mapped_column(Numeric(6, 2), default=Decimal("0"), server_default="0", nullable=False)
     finalized_at: Mapped[datetime | None]  = mapped_column(DateTime(timezone=True))  # CoE approval time
 
-    # Exactly one NEW gradesheet per offering (DB-enforced, race-safe); the
-    # other three types may legitimately repeat and are related back via
-    # `related_sheet_id`.
-    __table_args__ = (
-        Index("uq_gradesheet_new_per_offering", "offering_id", unique=True, postgresql_where=text("gradesheet_type = 'new'")),
-    )
+    # An offering may have SEVERAL New gradesheets (a teacher can cover a subset of the registered students and later the rest; migration 0072 dropped the
+    # old one-per-offering unique index). "A student is on at most one New gradesheet of a course" is enforced by the application in POST /grading/sheets
+    # (row lock on the offering + the covered-students check). The other three types repeat freely and are related back via `related_sheet_id`.
 
     offering: Mapped["CourseOffering"]    = relationship("CourseOffering", back_populates="grade_sheets")
     creator: Mapped["User | None"]        = relationship("User", foreign_keys=[created_by])

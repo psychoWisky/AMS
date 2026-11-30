@@ -23,9 +23,12 @@ export interface SheetRow {
   created_at: string | null; submitted_at: string | null; course_number: string; course_title: string;
   department: string | null; semester: string | null; academic_year: string | null;
 }
+// A registered student of the course; `covered_by_new` = already on a New gradesheet (whatever its status), so not available for another New gradesheet.
+export interface CourseStudent { id: string; name: string; roll_no: string | null; covered_by_new?: boolean; new_sheet_id?: string | null; new_sheet_status?: string | null; }
 export interface OfferingSheets {
   offering: OfferingInfo; can_create: boolean; sheets: SheetRow[];
-  students: { id: string; name: string; roll_no: string | null }[];
+  students: CourseStudent[];
+  new_coverage?: { total: number; covered: number; remaining: number };
 }
 export interface ComponentDef { code: string; name: string; component_type: "theory" | "practical"; max_marks: number; sort_order: number; }
 export interface EntryRow {

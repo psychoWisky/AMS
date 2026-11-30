@@ -199,6 +199,11 @@ function ManageOffering({ offeringId, onBack }: { offeringId: string; onBack: ()
           <div className="mb-5 bg-[#E6F4F4] border border-[#0D6E6E]/30 rounded-xl px-4 py-3 flex items-center gap-2 text-[#0D6E6E] font-semibold">
             <Users size={18} /> Total {data.offering.total_students} students have registered this course
           </div>
+          {data.new_coverage && (data.can_create || data.new_coverage.covered > 0) && (
+            <div data-testid="new-coverage" className={`mb-5 rounded-xl border px-4 py-3 text-sm font-semibold ${data.new_coverage.remaining > 0 ? "bg-amber-50 border-amber-200 text-amber-800" : "bg-green-50 border-green-200 text-green-800"}`}>
+              New gradesheets: {data.new_coverage.covered} of {data.new_coverage.total} students covered; {data.new_coverage.remaining} remaining
+            </div>
+          )}
           <div className="bg-white rounded-2xl border border-gray-200 overflow-auto">
             {data.sheets.length === 0 ? (
               <div className="text-center py-14 text-gray-600"><FileText size={40} className="mx-auto mb-3 opacity-30" /><p>No gradesheet has been generated for this course yet.</p></div>
@@ -223,7 +228,7 @@ function ManageOffering({ offeringId, onBack }: { offeringId: string; onBack: ()
             )}
           </div>
           {showCreate && (
-            <GradesheetStructureModal mode="create" offering={data.offering} students={data.students} sheets={data.sheets}
+            <GradesheetStructureModal key={data.offering.id} mode="create" offering={data.offering} students={data.students} sheets={data.sheets}
               onClose={() => setShowCreate(false)} onSaved={(id) => { setShowCreate(false); router.push(`/grading?sheet=${id}`); }} />
           )}
         </>

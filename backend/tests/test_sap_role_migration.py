@@ -193,10 +193,24 @@ async def t_refresh_scope_column_and_check_constraint():
         col = (await s.execute(text(
             "SELECT data_type, character_maximum_length, is_nullable FROM information_schema.columns WHERE table_name='ams_refresh_tokens' AND column_name='scope'"))).one()
         con = (await s.execute(text("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='ck_refresh_token_scope'"))).scalar_one()
-        nonnull = (await s.execute(text("SELECT count(*) FROM ams_refresh_tokens WHERE scope IS NOT NULL"))).scalar_one()
+        default = (await s.execute(text(
+            "SELECT column_default FROM information_schema.columns WHERE table_name='ams_refresh_tokens' AND column_name='scope'"))).scalar_one()
     assert tuple(col) == ("character varying", 20, "YES"), tuple(col)
     assert "scope IS NULL" in con and "'sap'" in con, con
-    assert nonnull == 0, "every pre-existing session row must have a NULL scope (ordinary AMS session)"
+    # "Existing rows stay NULL" = an ordinary AMS session (one written WITHOUT a scope, exactly as every AMS login did before SAP existed) is NULL, so the column must have
+    # no default. This is checked on a row written here instead of by counting the clone's rows: the clone of a USED development database also carries the SAP-scoped
+    # sessions of real SAP logins, which are legitimate and say nothing about what the migration did to older rows.
+    assert default is None, f"the scope column must have no default (found {default!r}): older / ordinary sessions would not be NULL"
+    uid = await _make("scopelegacy", "FACULTY", "FACULTY")
+    sid = uuid.uuid4()
+    async with AsyncSessionLocal() as s:
+        await s.execute(text("INSERT INTO ams_refresh_tokens (id, user_id, token_hash, is_revoked, created_at) VALUES (:id,:u,:h,false,now())"),
+                        {"id": sid, "u": uid, "h": hashlib.sha256(uuid.uuid4().bytes).hexdigest()})
+        await s.commit()
+        legacy_scope = (await s.execute(text("SELECT scope FROM ams_refresh_tokens WHERE id = :id"), {"id": sid})).scalar_one()
+        other = (await s.execute(text("SELECT DISTINCT scope FROM ams_refresh_tokens WHERE scope IS NOT NULL"))).scalars().all()
+    assert legacy_scope is None, "a session written without a scope (an ordinary AMS session) must have a NULL scope"
+    assert set(other) <= {"sap"}, f"the only non-NULL scope that can exist is 'sap': {other}"
 
 
 async def t_refresh_scope_values_are_enforced():

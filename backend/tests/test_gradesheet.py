@@ -15,6 +15,7 @@ Run with:
 import asyncio
 import hashlib
 import io
+import re
 import sys
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -22,6 +23,7 @@ from decimal import Decimal
 
 import httpx
 from sqlalchemy import delete, func, select
+from sqlalchemy.orm import selectinload
 
 from app.core import gradesheet_flow as flow
 from app.core.config import settings
@@ -35,7 +37,7 @@ from app.models.academic import AcademicCalendar, Semester
 from app.models.course import Course, CourseOffering, OfferingFaculty
 from app.models.enrollment import StudentEnrollment
 from app.models.grading import (
-    GradeSheet, GradesheetCycle, GradesheetStage, StudentSemesterResult, StudentSemesterResultCourse, compute_grade,
+    GradeEntry, GradeSheet, GradesheetCycle, GradesheetStage, StudentSemesterResult, StudentSemesterResultCourse, compute_grade,
 )
 from app.models.research import AdvisoryCommittee, CommitteeMember
 from app.models.user import College, Department, Program, RefreshToken, User, UserRole, UserRoleAssignment
@@ -197,10 +199,11 @@ async def _setup() -> None:
         s1 = Semester(calendar_id=cal.id, name="Semester I", sem_type="odd", start_date=date(2097, 7, 1), end_date=date(2097, 12, 31), exam_end=date(2097, 12, 20))
         s2 = Semester(calendar_id=cal.id, name="Semester II", sem_type="even", start_date=date(2098, 1, 1), end_date=date(2098, 6, 30), exam_end=date(2098, 5, 15))
         s3 = Semester(calendar_id=cal.id, name="Semester III", sem_type="odd", start_date=date(2098, 7, 1), end_date=date(2098, 12, 31))
-        db.add_all([s1, s2, s3])
+        s4 = Semester(calendar_id=cal.id, name="Semester IV", sem_type="even", start_date=date(2099, 1, 1), end_date=date(2099, 6, 30), exam_end=date(2099, 5, 15))
+        db.add_all([s1, s2, s3, s4])
         admin_id = (await db.execute(select(User.id).where(User.role == UserRole.SUPER_ADMIN).limit(1))).scalar_one()
         await db.commit()
-        S.update(COLLEGE=col, CAL=cal, SEM1=s1, SEM2=s2, SEM3=s3, ADMIN=admin_id)
+        S.update(COLLEGE=col, CAL=cal, SEM1=s1, SEM2=s2, SEM3=s3, SEM4=s4, ADMIN=admin_id)
     d1, d2, pg, college = S["D1"], S["D2"], S["PG"], S["COLLEGE"]
 
     await _mk_user("hod1", UserRole.HOD, d1)
@@ -210,6 +213,7 @@ async def _setup() -> None:
     await _mk_user("fac_c", UserRole.FACULTY, d1)      # unrelated faculty, same department
     await _mk_user("fac_d2", UserRole.FACULTY, d2)     # instructor in the other department
     await _mk_user("fac_ma", UserRole.FACULTY, d1)     # Major Advisor of s1
+    await _mk_user("fac_p", UserRole.FACULTY, d1)      # sole instructor of the partial-New-gradesheet courses (o_part, o_conc)
     # Incharge Academic Cell scope-split task (this revision) — Gradesheet
     # scoping is offering-based (Course.program_level + Department.stream,
     # not Program.faculty — see grading.py's `_offering_incharge_scope_
@@ -223,6 +227,8 @@ async def _setup() -> None:
     await _mk_user("s2", UserRole.STUDENT, d1, program=pg, college=college, roll=f"ZZGS-2-{_TAG}", gender="Female")
     await _mk_user("s3", UserRole.STUDENT, d1, program=pg, college=college, roll=f"ZZGS-3-{_TAG}", gender="Female")
     await _mk_user("s_other", UserRole.STUDENT, d2, program=pg, college=college, roll=f"ZZGS-o-{_TAG}", gender="Male")
+    for k in ("p1", "p2", "p3", "p4", "p5", "q1", "q2", "q3", "q4"):
+        await _mk_user(k, UserRole.STUDENT, d1, program=pg, college=college, roll=f"ZZGS-{k}-{_TAG}", gender="Female" if int(k[1]) % 2 else "Male")
 
     async with AsyncSessionLocal() as db:
         c = AdvisoryCommittee(student_id=U["s1"], research_title="ZZTEST GS committee", status="members_pending")
@@ -241,6 +247,7 @@ async def _setup() -> None:
             "c1": ("Molecular Diagnostics", 2, 1, d1), "c2": ("Veterinary Genetics", 2, 0, d1),
             "c3": ("Advanced Immunology", 2, 0, d1), "c_d2": ("Fisheries Nutrition", 2, 0, d2),
             "c_res": ("Research Work", 4, 0, d1), "c_nc": ("Seminar", 1, 0, d1),
+            "c_part": ("Partial Gradesheet Course", 2, 0, d1), "c_conc": ("Concurrent Gradesheet Course", 2, 0, d1),
         }
         for key, (title, th, pr, dept) in specs.items():
             c = Course(course_number=f"ZZ{key.upper()}-{_TAG}", title=f"ZZTEST {title}", department_id=dept.id, credit_theory=th, credit_practical=pr,
@@ -254,6 +261,8 @@ async def _setup() -> None:
             "o3": ("c3", S["SEM2"], d1, ["fac_a"]), "o_d2": ("c_d2", S["SEM1"], d2, ["fac_d2"]),
             "o_res": ("c_res", S["SEM3"], d1, []),        # Research Course: no OfferingFaculty, per-student instructors
             "o_nc": ("c_nc", S["SEM3"], d1, ["fac_a", "hod1"]),   # AX.3 non-credit (S / US / I); AX.9 an HOD who teaches it
+            "o_part": ("c_part", S["SEM4"], d1, ["fac_p"]),       # partial New gradesheets: p1..p5 (the only course of Semester IV for them)
+            "o_conc": ("c_conc", S["SEM4"], d1, ["fac_p"]),       # concurrent / default allocation: q1..q4
         }
         for key, (ck, sem, dept, facs) in plan.items():
             o = CourseOffering(calendar_id=S["CAL"].id, semester_id=sem.id, course_id=CRS[ck], department_id=dept.id, status="published", created_by=S["ADMIN"])
@@ -262,7 +271,8 @@ async def _setup() -> None:
             OFF[key] = o.id
             for i, fk in enumerate(facs):
                 db.add(OfferingFaculty(offering_id=o.id, faculty_id=U[fk], role="primary" if i == 0 else "secondary"))
-        enrol = {"o1": ["s1", "s2", "s3"], "o2": ["s1", "s2"], "o3": ["s1"], "o_d2": ["s_other"], "o_res": ["s2", "s3"], "o_nc": ["s_other"]}
+        enrol = {"o1": ["s1", "s2", "s3"], "o2": ["s1", "s2"], "o3": ["s1"], "o_d2": ["s_other"], "o_res": ["s2", "s3"], "o_nc": ["s_other"],
+                 "o_part": ["p1", "p2", "p3", "p4", "p5"], "o_conc": ["q1", "q2", "q3", "q4"]}
         research_instructor = {"s2": "fac_a", "s3": "fac_b"}
         for ok, students in enrol.items():
             for sk in students:
@@ -1045,6 +1055,227 @@ async def t_grade_card_pdf_content_and_security():
     assert "Result: Pass with Backlogs" in pb and "GPA: 7.400" in pb
 
 
+# ── Several NEW gradesheets per course, each for a subset of its students (a student is on at most one) ───────────────────────
+
+def _roll(key):
+    return f"ZZGS-{key}-{_TAG}"
+
+
+async def _new_for(tok, offering_key, student_keys=None, gtype="new"):
+    body = {"offering_id": str(OFF[offering_key]), "gradesheet_type": gtype, **_theory_only()}
+    if student_keys is not None:
+        body["student_ids"] = [str(U[k]) for k in student_keys]
+    return await _call("POST", "/grading/sheets", tok, json=body)
+
+
+async def _offering_view(tok, offering_key):
+    r = await _call("GET", f"/grading/offering/{OFF[offering_key]}/sheets", tok)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def _entry_ids(tok, sheet_id):
+    return sorted(e["student_id"] for e in (await _detail(tok, sheet_id))["entries"])
+
+
+async def _new_sheet_count(offering_key):
+    async with AsyncSessionLocal() as db:
+        return (await db.execute(select(func.count()).select_from(GradeSheet).where(GradeSheet.offering_id == OFF[offering_key], GradeSheet.gradesheet_type == "new"))).scalar_one()
+
+
+async def _fill_and_submit(sheet_id, student_keys, *, submit=True):
+    r = await _call("PUT", f"/grading/sheets/{sheet_id}/entries", TOK["fac_p"], json={"entries": [_entry(k, {"first_test": 15, "end_term": 70}, attendance=90) for k in student_keys]})
+    assert r.status_code == 200, r.text
+    if submit:
+        r = await _call("POST", f"/grading/sheets/{sheet_id}/submit", TOK["fac_p"])
+        assert r.status_code == 200, r.text
+
+
+async def t_partial_new_gradesheet_for_a_subset_of_students():
+    r = await _new_for(TOK["fac_p"], "o_part", ["p1", "p2"])
+    assert r.status_code == 201, r.text
+    SHEET["part_n1"] = r.json()["id"]
+    assert await _entry_ids(TOK["fac_p"], SHEET["part_n1"]) == sorted(str(U[k]) for k in ("p1", "p2")), "only the selected students are on the sheet"
+    v = await _offering_view(TOK["fac_p"], "o_part")
+    assert v["new_coverage"] == {"total": 5, "covered": 2, "remaining": 3} and v["offering"]["total_students"] == 5, v["new_coverage"]
+    by = {x["id"]: x for x in v["students"]}
+    assert set(by) == {str(U[k]) for k in ("p1", "p2", "p3", "p4", "p5")} and all({"id", "name", "roll_no"} <= set(x) for x in by.values()), "existing keys kept"
+    for k in ("p1", "p2"):
+        x = by[str(U[k])]
+        assert x["covered_by_new"] is True and x["new_sheet_id"] == SHEET["part_n1"] and x["new_sheet_status"] == "draft", x
+    for k in ("p3", "p4", "p5"):
+        x = by[str(U[k])]
+        assert x["covered_by_new"] is False and x["new_sheet_id"] is None and x["new_sheet_status"] is None, x
+    # a reviewer (HOD of the department) sees the counts but not the student list; other roles are unchanged
+    h = await _offering_view(TOK["hod1"], "o_part")
+    assert h["students"] == [] and h["new_coverage"]["covered"] == 2 and h["can_create"] is False, h
+
+
+async def t_a_student_already_on_a_new_gradesheet_is_rejected_with_clear_errors():
+    before = await _new_sheet_count("o_part")
+    r = await _new_for(TOK["fac_p"], "o_part", ["p2", "p3"])
+    assert r.status_code == 409 and _roll("p2") in r.json()["detail"] and _roll("p3") not in r.json()["detail"] and "already on a New gradesheet" in r.json()["detail"], r.text
+    assert await _new_sheet_count("o_part") == before, "nothing was created"
+    r = await _new_for(TOK["fac_p"], "o_part", [])
+    assert r.status_code == 400 and "Select at least one student" in r.json()["detail"], r.text
+    r = await _new_for(TOK["fac_p"], "o_part", ["p3", "s_other"])
+    assert r.status_code == 400 and "approved registration" in r.json()["detail"], r.text        # not registered for THIS course
+    assert (await _new_for(TOK["fac_c"], "o_part", ["p3"])).status_code == 404                    # not an instructor of the course
+    assert (await _new_for(TOK["s1"], "o_part", ["p3"])).status_code == 403
+    assert await _new_sheet_count("o_part") == before
+
+
+async def t_remaining_students_get_further_new_gradesheets_until_everyone_is_covered():
+    r = await _new_for(TOK["fac_p"], "o_part", ["p3"])
+    assert r.status_code == 201, r.text
+    SHEET["part_n2"] = r.json()["id"]
+    r = await _new_for(TOK["fac_p"], "o_part", ["p4", "p5"])
+    assert r.status_code == 201, r.text
+    SHEET["part_n3"] = r.json()["id"]
+    v = await _offering_view(TOK["fac_p"], "o_part")
+    assert v["new_coverage"] == {"total": 5, "covered": 5, "remaining": 0} and all(x["covered_by_new"] for x in v["students"]), v["new_coverage"]
+    assert await _new_sheet_count("o_part") == 3
+    for body in (None, ["p1"], ["p4", "p5"]):
+        r = await _new_for(TOK["fac_p"], "o_part", body)
+        assert r.status_code == 409 and "Every registered student already has a New gradesheet" in r.json()["detail"], (body, r.text)
+    assert await _new_sheet_count("o_part") == 3
+    # no student is on two New gradesheets
+    async with AsyncSessionLocal() as db:
+        dup = (await db.execute(
+            select(GradeEntry.student_id, func.count()).join(GradeSheet, GradeSheet.id == GradeEntry.sheet_id)
+            .where(GradeSheet.offering_id == OFF["o_part"], GradeSheet.gradesheet_type == "new").group_by(GradeEntry.student_id).having(func.count() > 1))).all()
+    assert dup == []
+
+
+async def t_draft_pending_approved_and_reverted_all_count_as_covered_and_revert_does_not_release():
+    status_of = lambda v: {x["name"]: x["new_sheet_status"] for x in v["students"]}   # noqa: E731
+    n1, n2, n3 = SHEET["part_n1"], SHEET["part_n2"], SHEET["part_n3"]
+    # draft
+    v = await _offering_view(TOK["fac_p"], "o_part")
+    assert {x["new_sheet_status"] for x in v["students"]} == {"draft"}
+    # N1 submitted -> pending (sole instructor: straight to the HOD)
+    await _fill_and_submit(n1, ["p1", "p2"])
+    v = await _offering_view(TOK["fac_p"], "o_part")
+    st = {x["id"]: x["new_sheet_status"] for x in v["students"]}
+    assert st[str(U["p1"])] == st[str(U["p2"])] == "hod_pending" and st[str(U["p3"])] == "draft", st
+    # N1 reverted by the HOD -> the students stay covered by it
+    r = await _call("POST", f"/grading/sheets/{n1}/revert", TOK["hod1"], json={"remark": "ZZTEST recheck the marks"})
+    assert r.status_code == 200 and r.json()["status"] == "reverted", r.text
+    v = await _offering_view(TOK["fac_p"], "o_part")
+    st = {x["id"]: (x["covered_by_new"], x["new_sheet_status"], x["new_sheet_id"]) for x in v["students"]}
+    assert st[str(U["p1"])] == (True, "reverted", n1) and st[str(U["p2"])] == (True, "reverted", n1), st
+    r = await _new_for(TOK["fac_p"], "o_part", ["p1"])
+    assert r.status_code == 409, r.text                                  # (everyone is covered; and even naming only p1 is refused)
+    # N2 submitted and approved by the whole chain -> still covered
+    await _fill_and_submit(n2, ["p3"])
+    await _finalize_after_submit(n2)
+    v = await _offering_view(TOK["fac_p"], "o_part")
+    assert {x["id"]: x["new_sheet_status"] for x in v["students"]}[str(U["p3"])] == "approved"
+    assert v["new_coverage"]["remaining"] == 0
+    # N3 submitted -> pending
+    await _fill_and_submit(n3, ["p4", "p5"])
+    assert {x["id"]: x["new_sheet_status"] for x in (await _offering_view(TOK["fac_p"], "o_part"))["students"]}[str(U["p4"])] == "hod_pending"
+
+
+async def t_other_gradesheet_types_still_take_any_registered_student():
+    base = await _new_sheet_count("o_part")
+    for gtype in ("repeat", "revised", "make_up"):
+        r = await _new_for(TOK["fac_p"], "o_part", ["p3"], gtype=gtype)                       # p3 is covered by a New sheet: Repeat / Revised / Make up are not restricted
+        assert r.status_code == 201, (gtype, r.text)
+        assert await _entry_ids(TOK["fac_p"], r.json()["id"]) == [str(U["p3"])]
+    r = await _new_for(TOK["fac_p"], "o_part", None, gtype="repeat")                         # no list: everyone, as before
+    assert r.status_code == 201 and len(await _entry_ids(TOK["fac_p"], r.json()["id"])) == 5, r.text
+    assert (await _new_for(TOK["fac_p"], "o_part", [], gtype="make_up")).status_code == 400
+    assert (await _new_for(TOK["fac_p"], "o_part", ["s_other"], gtype="revised")).status_code == 400
+    assert await _new_sheet_count("o_part") == base, "none of them was a New sheet"
+
+
+async def t_concurrent_new_gradesheet_requests_never_allocate_a_student_twice():
+    reqs = [["q1", "q2"], ["q2", "q3"], ["q2"], ["q2", "q4"], ["q1", "q2"], ["q2", "q3", "q4"]]
+    # Make the race deterministic: pause every request right AFTER it has read which students are covered. Without the row lock on the offering all six requests
+    # would read "nobody is covered" and then all insert; with it, each request only reads once the previous one has committed.
+    from app.api.v1.endpoints import grading as G
+    real = G._new_sheet_coverage
+
+    async def slow(db, offering_id):
+        out = await real(db, offering_id)
+        await asyncio.sleep(0.4)
+        return out
+
+    G._new_sheet_coverage = slow
+    try:
+        rs = await asyncio.gather(*[_new_for(TOK["fac_p"], "o_conc", ks) for ks in reqs])
+    finally:
+        G._new_sheet_coverage = real
+    codes = sorted(r.status_code for r in rs)
+    assert codes == [201] + [409] * (len(reqs) - 1), [(r.status_code, r.text[:90]) for r in rs]
+    assert await _new_sheet_count("o_conc") == 1
+    async with AsyncSessionLocal() as db:
+        per_student = (await db.execute(
+            select(GradeEntry.student_id, func.count()).join(GradeSheet, GradeSheet.id == GradeEntry.sheet_id)
+            .where(GradeSheet.offering_id == OFF["o_conc"], GradeSheet.gradesheet_type == "new").group_by(GradeEntry.student_id))).all()
+    assert per_student and all(n == 1 for _, n in per_student), per_student
+    taken = {sid for sid, _ in per_student}
+    # no explicit list: the server takes exactly the students still remaining (never the covered ones)
+    r = await _new_for(TOK["fac_p"], "o_conc", None)
+    assert r.status_code == 201, r.text
+    everyone = {U[k] for k in ("q1", "q2", "q3", "q4")}
+    assert {uuid.UUID(x) for x in await _entry_ids(TOK["fac_p"], r.json()["id"])} == everyone - taken
+    r = await _new_for(TOK["fac_p"], "o_conc", None)
+    assert r.status_code == 409 and "Every registered student" in r.json()["detail"], r.text
+    # a second burst when nobody is left: every request is refused, nothing is created
+    rs = await asyncio.gather(*[_new_for(TOK["fac_p"], "o_conc", ["q3"]) for _ in range(4)])
+    assert {r.status_code for r in rs} == {409} and await _new_sheet_count("o_conc") == 2
+
+
+async def t_result_compilation_combines_new_gradesheets_and_keeps_uncovered_students_pending():
+    sem = S["SEM4"].id
+    ps = [str(U[k]) for k in ("p1", "p2", "p3", "p4", "p5")]
+
+    async def ready():
+        rows = {x["student_id"]: x for x in (await _call("GET", f"/results/coe/semesters/{sem}/students", TOK["coe"])).json() if x["student_id"] in ps}
+        return {k: rows[str(U[k])]["ready"] for k in ("p1", "p2", "p3", "p4", "p5")}, rows
+
+    # N2 approved (p3); N1 reverted (p1, p2) and N3 only pending (p4, p5): only p3 has an approved entry
+    flags, rows = await ready()
+    assert flags == {"p1": False, "p2": False, "p3": True, "p4": False, "p5": False}, flags
+    assert rows[str(U["p1"])]["pending_courses"] and rows[str(U["p3"])]["pending_courses"] == []
+    body = lambda ks: {"semester_id": str(sem), "items": [{"student_id": str(U[k]), "result_status": "pass"} for k in ks]}   # noqa: E731
+    r = await _call("POST", "/results/coe/compile", TOK["coe"], json=body(["p1", "p3"]))
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert [c["student_id"] for c in out["compiled"]] == [str(U["p3"])] and len(out["errors"]) == 1 and out["errors"][0]["student_id"] == str(U["p1"]) and "pending" in out["errors"][0]["detail"].lower(), out
+    # the reverted sheet is corrected and approved, the pending one is approved: every student now has an approved entry (from THREE different New sheets)
+    r = await _call("POST", f"/grading/sheets/{SHEET['part_n1']}/submit", TOK["fac_p"])
+    assert r.status_code == 200, r.text
+    await _finalize_after_submit(SHEET["part_n1"])
+    await _finalize_after_submit(SHEET["part_n3"])
+    flags, _ = await ready()
+    assert all(flags.values()), flags
+    r = await _call("POST", "/results/coe/compile", TOK["coe"], json=body(["p1", "p2", "p4", "p5"]))
+    assert r.status_code == 200 and len(r.json()["compiled"]) == 4 and r.json()["errors"] == [], r.text
+    async with AsyncSessionLocal() as db:
+        res = (await db.execute(select(StudentSemesterResult).options(selectinload(StudentSemesterResult.courses)).where(
+            StudentSemesterResult.student_id.in_([U[k] for k in ("p1", "p2", "p3", "p4", "p5")]), StudentSemesterResult.semester_id == sem))).scalars().all()
+    assert len(res) == 5 and all(len(x.courses) == 1 for x in res) and len({str(x.gpa) for x in res}) == 1, [(str(x.gpa), len(x.courses)) for x in res]
+
+
+def _filename(resp):
+    return re.search(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)\"?", resp.headers["content-disposition"]).group(1)
+
+
+async def t_each_new_gradesheet_of_a_course_has_its_own_pdf_file_name():
+    names = []
+    for key in ("part_n1", "part_n2", "part_n3"):
+        r = await _call("GET", f"/grading/sheets/{SHEET[key]}/document", TOK["coe"])
+        assert r.status_code == 200, (key, r.status_code, r.text[:120])
+        names.append(_filename(r))
+    assert names[0].endswith("-new.pdf") and names[1].endswith("-new-2.pdf") and names[2].endswith("-new-3.pdf") and len(set(names)) == 3, names
+    assert all("Gradesheet-" in n for n in names), names
+    r = await _call("GET", f"/grading/sheets/{SHEET['o1_new']}/document", TOK["coe"])               # the first (and only) New sheet of a course keeps the existing name
+    assert _filename(r).endswith("-new.pdf")
+
+
 async def main() -> None:
     await _setup()
     try:
@@ -1095,6 +1326,14 @@ async def main() -> None:
             "Gradesheet PDF: no approval information, deemed or otherwise (AX.8)": t_deemed_approval_shown_in_pdf_signatories,
             "NON-CREDIT S/US/I (not in GPA) + HOD-as-instructor via Faculty profile only + Past Gradesheets scope (AX.3/9/10)": t_non_credit_su_grades_hod_instructor_and_history,
             "Grade Card PDF: content, GPA/CGPA, Pass / Pass with Backlogs, authorization": t_grade_card_pdf_content_and_security,
+            "NEW partial: a subset of students; offering coverage (covered / remaining, per-student status); reviewer sees counts only": t_partial_new_gradesheet_for_a_subset_of_students,
+            "NEW partial: a covered student -> 409 naming them; empty selection 400; unregistered 400; outsiders 404/403; nothing created": t_a_student_already_on_a_new_gradesheet_is_rejected_with_clear_errors,
+            "NEW partial: the remaining students get further New sheets; once everyone is covered every request is 409": t_remaining_students_get_further_new_gradesheets_until_everyone_is_covered,
+            "NEW partial: draft / pending / approved / reverted all count as covered; a revert does not release its students": t_draft_pending_approved_and_reverted_all_count_as_covered_and_revert_does_not_release,
+            "NEW partial: Repeat / Revised / Make up still take any registered student (covered or not)": t_other_gradesheet_types_still_take_any_registered_student,
+            "NEW partial: concurrent requests never allocate a student twice; the default list is the remaining students": t_concurrent_new_gradesheet_requests_never_allocate_a_student_twice,
+            "NEW partial: result compilation combines entries from several New sheets; uncovered / unapproved students stay pending": t_result_compilation_combines_new_gradesheets_and_keeps_uncovered_students_pending,
+            "NEW partial: each New gradesheet of a course has its own PDF file name (the first keeps the old one)": t_each_new_gradesheet_of_a_course_has_its_own_pdf_file_name,
         }.items():
             await _run(name, fn)
     finally:

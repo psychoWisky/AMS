@@ -27,7 +27,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, field_validator
-from sqlalchemy import exists, func, or_, select, delete
+from sqlalchemy import and_, exists, func, or_, select, delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -639,6 +639,15 @@ async def assigned_courses(
     return rows
 
 
+async def _new_sheet_coverage(db: AsyncSession, offering_id: UUID) -> dict:
+    """student_id -> (sheet_id, sheet status) for every student who is on a NEW gradesheet of this offering. A student on a New gradesheet is COVERED whatever
+    that sheet's status (draft, pending, approved or reverted): reverting a sheet does not release its students for another New gradesheet."""
+    rows = (await db.execute(
+        select(GradeEntry.student_id, GradeSheet.id, GradeSheet.status).join(GradeSheet, GradeSheet.id == GradeEntry.sheet_id)
+        .where(GradeSheet.offering_id == offering_id, GradeSheet.gradesheet_type == "new"))).all()
+    return {sid: (sheet_id, status) for sid, sheet_id, status in rows}
+
+
 @router.get("/offering/{offering_id}/sheets")
 async def sheets_for_offering(offering_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     offering = await _load_offering(db, offering_id)
@@ -659,13 +668,20 @@ async def sheets_for_offering(offering_id: UUID, db: AsyncSession = Depends(get_
     if access != "instructor":
         sheets = [s for s in sheets if s.cycles]
     students = []
+    covered = await _new_sheet_coverage(db, offering_id)
     if access == "instructor":
-        students = [{"id": str(u.id), "name": u.full_name, "roll_no": u.student_roll} for u in (await db.execute(
+        # `new_sheet_id` / `new_sheet_status` / `covered_by_new` tell the teacher who is already on a New gradesheet (and which one); existing keys are unchanged.
+        students = [{"id": str(u.id), "name": u.full_name, "roll_no": u.student_roll, "covered_by_new": u.id in covered,
+                     "new_sheet_id": str(covered[u.id][0]) if u.id in covered else None, "new_sheet_status": covered[u.id][1] if u.id in covered else None}
+                    for u in (await db.execute(
             select(User).join(StudentEnrollment, StudentEnrollment.student_id == User.id)
             .where(StudentEnrollment.offering_id == offering_id, StudentEnrollment.status == "approved").order_by(User.student_roll, User.first_name)
         )).scalars().all()]
+    n_covered = (await db.execute(select(func.count()).select_from(StudentEnrollment).where(
+        StudentEnrollment.offering_id == offering_id, StudentEnrollment.status == "approved", StudentEnrollment.student_id.in_(list(covered) or [UUID(int=0)])))).scalar_one()
     return {
         "offering": {"id": str(offering.id), **(await _course_info(db, offering)), "total_students": total},
+        "new_coverage": {"total": total, "covered": n_covered, "remaining": total - n_covered},
         "students": students,
         "can_create": user.active_role == UserRole.FACULTY and access == "instructor",
         "sheets": [_sheet_row(s) for s in sheets],
@@ -692,19 +708,33 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
             raise HTTPException(400, "The related gradesheet must belong to the same course offering.")
         related_id = related.id
 
-    if body.gradesheet_type == "new":
-        dup = await db.execute(select(GradeSheet.id).where(GradeSheet.offering_id == offering.id, GradeSheet.gradesheet_type == "new"))
-        if dup.scalar_one_or_none():
-            raise HTTPException(409, "A New gradesheet already exists for this course. Use Repeat / Revised / Make up for further sheets.")
+    if body.student_ids is not None and not body.student_ids:
+        raise HTTPException(400, "Select at least one student.")
 
+    is_new = body.gradesheet_type == "new"
+    if is_new:
+        # A course may have SEVERAL New gradesheets, each for a subset of its students, but a student may be on only ONE of them. The allocation below is decided
+        # here, on the server, under a row lock on the offering that is held until the commit that inserts the entries: concurrent New-gradesheet requests for the
+        # same course run one after the other, so each one sees the students the previous one took. (Nothing the client sends is trusted for this.)
+        await db.execute(select(CourseOffering.id).where(CourseOffering.id == offering.id).with_for_update())
     enrollments = (await db.execute(select(StudentEnrollment).where(
         StudentEnrollment.offering_id == offering.id, StudentEnrollment.status == "approved"))).scalars().all()
+    covered = await _new_sheet_coverage(db, offering.id) if is_new else {}
+    if is_new and enrollments and all(e.student_id in covered for e in enrollments):
+        raise HTTPException(409, "Every registered student already has a New gradesheet for this course. Use Repeat / Revised / Make up for further sheets.")
     if body.student_ids is not None:
         allowed = {e.student_id for e in enrollments}
-        if not body.student_ids or any(sid not in allowed for sid in body.student_ids):
+        if any(sid not in allowed for sid in body.student_ids):
             raise HTTPException(400, "Every selected student must have an approved registration for this course.")
         wanted = set(body.student_ids)
+        clash = [e.student_id for e in enrollments if e.student_id in wanted and e.student_id in covered]
+        if clash:
+            people = (await db.execute(select(User).where(User.id.in_(clash)).order_by(User.student_roll, User.first_name))).scalars().all()
+            raise HTTPException(409, "These students are already on a New gradesheet for this course: "
+                                + ", ".join(f"{u.student_roll or '—'} {u.full_name}" for u in people) + ". Deselect them (or use Repeat / Revised / Make up).")
         enrollments = [e for e in enrollments if e.student_id in wanted]
+    elif is_new:
+        enrollments = [e for e in enrollments if e.student_id not in covered]       # no explicit list: the students still remaining, never the covered ones
     if not enrollments:
         raise HTTPException(400, "No students have an approved registration for this course.")
 
@@ -726,7 +756,7 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        raise HTTPException(409, "A New gradesheet already exists for this course.")
+        raise HTTPException(409, "The gradesheet could not be created because of a conflicting change. Please refresh and try again.")
     return {"id": str(sheet.id), "message": "Gradesheet created. Enter the marks and attendance, then submit it for approval."}
 
 
@@ -1086,7 +1116,15 @@ async def gradesheet_document(sheet_id: UUID, db: AsyncSession = Depends(get_db)
     detail["logo_data_uri"] = get_logo_data_uri()
     detail["generated_at"] = flow.now()
     html = render_template("gradesheet_document.html", detail)
-    safe = re.sub(r"[^A-Za-z0-9_-]", "-", f"{sheet.offering.course.course_number}-{sheet.gradesheet_type}")
+    suffix = ""
+    if sheet.gradesheet_type == "new":
+        # Several New gradesheets can exist for one course: the first (by creation time) keeps the existing file name, the others are numbered (stable: it never changes
+        # when more sheets are added later).
+        earlier = (await db.execute(select(func.count()).select_from(GradeSheet).where(
+            GradeSheet.offering_id == sheet.offering_id, GradeSheet.gradesheet_type == "new",
+            or_(GradeSheet.created_at < sheet.created_at, and_(GradeSheet.created_at == sheet.created_at, GradeSheet.id < sheet.id))))).scalar_one()
+        suffix = f"-{earlier + 1}" if earlier else ""
+    safe = re.sub(r"[^A-Za-z0-9_-]", "-", f"{sheet.offering.course.course_number}-{sheet.gradesheet_type}{suffix}")
     return await pdf_response(html, f"Gradesheet-{safe}.pdf", "Gradesheet")
 
 
