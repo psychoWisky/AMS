@@ -42,6 +42,7 @@ def compute_entry_outcome(
     theory_pass_marks: Decimal = Decimal("0"),
     practical_pass_marks: Decimal = Decimal("0"),
     is_absent: bool = False,
+    absent_type: str = "unauthorized",
 ) -> dict:
     """Totals + grade for one student's entry.
 
@@ -60,6 +61,13 @@ def compute_entry_outcome(
     """
     comps = list(components)
     max_total = sum((to_decimal(c["max_marks"]) for c in comps), Decimal("0"))
+    if is_absent and absent_type == "authorized":
+        # Authorised absence: no grade ("AB"), not in GPA; the student takes a Make-up gradesheet (BUSINESS_LOGIC.md AZ).
+        return {
+            "theory_total": Decimal("0"), "practical_total": Decimal("0"), "grand_total": Decimal("0"),
+            "max_total": max_total, "marks_percent": None,
+            "grade_letter": "AB", "grade_points": None, "complete": True,
+        }
     if is_absent:
         return {
             "theory_total": Decimal("0"), "practical_total": Decimal("0"), "grand_total": Decimal("0"),

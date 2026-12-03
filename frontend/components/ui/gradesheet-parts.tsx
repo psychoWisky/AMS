@@ -24,7 +24,7 @@ export interface SheetRow {
   department: string | null; semester: string | null; academic_year: string | null;
 }
 // A registered student of the course; `covered_by_new` = already on a New gradesheet (whatever its status), so not available for another New gradesheet.
-export interface CourseStudent { id: string; name: string; roll_no: string | null; covered_by_new?: boolean; new_sheet_id?: string | null; new_sheet_status?: string | null; }
+export interface CourseStudent { id: string; name: string; roll_no: string | null; covered_by_new?: boolean; makeup_eligible?: boolean; repeat_eligible?: boolean; new_sheet_id?: string | null; new_sheet_status?: string | null; }
 export interface OfferingSheets {
   offering: OfferingInfo; can_create: boolean; sheets: SheetRow[];
   students: CourseStudent[];
@@ -37,7 +37,7 @@ export interface EntryRow {
   theory_total: number | null; practical_total: number | null; grand_total: number | null; marks_percent: number | null;
   grade_letter: string | null; grade_points: number | null; complete: boolean;
   attendance_percent: number | null; attendance_band: "red" | "yellow" | "green" | null;
-  is_absent: boolean; remark: string | null;
+  is_absent: boolean; absent_type?: "authorized" | "unauthorized" | null; remark: string | null;
 }
 export interface Signatory {
   id: string; sequence: number; stage_type: string; label: string; status: string; name: string | null;
@@ -58,7 +58,7 @@ export interface GradesheetDetail {
   entries: EntryRow[];
   signatories: Signatories | null;
   instructor_deadline_at: string | null;
-  permissions: { can_edit_data: boolean; can_edit_structure: boolean; can_submit: boolean; can_approve: boolean; can_revert: boolean; acting_as: string | null; awaiting: string | null };
+  permissions: { can_edit_data: boolean; can_edit_structure: boolean; can_submit: boolean; can_delete?: boolean; can_approve: boolean; can_revert: boolean; acting_as: string | null; awaiting: string | null };
 }
 export interface ApprovalCycle { id: string; cycle_number: number; status: string; submitted_at: string | null; instructor_deadline_at: string | null; closed_at: string | null; stages: Signatory[]; }
 

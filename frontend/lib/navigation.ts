@@ -80,6 +80,7 @@ export const NAV: NavItem[] = [
   // Tracking / Result Management are the student's own pages.
   { label: "Gradesheet",      icon: BarChart3,       href: "/grading",      roles: ["faculty","hod",...INCHARGE_ROLES,"dpgs","controller_of_examination"] },
   { label: "Result Compilation", icon: ClipboardCheck, href: "/result-compilation", roles: ["controller_of_examination"] },
+  { label: "Student Results", icon: GraduationCap, href: "/student-results", roles: ["faculty","hod",...INCHARGE_ROLES,"dpgs","controller_of_examination"] },
   { label: "Result Tracking", icon: TrendingUp,      href: "/result-tracking",   roles: ["student"] },
   { label: "Result Management", icon: FileText,      href: "/result-management", roles: ["student"] },
   // Admission/Admit Card hiding task (this revision) — AVFU does not currently

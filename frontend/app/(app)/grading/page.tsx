@@ -3,7 +3,7 @@ import { Suspense, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowLeft, BarChart3, CheckCircle2, Eye, FileText, Loader2, Pencil, Plus, RotateCcw, Save, Send, Users } from "lucide-react";
+import { ArrowLeft, BarChart3, CheckCircle2, Eye, FileText, Loader2, Pencil, Plus, RotateCcw, Save, Send, Trash2, Users } from "lucide-react";
 import { api } from "@/services/api";
 import { useRole } from "@/stores/auth.store";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -239,7 +239,7 @@ function ManageOffering({ offeringId, onBack }: { offeringId: string; onBack: ()
 
 // ── Gradesheet details / data entry / approval ───────────────────────────────
 
-interface Edit { marks: Record<string, string>; attendance: string; remark: string; absent: boolean; su: string }
+interface Edit { marks: Record<string, string>; attendance: string; remark: string; absentType: "" | "authorized" | "unauthorized"; su: string }
 const SU_LABEL: Record<string, string> = { S: "S — Satisfactory", US: "US — Unsatisfactory", I: "I — Incomplete" };
 const parseNum = (v: string): number | null => (v.trim() === "" ? null : Number(v));
 function buildEdits(d: GradesheetDetail): Record<string, Edit> {
@@ -247,7 +247,7 @@ function buildEdits(d: GradesheetDetail): Record<string, Edit> {
   d.entries.forEach((e) => {
     next[e.student_id] = {
       marks: Object.fromEntries(d.structure.components.map((c) => [c.code, e.component_marks[c.code] === null || e.component_marks[c.code] === undefined ? "" : String(e.component_marks[c.code])])),
-      attendance: e.attendance_percent === null ? "" : String(e.attendance_percent), remark: e.remark ?? "", absent: e.is_absent,
+      attendance: e.attendance_percent === null ? "" : String(e.attendance_percent), remark: e.remark ?? "", absentType: e.absent_type ?? (e.is_absent ? "unauthorized" : ""),
       su: e.grade_letter && ["S", "US", "I"].includes(e.grade_letter) ? e.grade_letter : "",
     };
   });
@@ -255,7 +255,8 @@ function buildEdits(d: GradesheetDetail): Record<string, Edit> {
 }
 const fmt = (n: number | null | undefined, d = 2) => (n === null || n === undefined ? "—" : Number.isInteger(n) ? String(n) : n.toFixed(d).replace(/\.?0+$/, ""));
 // BUSINESS_LOGIC.md AX.4 — the grade is the number only, always 3 decimals (8.000, 8.123); no letter. S / US / I (non-credit) keep their letters.
-const gradeText = (letter: string | null, points: number | null) => (points !== null && points !== undefined ? points.toFixed(3) : letter ?? "—");
+// AZ — F (failed / unauthorised absent) and AB (authorised absent) show as letters; they are the only exceptions.
+const gradeText = (letter: string | null, points: number | null) => (letter && ["F", "AB", "S", "US", "I"].includes(letter) ? letter : points !== null && points !== undefined ? points.toFixed(3) : letter ?? "—");
 
 function SheetDetailView({ sheetId }: { sheetId: string }) {
   const router = useRouter();
@@ -266,7 +267,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
   const [showPdf, setShowPdf] = useState(false);
   const [showStructure, setShowStructure] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
-  const [confirm, setConfirm] = useState<"submit" | "approve" | null>(null);
+  const [confirm, setConfirm] = useState<"submit" | "approve" | "delete" | null>(null);
   const [revertOpen, setRevertOpen] = useState(false);
   const [remark, setRemark] = useState("");
 
@@ -305,7 +306,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
         const ed = edits[e.student_id];
         if (su) return { student_id: e.student_id, remark: ed.remark, attendance_percent: parseNum(ed.attendance), su_grade: ed.su || null };
         return {
-          student_id: e.student_id, is_absent: ed.absent, remark: ed.remark, attendance_percent: parseNum(ed.attendance),
+          student_id: e.student_id, absent_type: ed.absentType || null, remark: ed.remark, attendance_percent: parseNum(ed.attendance),
           component_marks: Object.fromEntries(comps.map((c) => [c.code, parseNum(ed.marks[c.code] ?? "")])),
         };
       }),
@@ -322,6 +323,11 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
     mutationFn: () => api.post(`/grading/sheets/${sheetId}/approve`),
     onSuccess: (r) => { toast.success(r.data?.message ?? "Approved."); setConfirm(null); refresh(); },
     onError: (e) => { setConfirm(null); toast.error(apiErrorMessage(e, "Could not approve the gradesheet.")); refresh(); },
+  });
+  const del = useMutation({
+    mutationFn: () => api.delete(`/grading/sheets/${sheetId}`),
+    onSuccess: () => { toast.success("Gradesheet deleted."); qc.invalidateQueries({ queryKey: ["gs-offering"] }); qc.invalidateQueries({ queryKey: ["gs-assigned"] }); router.push(d ? `/grading?offering=${d.offering_id}` : "/grading"); },
+    onError: (e) => { setConfirm(null); toast.error(apiErrorMessage(e, "Could not delete the gradesheet.")); },
   });
   const revert = useMutation({
     mutationFn: () => api.post(`/grading/sheets/${sheetId}/revert`, { remark }),
@@ -376,6 +382,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
           {p.can_edit_structure && <button onClick={() => setShowStructure(true)} className="inline-flex items-center gap-2 px-4 py-2.5 border border-gray-200 rounded-xl font-semibold text-gray-700 hover:bg-gray-50"><Pencil size={16} /> Edit Structure</button>}
           {editable && <button onClick={() => save.mutate()} disabled={save.isPending || !dirty} className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0D6E6E] text-white rounded-xl font-semibold hover:bg-[#0a5858] disabled:opacity-50">{save.isPending ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />} Save Gradesheet</button>}
           {p.can_submit && <button onClick={() => (dirty ? toast.error("Save your changes before submitting.") : setConfirm("submit"))} className="inline-flex items-center gap-2 px-4 py-2.5 bg-indigo-600 text-white rounded-xl font-semibold hover:bg-indigo-700"><Send size={16} /> Submit for Approval</button>}
+          {p.can_delete && <button onClick={() => setConfirm("delete")} className="inline-flex items-center gap-2 px-4 py-2.5 border border-red-300 text-red-700 rounded-xl font-semibold hover:bg-red-50"><Trash2 size={16} /> Delete Draft</button>}
           {p.can_approve && <button onClick={() => setConfirm("approve")} className="inline-flex items-center gap-2 px-4 py-2.5 bg-green-600 text-white rounded-xl font-semibold hover:bg-green-700"><CheckCircle2 size={16} /> Approve</button>}
           {p.can_revert && <button onClick={() => setRevertOpen(true)} className="inline-flex items-center gap-2 px-4 py-2.5 bg-red-600 text-white rounded-xl font-semibold hover:bg-red-700"><RotateCcw size={16} /> Revert</button>}
         </div>
@@ -468,11 +475,11 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
                 if (!ed) return null;
                 const markCell = (c: (typeof comps)[number]) => (
                   <td key={c.code} className={cell}>
-                    {editable ? <input type="number" min={0} max={c.max_marks} step="0.01" value={ed.marks[c.code] ?? ""} disabled={ed.absent} onChange={(ev) => setMark(e.student_id, c.code, ev.target.value)} className={inp} />
+                    {editable ? <input type="number" min={0} max={c.max_marks} step="0.01" value={ed.marks[c.code] ?? ""} disabled={!!ed.absentType} onChange={(ev) => setMark(e.student_id, c.code, ev.target.value)} className={inp} />
                       : e.is_absent ? "AB" : fmt(e.component_marks[c.code])}
                   </td>
                 );
-                const show = (n: number | null | undefined) => (ed.absent || e.is_absent ? "AB" : fmt(n));
+                const show = (n: number | null | undefined) => (ed.absentType || e.is_absent ? "AB" : fmt(n));
                 return (
                   <tr key={e.id} className={i % 2 === 0 ? "bg-white" : "bg-gray-50/60"}>
                     <td className={cell}>{i + 1}</td><td className={`${cell} font-mono`}>{e.student_roll ?? "—"}</td><td className={`${cell} text-left`}>{e.student_name ?? "—"}</td>
@@ -480,7 +487,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
                     {theory.length > 0 && <td className={`${cell} font-semibold`}>{show(editable ? lv?.theory : e.theory_total)}</td>}
                     {practical.map(markCell)}
                     <td className={`${cell} font-semibold`}>{show(editable ? lv?.grand : e.grand_total)}</td>
-                    <td className={cell}>{ed.absent || e.is_absent ? "—" : (editable ? lv?.pct : e.marks_percent) == null ? "—" : (editable ? lv!.pct! : e.marks_percent!).toFixed(2)}</td>
+                    <td className={cell}>{ed.absentType || e.is_absent ? "—" : (editable ? lv?.pct : e.marks_percent) == null ? "—" : (editable ? lv!.pct! : e.marks_percent!).toFixed(2)}</td>
                     <td className={`${cell} font-bold ${e.grade_letter === "F" ? "text-red-600" : "text-[#0D6E6E]"}`}>{gradeText(e.grade_letter, e.grade_points)}</td>
                     <td className={cell}>
                       {editable ? <input type="number" min={0} max={100} step="0.01" value={ed.attendance} onChange={(ev) => setEdit(e.student_id, { attendance: ev.target.value })} className={inp} />
@@ -489,7 +496,10 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
                     <td className={`${cell} text-left`}>
                       {editable ? <input value={ed.remark} onChange={(ev) => setEdit(e.student_id, { remark: ev.target.value })} className="w-40 border border-gray-200 rounded-md px-2 py-1 focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" /> : (e.remark ?? "")}
                     </td>
-                    {editable && <td className={cell}><input type="checkbox" checked={ed.absent} onChange={(ev) => setEdit(e.student_id, { absent: ev.target.checked })} /></td>}
+                    {editable && <td className={cell}>
+                      <select value={ed.absentType} onChange={(ev) => setEdit(e.student_id, { absentType: ev.target.value as Edit["absentType"] })} className="border border-gray-200 rounded-md px-1.5 py-1 text-sm">
+                        <option value="">Present</option><option value="authorized">Authorised absent</option><option value="unauthorized">Unauthorised absent</option>
+                      </select></td>}
                   </tr>
                 );
               })}
@@ -497,7 +507,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
           </table>
         </div>
         )}
-        <p className="text-xs text-gray-500 mt-2">Attendance: below 75% red · 75%–85% yellow · above 85% green. AB = absent. Grades are calculated by the server when you save.</p>
+        <p className="text-xs text-gray-500 mt-2">Attendance: below 75% red · 75%–85% yellow · above 85% green. AB = authorised absent (Make up gradesheet); F = failed or unauthorised absent (Repeat gradesheet). Grades are calculated by the server when you save.</p>
       </div>
 
       <div className="bg-white rounded-2xl border border-gray-200 p-5 mb-5">
@@ -513,6 +523,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
           onClose={() => setShowStructure(false)} onSaved={() => { setShowStructure(false); refresh(); }} />
       )}
       {confirm === "submit" && <ConfirmDialog title="Submit for approval?" message="Submitting signs the gradesheet as its preparer and locks it for editing until it is approved or reverted." confirmLabel="Submit" confirmClassName="bg-indigo-600 hover:bg-indigo-700 text-white" onConfirm={() => submit.mutate()} onCancel={() => setConfirm(null)} />}
+      {confirm === "delete" && <ConfirmDialog title="Delete this draft?" message="The draft gradesheet and everything entered in it will be removed. Its students become available for another gradesheet." confirmLabel="Delete" confirmClassName="bg-red-600 hover:bg-red-700 text-white" onConfirm={() => del.mutate()} onCancel={() => setConfirm(null)} />}
       {confirm === "approve" && <ConfirmDialog title="Approve this gradesheet?" message={`Approving records your signature${p.acting_as ? ` as ${p.acting_as}` : ""} with the current date and time.`} confirmLabel="Approve" confirmClassName="bg-green-600 hover:bg-green-700 text-white" onConfirm={() => approve.mutate()} onCancel={() => setConfirm(null)} />}
       {revertOpen && (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">

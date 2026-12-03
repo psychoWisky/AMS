@@ -295,6 +295,7 @@ class StudentSemesterResult(Base):
     student: Mapped["User"] = relationship("User", foreign_keys=[student_id])
     courses: Mapped[list["StudentSemesterResultCourse"]] = relationship(
         "StudentSemesterResultCourse", back_populates="result", cascade="all, delete-orphan", order_by="StudentSemesterResultCourse.sort_order",
+        lazy="selectin",   # the "WH" (withheld) check reads every course line wherever a result is listed
     )
 
 

@@ -21,14 +21,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.dependencies import get_current_user, require_roles, student_user_clause
 from app.core.document_render import pdf_response, render_template
 from app.core.grading_calc import compute_gpa, format_gpa
-from app.core.result_service import cgpa_for, ordered_results
+from app.core.result_service import OUTSTANDING_GRADES, cgpa_for, cgpa_text, gpa_text, is_withheld, ordered_results
 from app.core.student_scope import (
     resolve_student_department_id, INCHARGE_SCOPE_ROLES, incharge_scopes_held,
     incharge_can_access_program, resolve_student_program,
@@ -201,7 +201,7 @@ async def _result_detail(db: AsyncSession, r: StudentSemesterResult) -> dict:
         "progression_note": _PROGRESSION_NOTE,
         "courses": [_course_dict(c) for c in courses],
         "totals": {"credits": _f(r.total_credits), "grade_points": _f(r.total_grade_points), "credit_points": _f(r.total_credit_points)},
-        "gpa": format_gpa(r.gpa), "cgpa": format_gpa(cgpa), "cgpa_applicable": cgpa is not None,
+        "gpa": gpa_text(r), "cgpa": cgpa_text(ordered, r.id), "cgpa_applicable": cgpa is not None or is_withheld(r), "withheld": is_withheld(r),
         "compiled_at": _iso(r.compiled_at), "published_at": _iso(r.published_at),
     }
 
@@ -211,7 +211,7 @@ def _list_row(r: StudentSemesterResult) -> dict:
         "id": str(r.id), "degree": r.degree_name, "semester": r.semester_name, "semester_id": str(r.semester_id),
         "academic_year": r.academic_year, "result_status": r.result_status,
         "result_status_label": _RESULT_LABEL.get(r.result_status, r.result_status), "status": r.status,
-        "gpa": format_gpa(r.gpa), "published_at": _iso(r.published_at),
+        "gpa": gpa_text(r), "published_at": _iso(r.published_at),
     }
 
 
@@ -276,6 +276,29 @@ async def my_results(
     return [_list_row(r) for r in rows]
 
 
+@router.get("/students")
+async def search_students(
+    q: Optional[str] = None, db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_roles(UserRole.FACULTY, UserRole.HOD, *INCHARGE_SCOPE_ROLES, UserRole.DPGS, _COE, UserRole.SUPER_ADMIN)),
+):
+    """Student Results screen (BUSINESS_LOGIC.md AZ): the students the caller may look up — Major Advisor: their own students; HOD: department;
+    I/C: scope; DPGS / CoE: all — by name, e-mail or roll number. Results themselves are read through the existing per-student scope check."""
+    from app.api.v1.endpoints.students import _conditions
+    if user.active_role == UserRole.FACULTY:
+        mine = (select(AdvisoryCommittee.student_id).join(CommitteeMember, CommitteeMember.committee_id == AdvisoryCommittee.id)
+                .where(CommitteeMember.faculty_id == user.id, CommitteeMember.role == "major_advisor", CommitteeMember.accepted == True))  # noqa: E712
+        conditions = [student_user_clause(), User.id.in_(mine)]
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            conditions.append(or_(func.concat_ws(" ", User.first_name, User.middle_name, User.last_name).ilike(like), User.email.ilike(like), User.student_roll.ilike(like)))
+    else:
+        conditions = await _conditions(user, db, q=q)
+    rows = (await db.execute(select(User).options(selectinload(User.program), selectinload(User.department)).where(*conditions)
+                             .order_by(User.student_roll.asc().nulls_last(), User.first_name).limit(30))).scalars().all()
+    return [{"id": str(u.id), "name": u.full_name, "roll_no": u.student_roll, "programme": u.program.name if u.program else None,
+             "department": u.department.name if u.department else None} for u in rows]
+
+
 @router.get("/student/{student_id}")
 async def student_results(student_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     """A student's results for authorized viewers (the student, their HOD/Major
@@ -331,7 +354,7 @@ async def coe_semester_students(semester_id: UUID, db: AsyncSession = Depends(ge
             "student_id": str(sid), "name": s["student"].full_name, "roll_no": s["student"].student_roll,
             "courses_total": s["total"], "courses_finalized": s["done"], "pending_courses": sorted(s["pending"]),
             "ready": s["total"] > 0 and s["done"] == s["total"],
-            "result": {"id": str(r.id), "status": r.status, "result_status": r.result_status, "gpa": format_gpa(r.gpa)} if r else None,
+            "result": {"id": str(r.id), "status": r.status, "result_status": r.result_status, "gpa": gpa_text(r)} if r else None,
         })
     out.sort(key=lambda x: (x["roll_no"] or "", x["name"] or ""))
     return out
@@ -363,7 +386,7 @@ async def _compile_one(db: AsyncSession, coe_id: UUID, semester: Semester, stude
         .where(StudentSemesterResult.student_id == student_id, StudentSemesterResult.semester_id == semester.id)
         .with_for_update().execution_options(populate_existing=True)
     )).scalar_one_or_none()
-    if existing and existing.status == "published":
+    if existing and existing.status == "published" and not is_withheld(existing):
         raise HTTPException(409, "This result is already published and cannot be recompiled (reopening rules are pending AVFU confirmation).")
 
     lines, total_credits, total_gp, total_cp = [], Decimal("0"), Decimal("0"), Decimal("0")
@@ -373,7 +396,7 @@ async def _compile_one(db: AsyncSession, coe_id: UUID, semester: Semester, stude
         credits = Decimal(course.total_credits)
         gp = Decimal(str(entry.grade_points)) if entry.grade_points is not None else Decimal("0")
         cp = gp * credits
-        if entry.grade_letter not in ("S", "US", "I"):   # BUSINESS_LOGIC.md AX.3 — S / US / I never count in GPA
+        if entry.grade_letter not in ("S", "US", "I", "AB"):   # BUSINESS_LOGIC.md AX.3 — S / US / I (and AB) never count in GPA
             total_credits += credits; total_gp += gp; total_cp += cp
         lines.append(StudentSemesterResultCourse(
             offering_id=e.offering_id, course_id=course.id, gradesheet_id=sheet.id, entry_id=entry.id,
@@ -392,7 +415,8 @@ async def _compile_one(db: AsyncSession, coe_id: UUID, semester: Semester, stude
         degree_name=student.program.name if student.program else None,
         semester_name=semester.name, academic_year=cal.academic_year if cal else None, calendar_id=semester.calendar_id,
         exam_label=f"{exam_date.strftime('%B %Y')} Examination" if exam_date else None,
-        result_status=result_status, status="compiled", gpa=compute_gpa(total_cp, total_credits),
+        result_status=result_status, status="compiled",
+        gpa=None if any(l.grade_letter in OUTSTANDING_GRADES for l in lines) else compute_gpa(total_cp, total_credits),   # AZ — WH while anything is outstanding
         total_credits=total_credits, total_grade_points=total_gp, total_credit_points=total_cp,
         compiled_by=coe_id, compiled_at=datetime.now(timezone.utc),
     )
@@ -429,7 +453,7 @@ async def coe_compile(body: CompileIn, db: AsyncSession = Depends(get_db), user:
         try:
             r = await _compile_one(db, coe_id, await _semester(), item.student_id, item.result_status)
             await db.commit()
-            compiled.append({"student_id": str(item.student_id), "result_id": str(r.id), "result_status": r.result_status, "gpa": format_gpa(r.gpa), "version": r.version})
+            compiled.append({"student_id": str(item.student_id), "result_id": str(r.id), "result_status": r.result_status, "gpa": gpa_text(r), "version": r.version})
         except HTTPException as exc:
             await db.rollback()
             errors.append({"student_id": str(item.student_id), "detail": exc.detail})

@@ -16,7 +16,7 @@ from uuid import UUID
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.grading_calc import compute_cgpa
+from app.core.grading_calc import compute_cgpa, format_gpa
 from app.models.academic import Semester
 from app.models.grading import StudentSemesterResult
 
@@ -41,3 +41,24 @@ def cgpa_for(results: list[StudentSemesterResult], result_id: UUID) -> Optional[
         return None
     upto = results[: ids.index(result_id) + 1]
     return compute_cgpa([r.gpa for r in upto])
+
+
+# BUSINESS_LOGIC.md AZ — a student with any course still AB / F / I / US (waiting for a Make-up or Repeat gradesheet) has no GPA/CGPA: "WH" (withheld)
+# until every course is cleared; the CoE then recompiles and the numbers appear.
+OUTSTANDING_GRADES = ("AB", "F", "I", "US")
+WITHHELD = "WH"
+
+
+def is_withheld(r: StudentSemesterResult) -> bool:
+    return any(c.grade_letter in OUTSTANDING_GRADES for c in r.courses)
+
+
+def gpa_text(r: StudentSemesterResult) -> Optional[str]:
+    return WITHHELD if is_withheld(r) else format_gpa(r.gpa)
+
+
+def cgpa_text(results: list[StudentSemesterResult], result_id: UUID) -> Optional[str]:
+    ids = [r.id for r in results]
+    if result_id in ids and any(is_withheld(r) for r in results[: ids.index(result_id) + 1]):
+        return WITHHELD
+    return format_gpa(cgpa_for(results, result_id))

@@ -36,7 +36,7 @@ from app.core import gradesheet_flow as flow
 from app.core.document_render import pdf_response, render_template
 from app.core.dependencies import get_current_user, require_roles
 from app.core.grading_calc import attendance_band, compute_entry_outcome, format_gpa, round2
-from app.core.result_service import cgpa_for, ordered_results
+from app.core.result_service import cgpa_text, gpa_text, ordered_results
 from app.core.student_scope import (
     resolve_student_department_id, INCHARGE_SCOPE_ROLES, incharge_scopes_held, incharge_can_access_program,
     resolve_student_program, programme_group,
@@ -124,6 +124,7 @@ class EntryIn(BaseModel):
     attendance_percent: Optional[Decimal] = None
     remark: Optional[str] = None
     is_absent: bool = False
+    absent_type: Optional[str] = None   # "authorized" (AB, Make-up sheet) / "unauthorized" (F, Repeat sheet) / None = present
     su_grade: Optional[str] = None   # AX.3 — non-credit courses: "S" / "US" / "I" (no marks)
 
 
@@ -423,6 +424,13 @@ def _is_su_sheet(sheet: GradeSheet) -> bool:
     return bool(course and course.credit_type == "non_credit" and not sheet.components)
 
 
+def _absent_type(entry: GradeEntry) -> Optional[str]:
+    """An absent entry is authorised when it carries the "AB" marker in `grade_letter` (no schema change), otherwise unauthorised."""
+    if not entry.is_absent:
+        return None
+    return "authorized" if entry.grade_letter == "AB" else "unauthorized"
+
+
 def _outcome_for(sheet: GradeSheet, entry: GradeEntry) -> dict:
     if _is_su_sheet(sheet):
         letter = entry.grade_letter if entry.grade_letter in SU_GRADES else None
@@ -434,7 +442,7 @@ def _outcome_for(sheet: GradeSheet, entry: GradeEntry) -> dict:
     marks = {by_id[m.component_id]: m.marks for m in entry.marks if m.component_id in by_id}
     return compute_entry_outcome(
         comps, marks, theory_pass_marks=sheet.theory_pass_marks, practical_pass_marks=sheet.practical_pass_marks,
-        is_absent=entry.is_absent,
+        is_absent=entry.is_absent, absent_type=_absent_type(entry) or "unauthorized",
     )
 
 
@@ -508,7 +516,7 @@ def _entry_dict(sheet: GradeSheet, e: GradeEntry) -> dict:
         "grand_total": _num(out["grand_total"]), "marks_percent": _num(out["marks_percent"]),
         "grade_letter": out["grade_letter"], "grade_points": out["grade_points"], "complete": out["complete"],
         "attendance_percent": _num(e.attendance_percent), "attendance_band": attendance_band(e.attendance_percent),
-        "is_absent": e.is_absent, "remark": e.remarks,
+        "is_absent": e.is_absent, "absent_type": _absent_type(e), "remark": e.remarks,
     }
 
 
@@ -564,6 +572,7 @@ async def _permissions(db: AsyncSession, sheet: GradeSheet, user: User, access: 
         "can_edit_data": bool(is_instructor and _can_edit_data(sheet, user)),
         "can_edit_structure": bool(is_creator and editable and not _is_su_sheet(sheet)),
         "can_submit": bool(is_creator and editable),
+        "can_delete": bool(is_creator and sheet.status == "draft" and not sheet.cycles),   # AZ — a draft only; never once submitted
         "can_approve": stage is not None,
         "can_revert": stage is not None,
         "acting_as": flow.STAGE_LABELS[stage.stage_type] if stage else None,
@@ -639,6 +648,19 @@ async def assigned_courses(
     return rows
 
 
+# BUSINESS_LOGIC.md AZ — who may be put on a Make-up / Repeat gradesheet, from the student's LATEST finalized (CoE-approved) result in this offering.
+MAKEUP_GRADES = ("AB", "US")    # authorised absent, or Unsatisfactory (re-exam)
+REPEAT_GRADES = ("F", "I")      # failed / unauthorised absent, or Incomplete
+
+
+async def _latest_grades(db: AsyncSession, offering_id: UUID) -> dict:
+    rows = (await db.execute(
+        select(GradeEntry.student_id, GradeEntry.grade_letter).join(GradeSheet, GradeSheet.id == GradeEntry.sheet_id)
+        .where(GradeSheet.offering_id == offering_id, GradeSheet.status == "approved", GradeEntry.grade_letter.is_not(None))
+        .order_by(GradeSheet.finalized_at.asc(), GradeSheet.created_at.asc()))).all()
+    return {sid: letter for sid, letter in rows}
+
+
 async def _new_sheet_coverage(db: AsyncSession, offering_id: UUID) -> dict:
     """student_id -> (sheet_id, sheet status) for every student who is on a NEW gradesheet of this offering. A student on a New gradesheet is COVERED whatever
     that sheet's status (draft, pending, approved or reverted): reverting a sheet does not release its students for another New gradesheet."""
@@ -669,9 +691,10 @@ async def sheets_for_offering(offering_id: UUID, db: AsyncSession = Depends(get_
         sheets = [s for s in sheets if s.cycles]
     students = []
     covered = await _new_sheet_coverage(db, offering_id)
+    latest = await _latest_grades(db, offering_id) if access == "instructor" else {}
     if access == "instructor":
         # `new_sheet_id` / `new_sheet_status` / `covered_by_new` tell the teacher who is already on a New gradesheet (and which one); existing keys are unchanged.
-        students = [{"id": str(u.id), "name": u.full_name, "roll_no": u.student_roll, "covered_by_new": u.id in covered,
+        students = [{"id": str(u.id), "name": u.full_name, "roll_no": u.student_roll, "covered_by_new": u.id in covered, "makeup_eligible": latest.get(u.id) in MAKEUP_GRADES, "repeat_eligible": latest.get(u.id) in REPEAT_GRADES,
                      "new_sheet_id": str(covered[u.id][0]) if u.id in covered else None, "new_sheet_status": covered[u.id][1] if u.id in covered else None}
                     for u in (await db.execute(
             select(User).join(StudentEnrollment, StudentEnrollment.student_id == User.id)
@@ -722,6 +745,16 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
     covered = await _new_sheet_coverage(db, offering.id) if is_new else {}
     if is_new and enrollments and all(e.student_id in covered for e in enrollments):
         raise HTTPException(409, "Every registered student already has a New gradesheet for this course. Use Repeat / Revised / Make up for further sheets.")
+    if body.gradesheet_type in ("make_up", "repeat"):
+        latest = await _latest_grades(db, offering.id)
+        ok_grades = MAKEUP_GRADES if body.gradesheet_type == "make_up" else REPEAT_GRADES
+        eligible = {sid for sid, letter in latest.items() if letter in ok_grades}
+        if body.student_ids is not None and any(sid not in eligible for sid in body.student_ids):
+            raise HTTPException(400, "Only " + ("authorised-absent (AB) or Unsatisfactory (US)" if body.gradesheet_type == "make_up" else "failed (F), unauthorised-absent or Incomplete (I)")
+                                + " students of the finalized gradesheet can be put on this gradesheet.")
+        enrollments = [e for e in enrollments if e.student_id in eligible]
+        if not enrollments:
+            raise HTTPException(400, "No student of this course is eligible for a " + ("Make up" if body.gradesheet_type == "make_up" else "Repeat") + " gradesheet.")
     if body.student_ids is not None:
         allowed = {e.student_id for e in enrollments}
         if any(sid not in allowed for sid in body.student_ids):
@@ -849,6 +882,10 @@ async def save_entries(sheet_id: UUID, body: EntriesIn, db: AsyncSession = Depen
         await _authorize_entry(db, sheet.offering, item.student_id, user)
         if su and (item.component_marks or ("is_absent" in item.model_fields_set and item.is_absent)):
             raise HTTPException(400, "A non-credit course is graded S / US / I only — no marks or absence.")
+        if su and item.absent_type is not None:
+            raise HTTPException(400, "A non-credit course is graded S / US / I only — no marks or absence.")
+        if item.absent_type not in (None, "authorized", "unauthorized"):
+            raise HTTPException(400, "Absent type must be 'authorized' or 'unauthorized'.")
         if su and item.su_grade not in (None, *SU_GRADES):
             raise HTTPException(400, "The grade must be S (Satisfactory), US (Unsatisfactory) or I (Incomplete).")
         if not su and item.su_grade is not None:
@@ -877,8 +914,10 @@ async def save_entries(sheet_id: UUID, body: EntriesIn, db: AsyncSession = Depen
             entry.attendance_percent = round2(item.attendance_percent) if item.attendance_percent is not None else None
         if "remark" in provided:
             entry.remarks = (item.remark or "").strip() or None
-        if "is_absent" in provided:
-            entry.is_absent = item.is_absent
+        if "absent_type" in provided or "is_absent" in provided:
+            kind = item.absent_type if "absent_type" in provided else (_absent_type(entry) or "unauthorized") if item.is_absent else None
+            entry.is_absent = kind is not None
+            entry.grade_letter = "AB" if kind == "authorized" else None   # recomputed below: F (unauthorised) or the marks grade
         if su and "su_grade" in provided:
             entry.grade_letter, entry.grade_points = item.su_grade, None
         entry.updated_by = user.id
@@ -988,6 +1027,19 @@ async def revert_sheet(sheet_id: UUID, body: RevertIn, request: Request, db: Asy
     sheet.is_locked = False
     await db.commit()
     return {"message": "Gradesheet reverted to the creating instructor.", "status": sheet.status}
+
+
+@router.delete("/sheets/{sheet_id}")
+async def delete_sheet(sheet_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.FACULTY))):
+    """BUSINESS_LOGIC.md AZ — only the creator, and only while the gradesheet is still a never-submitted draft."""
+    sheet = await _load_sheet(db, sheet_id)
+    if not sheet or await _authorize_view(db, sheet, user) != "instructor" or sheet.created_by != user.id:
+        raise _not_found()
+    if sheet.status != "draft" or sheet.cycles:
+        raise HTTPException(409, "Only a draft gradesheet can be deleted.")
+    await db.delete(sheet)
+    await db.commit()
+    return {"message": "Gradesheet deleted."}
 
 
 @router.get("/sheets/{sheet_id}/approvals")
@@ -1182,8 +1234,8 @@ async def student_gpa(student_id: UUID, db: AsyncSession = Depends(get_db), user
         rows.append({
             "result_id": str(r.id), "semester_id": str(r.semester_id),
             "semester_name": r.semester_name or (sems[r.semester_id].name if r.semester_id in sems else None), "academic_year": r.academic_year,
-            "sgpa": format_gpa(r.gpa), "credits": float(r.total_credits),
-            "cgpa": format_gpa(cgpa_for(results, r.id)), "result_status": r.result_status,
+            "sgpa": gpa_text(r), "credits": float(r.total_credits),
+            "cgpa": cgpa_text(results, r.id), "result_status": r.result_status,
         })
     latest = rows[-1] if rows else None
     return {"student_id": str(student_id), "cgpa": latest["cgpa"] if latest else None, "cgpa_applicable": bool(latest and latest["cgpa"]), "semesters": rows}

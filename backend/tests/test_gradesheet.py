@@ -429,16 +429,36 @@ async def t_create_new_gradesheet_with_configured_components():
     assert d["permissions"]["can_submit"] and d["permissions"]["can_edit_data"] and not d["permissions"]["can_approve"]
 
 
+import contextlib
+import app.api.v1.endpoints.grading as _gr
+
+
+@contextlib.contextmanager
+def _latest_as(letter, *keys):
+    """AZ — Make up / Repeat take only students whose latest FINALIZED grade is AB/US or F/I. These older tests only exercise creation, so they pretend `keys`
+    (student keys) already hold `letter` on a finalized sheet; the real eligibility rules have their own test (t_makeup_repeat_eligibility_...)."""
+    real = _gr._latest_grades
+
+    async def fake(db, offering_id):
+        return {U[k]: letter for k in keys}
+    _gr._latest_grades = fake
+    try:
+        yield
+    finally:
+        _gr._latest_grades = real
+
+
 async def t_all_gradesheet_types_stored_explicitly_and_related():
     r = await _create(TOK["fac_a"], "o1")
     assert r.status_code == 409, r.text                                       # exactly one NEW sheet per course
     r = await _create(TOK["fac_a"], "o1", gtype="new", **_structure(), related_sheet_id=SHEET["o1_new"])
     assert r.status_code in (400, 409), r.text
     for gtype in ("repeat", "revised", "make_up"):
-        r = await _call("POST", "/grading/sheets", TOK["fac_a"], json={
-            "offering_id": str(OFF["o1"]), "gradesheet_type": gtype, "related_sheet_id": SHEET["o1_new"], **_theory_only(),
-            "student_ids": [str(U["s3"])],
-        })
+        with _latest_as("AB" if gtype == "make_up" else "F", "s3"):
+            r = await _call("POST", "/grading/sheets", TOK["fac_a"], json={
+                "offering_id": str(OFF["o1"]), "gradesheet_type": gtype, "related_sheet_id": SHEET["o1_new"], **_theory_only(),
+                "student_ids": [str(U["s3"])],
+            })
         assert r.status_code == 201, (gtype, r.text)
         SHEET[f"o1_{gtype}"] = r.json()["id"]
         d = await _detail(TOK["fac_a"], r.json()["id"])
@@ -446,7 +466,8 @@ async def t_all_gradesheet_types_stored_explicitly_and_related():
         assert [e["student_id"] for e in d["entries"]] == [str(U["s3"])], "student subset honoured"
     r = await _call("POST", "/grading/sheets", TOK["fac_a"], json={"offering_id": str(OFF["o1"]), "gradesheet_type": "revised", "related_sheet_id": str(uuid.uuid4()), **_theory_only()})
     assert r.status_code == 400, r.text                                       # related sheet must exist for this offering
-    r = await _call("POST", "/grading/sheets", TOK["fac_a"], json={"offering_id": str(OFF["o1"]), "gradesheet_type": "repeat", **_theory_only(), "student_ids": [str(U["s_other"])]})
+    with _latest_as("F", "s3"):
+        r = await _call("POST", "/grading/sheets", TOK["fac_a"], json={"offering_id": str(OFF["o1"]), "gradesheet_type": "repeat", **_theory_only(), "student_ids": [str(U["s_other"])]})
     assert r.status_code == 400, r.text                                       # student not registered for this course
     lst = (await _call("GET", f"/grading/offering/{OFF['o1']}/sheets", TOK["fac_a"])).json()
     assert {s["gradesheet_type"] for s in lst["sheets"]} == {"new", "repeat", "revised", "make_up"}, lst
@@ -524,6 +545,71 @@ async def t_absent_student_gets_grade_f():
     assert r.status_code == 200, r.text
     e = (await _detail(TOK["fac_a"], sid))["entries"][0]
     assert e["is_absent"] and e["grade_letter"] == "F" and e["grade_points"] == 0.0 and e["attendance_band"] == "red", e
+
+
+async def t_absent_types_ab_and_f():
+    """AZ — Absent is a choice: authorised -> AB (no grade, not in GPA); unauthorised -> F; back to present -> graded from marks."""
+    sid = SHEET["o1_repeat"]
+
+    async def put(**kw):
+        r = await _call("PUT", f"/grading/sheets/{sid}/entries", TOK["fac_a"], json={"entries": [{"student_id": str(U["s3"]), "component_marks": {}, **kw}]})
+        return r, (await _detail(TOK["fac_a"], sid))["entries"][0]
+    r, e = await put(absent_type="authorized")
+    assert r.status_code == 200 and e["is_absent"] and e["absent_type"] == "authorized" and e["grade_letter"] == "AB" and e["grade_points"] is None, e
+    r, e = await put(absent_type="unauthorized")
+    assert e["absent_type"] == "unauthorized" and e["grade_letter"] == "F" and e["grade_points"] == 0.0, e
+    r, e = await put(absent_type="authorized")
+    r, e = await put(is_absent=True)                                                      # legacy flag keeps an authorised absence authorised
+    assert e["absent_type"] == "authorized" and e["grade_letter"] == "AB", e
+    r, e = await put(absent_type=None)
+    assert e["is_absent"] is False and e["absent_type"] is None and e["grade_letter"] is None, e
+    assert (await put(absent_type="maybe"))[0].status_code == 400
+    await put(absent_type="unauthorized")                                                 # leave it as before for the following tests
+
+
+async def t_makeup_repeat_eligibility_and_delete_draft():
+    """AZ — Make up: only AB / US students; Repeat: only F / I students; a draft (and only a draft) can be deleted by its creator."""
+    body = lambda t: {"offering_id": str(OFF["o1"]), "gradesheet_type": t, **_theory_only(), "student_ids": [str(U["s3"])]}  # noqa: E731
+    with _latest_as("AB", "s3"):
+        v = (await _call("GET", f"/grading/offering/{OFF['o1']}/sheets", TOK["fac_a"])).json()
+        f = {x["id"]: x for x in v["students"]}[str(U["s3"])]
+        assert f["makeup_eligible"] is True and f["repeat_eligible"] is False, f
+        r = await _call("POST", "/grading/sheets", TOK["fac_a"], json=body("repeat"))
+        assert r.status_code == 400, ("an AB student is not a Repeat student", r.text)
+        r = await _call("POST", "/grading/sheets", TOK["fac_a"], json=body("make_up"))
+        assert r.status_code == 201, r.text
+        mid = r.json()["id"]
+    with _latest_as("F", "s3"):
+        assert (await _call("POST", "/grading/sheets", TOK["fac_a"], json=body("make_up"))).status_code == 400
+        r = await _call("POST", "/grading/sheets", TOK["fac_a"], json=body("repeat"))
+        assert r.status_code == 201, r.text
+        rid = r.json()["id"]
+    with _latest_as("F"):
+        r = await _call("POST", "/grading/sheets", TOK["fac_a"], json={k: v for k, v in body("repeat").items() if k != "student_ids"})
+        assert r.status_code == 400, ("nobody eligible", r.text)
+    # delete: draft only, creator only
+    assert (await _detail(TOK["fac_a"], mid))["permissions"]["can_delete"] is True
+    assert (await _call("DELETE", f"/grading/sheets/{mid}", TOK["hod1"])).status_code == 403
+    assert (await _call("DELETE", f"/grading/sheets/{mid}", TOK["fac_a"])).status_code == 200
+    assert (await _call("GET", f"/grading/sheets/{mid}", TOK["fac_a"])).status_code == 404
+    assert (await _call("DELETE", f"/grading/sheets/{mid}", TOK["fac_a"])).status_code == 404
+    assert (await _call("DELETE", f"/grading/sheets/{rid}", TOK["fac_a"])).status_code == 200
+
+
+async def t_withheld_gpa_and_cgpa():
+    """AZ — any AB / F / I / US course -> GPA and CGPA show WH; cleared -> numbers."""
+    from types import SimpleNamespace as N
+    from app.core.result_service import cgpa_text, gpa_text, is_withheld
+    mk = lambda gpa, *letters: N(id=uuid.uuid4(), gpa=Decimal(gpa), courses=[N(grade_letter=x) for x in letters])  # noqa: E731
+    first, second, third = mk("8.0", "A"), mk("7.0", "F", "A"), mk("9.0", "A")
+    assert not is_withheld(first) and gpa_text(first) == "8.000" and gpa_text(second) == "WH"
+    ordered = [first, second, third]
+    assert cgpa_text(ordered, first.id) is None and cgpa_text(ordered, second.id) == "WH"
+    assert cgpa_text(ordered, third.id) == "WH", "an earlier outstanding semester withholds the CGPA too"
+    second.courses = [N(grade_letter="A")]
+    assert gpa_text(second) == "7.000" and cgpa_text(ordered, third.id) == "8.000"
+    for letter in ("AB", "I", "US"):
+        assert is_withheld(mk("5", letter))
 
 
 async def t_structure_update_rules():
@@ -781,8 +867,9 @@ async def _finalize_rest(sid):
 
 async def t_deadline_sweeper_is_idempotent_and_server_authoritative():
     """Sweeper path (worker) — and proof the client cannot influence the deadline."""
-    r = await _call("POST", "/grading/sheets", TOK["fac_a"], json={"offering_id": str(OFF["o2"]), "gradesheet_type": "repeat", "related_sheet_id": SHEET["o2_new"], **_theory_only(), "student_ids": [str(U["s2"])],
-                                                                    "instructor_deadline_at": "2000-01-01T00:00:00Z", "now": "2999-01-01T00:00:00Z"})
+    with _latest_as("F", "s2"):
+        r = await _call("POST", "/grading/sheets", TOK["fac_a"], json={"offering_id": str(OFF["o2"]), "gradesheet_type": "repeat", "related_sheet_id": SHEET["o2_new"], **_theory_only(), "student_ids": [str(U["s2"])],
+                                                                        "instructor_deadline_at": "2000-01-01T00:00:00Z", "now": "2999-01-01T00:00:00Z"})
     assert r.status_code == 201, r.text
     sid = r.json()["id"]
     await _call("PUT", f"/grading/sheets/{sid}/entries", TOK["fac_a"], json={"entries": [_entry("s2", {"first_test": 12, "end_term": 60}, attendance=81)]})
@@ -803,6 +890,8 @@ async def t_deadline_sweeper_is_idempotent_and_server_authoritative():
     finally:
         _restore_now()
     SHEET["o2_repeat"] = sid
+    assert (await _detail(TOK["fac_a"], sid))["permissions"]["can_delete"] is False, "AZ — a submitted sheet has no delete option"
+    assert (await _call("DELETE", f"/grading/sheets/{sid}", TOK["fac_a"])).status_code == 409
 
 
 # ── CoE compilation / results ────────────────────────────────────────────────
@@ -1179,13 +1268,17 @@ async def t_draft_pending_approved_and_reverted_all_count_as_covered_and_revert_
 
 async def t_other_gradesheet_types_still_take_any_registered_student():
     base = await _new_sheet_count("o_part")
+    pk = ("p1", "p2", "p3", "p4", "p5")
     for gtype in ("repeat", "revised", "make_up"):
-        r = await _new_for(TOK["fac_p"], "o_part", ["p3"], gtype=gtype)                       # p3 is covered by a New sheet: Repeat / Revised / Make up are not restricted
+        with _latest_as("AB" if gtype == "make_up" else "F", *pk):
+            r = await _new_for(TOK["fac_p"], "o_part", ["p3"], gtype=gtype)                   # p3 is covered by a New sheet: not restricted by that
         assert r.status_code == 201, (gtype, r.text)
         assert await _entry_ids(TOK["fac_p"], r.json()["id"]) == [str(U["p3"])]
-    r = await _new_for(TOK["fac_p"], "o_part", None, gtype="repeat")                         # no list: everyone, as before
+    with _latest_as("F", *pk):
+        r = await _new_for(TOK["fac_p"], "o_part", None, gtype="repeat")                     # no list: every eligible student
     assert r.status_code == 201 and len(await _entry_ids(TOK["fac_p"], r.json()["id"])) == 5, r.text
-    assert (await _new_for(TOK["fac_p"], "o_part", [], gtype="make_up")).status_code == 400
+    with _latest_as("AB", *pk):
+        assert (await _new_for(TOK["fac_p"], "o_part", [], gtype="make_up")).status_code == 400
     assert (await _new_for(TOK["fac_p"], "o_part", ["s_other"], gtype="revised")).status_code == 400
     assert await _new_sheet_count("o_part") == base, "none of them was a New sheet"
 
@@ -1294,6 +1387,9 @@ async def main() -> None:
             "Entry validation: max marks, negatives, unknown component, attendance range, atomic batch": t_entry_validation,
             "Only the creating instructor enters data (co-instructors/outsiders cannot)": t_only_the_creator_enters_data,
             "Absent student gets F": t_absent_student_gets_grade_f,
+            "ABSENT dropdown: authorised -> AB (no grade), unauthorised -> F (AZ)": t_absent_types_ab_and_f,
+            "MAKE UP / REPEAT eligibility (AB,US / F,I) + delete a draft only (AZ)": t_makeup_repeat_eligibility_and_delete_draft,
+            "WH: GPA and CGPA withheld while a course is AB / F / I / US (AZ)": t_withheld_gpa_and_cgpa,
             "Structure update rules (existing marks guard)": t_structure_update_rules,
             "Submit requires complete marks and the creator": t_submit_requires_complete_marks,
             "Submit: creator signs, other instructor stage + 24h deadline opened, sheet locked": t_submit_signs_creator_and_opens_instructor_stage,

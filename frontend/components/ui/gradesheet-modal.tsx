@@ -40,13 +40,17 @@ export function GradesheetStructureModal({ mode, offering, students = [], sheets
   const [practicalPass, setPracticalPass] = useState(initial ? String(initial.practical_pass_marks || "") : "");
   // A New gradesheet can only take students who are not yet on another New gradesheet of this course (the backend decides and enforces this); the initial type
   // is New, so the selection starts with every remaining student. The other types may include any registered student.
-  const allIds = students.map((s) => s.id);
   const remainingIds = students.filter((s) => !s.covered_by_new).map((s) => s.id);
   const [subset, setSubset] = useState<Set<string>>(new Set(remainingIds));
   const isNew = type === "new";
-  const eligibleIds = isNew ? remainingIds : allIds;
-  const noneRemaining = mode === "create" && isNew && students.length > 0 && remainingIds.length === 0;
-  const pickType = (k: string) => { setType(k); setSubset(new Set(k === "new" ? remainingIds : allIds)); };
+  // AZ — Make up: authorised-absent (AB) / US students; Repeat: failed (F) / unauthorised-absent / I students; the backend enforces both.
+  const lockedFor = (s: CourseStudent) => (type === "new" ? !!s.covered_by_new : type === "make_up" ? !s.makeup_eligible : type === "repeat" ? !s.repeat_eligible : false);
+  const eligibleIds = students.filter((s) => !lockedFor(s)).map((s) => s.id);
+  const noneRemaining = mode === "create" && students.length > 0 && eligibleIds.length === 0;
+  const pickType = (k: string) => {
+    setType(k);
+    setSubset(new Set(students.filter((s) => (k === "new" ? !s.covered_by_new : k === "make_up" ? s.makeup_eligible : k === "repeat" ? s.repeat_eligible : true)).map((s) => s.id)));
+  };
 
   const selectedSum = useMemo(() => THEORY_COMPONENTS.reduce((n, c) => n + (picked[c.code].on ? cents(picked[c.code].max) : 0), 0), [picked]);
   const anySelected = THEORY_COMPONENTS.some((c) => picked[c.code].on);
@@ -73,7 +77,7 @@ export function GradesheetStructureModal({ mode, offering, students = [], sheets
         offering_id: offering.id, gradesheet_type: type, ...structure,
         ...(type !== "new" && relatedId ? { related_sheet_id: relatedId } : {}),
         // New: always the explicit list (the backend's default for an omitted list is "every remaining student"). Other types: as before, omitted when everyone is included.
-        ...(students.length > 0 && (isNew || subset.size < students.length) ? { student_ids: [...subset] } : {}),
+        ...(students.length > 0 && (type !== "revised" || subset.size < students.length) ? { student_ids: [...subset] } : {}),
       });
       return res.data.id as string;
     },
@@ -99,7 +103,7 @@ export function GradesheetStructureModal({ mode, offering, students = [], sheets
             <div>
               <label className="block text-sm font-semibold text-gray-700 mb-1">Gradesheet Type</label>
               <div className="flex flex-wrap gap-4">
-                {Object.entries(GRADESHEET_TYPE_LABELS).map(([k, label]) => (
+                {Object.entries(GRADESHEET_TYPE_LABELS).filter(([k]) => k !== "revised").map(([k, label]) => (   // a reverted sheet is corrected in place (AZ), so no "Revised" sheet is offered
                   <label key={k} className="flex items-center gap-2 text-base"><input type="radio" name="gs-type" checked={type === k} onChange={() => pickType(k)} />{label} Gradesheet</label>
                 ))}
               </div>
@@ -117,7 +121,7 @@ export function GradesheetStructureModal({ mode, offering, students = [], sheets
                   <div data-testid="student-picker">
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                       <p className="text-sm font-semibold text-gray-700" data-testid="student-counts">
-                        Students included — selected {subset.size} of {eligibleIds.length}{isNew ? ` available · ${students.length - remainingIds.length} already on a New gradesheet · ${remainingIds.length} remaining` : ` registered`}
+                        Students included — selected {subset.size} of {eligibleIds.length}{isNew ? ` available · ${students.length - remainingIds.length} already on a New gradesheet · ${remainingIds.length} remaining` : ` eligible`}
                       </p>
                       <div className="flex gap-3 text-sm font-semibold">
                         <button type="button" onClick={() => setSubset(new Set(eligibleIds))} disabled={eligibleIds.length === 0 || subset.size === eligibleIds.length} className="text-[#0D6E6E] hover:underline disabled:opacity-40 disabled:no-underline">Select All</button>
@@ -126,19 +130,19 @@ export function GradesheetStructureModal({ mode, offering, students = [], sheets
                     </div>
                     <div className="max-h-60 overflow-y-auto border border-gray-200 rounded-lg p-2 space-y-1">
                       {students.map((s) => {
-                        const locked = isNew && !!s.covered_by_new;
+                        const locked = lockedFor(s);
                         return (
                           <label key={s.id} data-student-id={s.id} className={`flex items-center gap-2 text-sm ${locked ? "text-gray-400" : ""}`}>
                             <input type="checkbox" disabled={locked} checked={!locked && subset.has(s.id)}
                               onChange={(e) => setSubset((prev) => { const n = new Set(prev); if (e.target.checked) n.add(s.id); else n.delete(s.id); return n; })} />
                             <span className="font-mono">{s.roll_no ?? "—"}</span> {s.name}
-                            {locked && <span className="ml-auto text-xs rounded-full bg-gray-100 text-gray-600 px-2 py-0.5">Already on a New gradesheet{s.new_sheet_status ? ` (${s.new_sheet_status.replace(/_/g, " ")})` : ""}</span>}
+                            {locked && <span className="ml-auto text-xs rounded-full bg-gray-100 text-gray-600 px-2 py-0.5">{isNew ? `Already on a New gradesheet${s.new_sheet_status ? ` (${s.new_sheet_status.replace(/_/g, " ")})` : ""}` : "Not eligible"}</span>}
                           </label>
                         );
                       })}
                     </div>
                     {noneRemaining
-                      ? <p className="text-sm text-red-600 mt-1">Every registered student already has a New gradesheet. Choose Repeat, Revised or Make up.</p>
+                      ? <p className="text-sm text-red-600 mt-1">{isNew ? "Every registered student already has a New gradesheet. Choose Repeat or Make up." : "No student of this course is eligible for this gradesheet type."}</p>
                       : subset.size === 0 && <p className="text-sm text-red-600 mt-1">Select at least one student.</p>}
                   </div>
                 )}
