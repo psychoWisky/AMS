@@ -49,7 +49,7 @@ from app.api.v1.endpoints.research import _student_department_id
 # PPW course-selection task — shared programme-level eligibility check
 # (see app/core/student_scope.py's docstring for why this lives there).
 from app.core.student_scope import (
-    course_level_matches, INCHARGE_SCOPE_ROLES, incharge_scopes_held, incharge_can_access_program,
+    course_levels_for_student, course_open_to_student_level, INCHARGE_SCOPE_ROLES, incharge_scopes_held, incharge_can_access_program,
     resolve_student_program,
 )
 # Major/Minor/Supporting discipline validation (this task) — shared with
@@ -562,7 +562,7 @@ async def list_available_courses(
     q = (
         select(Course)
         .options(selectinload(Course.department))
-        .where(Course.status == "active", Course.program_level == scope["level"])
+        .where(Course.status == "active", Course.program_level.in_(course_levels_for_student(scope["level"])))
     )
 
     if classification in ("major", "minor", "supporting"):
@@ -929,7 +929,7 @@ async def add_ppw_course(
     scope = await _resolve_student_scope(user, db)
     if not scope:
         raise HTTPException(403, "Your academic program is not configured; contact administration.")
-    if not course_level_matches(course.program_level, scope["level"]):
+    if not course_open_to_student_level(course.program_level, scope["level"]):   # AY: PhD students also get PG courses
         raise HTTPException(403, "This course is not available to your programme level.")
 
     # Major/Minor/Supporting discipline task (this revision) — the

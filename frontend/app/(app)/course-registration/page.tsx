@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { useUser } from "@/stores/auth.store";
 import { toast } from "sonner";
+import { CourseLevelTabs, hasLevelTabs } from "@/components/ui/course-level-tabs";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ClipboardCheck, Loader2, CheckSquare, Square, X, Download } from "lucide-react";
 import { CREDIT_TYPE_LABELS, levelLabel } from "@/lib/utils";
@@ -15,7 +16,7 @@ interface Offering {
   id: string; course_number: string; course_title: string; credit_structure: string; credits: number;
   category: string | null; credit_type: string | null; is_research: boolean;
   semester_name: string | null; department_id: string | null; department_name: string | null; faculty_names: string[];
-  status: string; enrolled_count: number; max_enrollment: number;
+  status: string; enrolled_count: number; max_enrollment: number; program_level: string | null;
 }
 interface WithdrawalRequestInfo {
   // Selected-Courses-before-first-registration fix (this revision): the
@@ -419,6 +420,12 @@ export default function CourseRegistrationPage() {
     if (q && !o.course_number.toLowerCase().includes(q) && !o.course_title.toLowerCase().includes(q)) return false;
     return true;
   });
+  // BUSINESS_LOGIC.md AY — a PhD student's list holds Master's and PhD courses: two tabs keep them apart. Credits and
+  // selections still use the full list, so a course chosen on the other tab keeps counting.
+  const [levelTab, setLevelTab] = useState("PhD");
+  const levelTabs = hasLevelTabs(availableOfferings.map((o) => o.program_level));
+  const shownOfferings = levelTabs ? availableOfferings.filter((o) => o.program_level === levelTab) : availableOfferings;
+  const levelCounts = availableOfferings.reduce<Record<string, number>>((n, o) => ({ ...n, [o.program_level ?? ""]: (n[o.program_level ?? ""] ?? 0) + 1 }), {});
   const selectedCredits = Array.from(selected).reduce((sum, id) => {
     const o = availableOfferings.find((x) => x.id === id);
     return sum + (o?.credits || 0);
@@ -720,14 +727,21 @@ export default function CourseRegistrationPage() {
                   horizontal scrollbar stays reachable without scrolling the
                   whole page down, and many rows scroll internally instead of
                   growing the page — title/footer above/below stay fixed. */}
+              {levelTabs && (
+                <div className="px-4 py-3 border-b border-gray-100">
+                  <CourseLevelTabs levels={availableOfferings.map((o) => o.program_level)} active={levelTab} onChange={setLevelTab} counts={levelCounts} />
+                </div>
+              )}
               <div className="overflow-auto max-h-[65vh]">
               {offeringsLoading ? (
                 <div className="flex items-center justify-center py-16 text-gray-600"><Loader2 className="animate-spin mr-2" />Loading…</div>
-              ) : availableOfferings.length === 0 ? (
+              ) : shownOfferings.length === 0 ? (
                 <div className="text-center py-16 text-gray-600">
                   <ClipboardCheck size={40} className="mx-auto mb-3 opacity-30" />
                   <p>
-                    {offerings.length > 0 && availableOfferings.length === 0
+                    {levelTabs && availableOfferings.length > 0
+                      ? `No ${levelTab === "PG" ? "Master's" : "PhD"} courses match the current filters.`
+                      : offerings.length > 0 && availableOfferings.length === 0
                       ? "You have already selected every eligible course for this semester."
                       : departmentFilter || courseSearch
                         ? "No eligible courses match the current Classification/Department/Search filters."
@@ -742,7 +756,7 @@ export default function CourseRegistrationPage() {
                     ))}</tr>
                   </thead>
                   <tbody>
-                    {availableOfferings.map((o, i) => {
+                    {shownOfferings.map((o, i) => {
                       const wouldExceed = !selected.has(o.id) && usedCredits + selectedCredits + o.credits > MAX_SEMESTER_CREDITS;
                       return (
                         <tr key={o.id} onClick={() => !wouldExceed && toggle(o.id, o.credits)}

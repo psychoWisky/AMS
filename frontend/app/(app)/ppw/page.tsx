@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { RevisionPanel } from "@/components/ui/revision-parts";
+import { CourseLevelTabs, hasLevelTabs } from "@/components/ui/course-level-tabs";
 import { PpwTrackingButton } from "@/components/ui/ppw-tracking";
 import { toast } from "sonner";
 import { FileSpreadsheet, Plus, X, Loader2, Search, CheckCircle2, Clock, RotateCcw, Download } from "lucide-react";
@@ -59,7 +60,7 @@ interface Ppw {
 }
 interface AvailableCourse {
   id: string; course_number: string; title: string; credit_structure: string;
-  credits: number; department_id: string | null; department_name: string | null;
+  credits: number; department_id: string | null; department_name: string | null; program_level: string | null;
 }
 
 const CLASSIFICATION_ORDER = ["major", "minor", "supporting", "research", "seminar", "compulsory"];
@@ -176,6 +177,7 @@ function PpwEditor({ ppw }: { ppw: Ppw }) {
   const qc = useQueryClient();
   const [addingFor, setAddingFor] = useState<string | null>(null);
   const [courseSearch, setCourseSearch] = useState("");
+  const [levelTab, setLevelTab] = useState("PhD");   // BUSINESS_LOGIC.md AY — Master's / PhD tabs for a PhD student
   // PPW Add Course dialog task (this revision) — a genuine, INDEPENDENT
   // department filter (unlike Course Registration's classification
   // dropdown, this really does filter the list). Reset whenever the dialog
@@ -299,6 +301,10 @@ function PpwEditor({ ppw }: { ppw: Ppw }) {
     if (!q) return true;
     return c.course_number.toLowerCase().includes(q) || c.title.toLowerCase().includes(q);
   });
+
+  const levelTabs = hasLevelTabs(filteredCourses.map((c) => c.program_level));
+  const shownCourses = levelTabs ? filteredCourses.filter((c) => c.program_level === levelTab) : filteredCourses;
+  const levelCounts = filteredCourses.reduce<Record<string, number>>((n, c) => ({ ...n, [c.program_level ?? ""]: (n[c.program_level ?? ""] ?? 0) + 1 }), {});
 
   const orderedClassifications = CLASSIFICATION_ORDER
     .map((key) => ppw.classifications.find((c) => c.classification === key))
@@ -478,10 +484,13 @@ function PpwEditor({ ppw }: { ppw: Ppw }) {
                     <option value="">All Departments</option>
                     {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
                   </select>
+                  {levelTabs && (
+                    <div className="mb-2"><CourseLevelTabs levels={filteredCourses.map((c) => c.program_level)} active={levelTab} onChange={setLevelTab} counts={levelCounts} /></div>
+                  )}
                   <div className="max-h-48 overflow-y-auto border border-gray-200 rounded-lg bg-white">
-                    {filteredCourses.length === 0 ? (
+                    {shownCourses.length === 0 ? (
                       <p className="text-sm text-gray-500 p-3">No matching courses.</p>
-                    ) : filteredCourses.slice(0, 30).map((course) => (
+                    ) : shownCourses.slice(0, 30).map((course) => (
                       <button key={course.id} type="button"
                         onClick={() => addCourse.mutate({ course_id: course.id, classification: c.classification })}
                         disabled={addCourse.isPending}

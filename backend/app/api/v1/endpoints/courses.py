@@ -46,7 +46,7 @@ from app.models.enrollment import StudentEnrollment
 # Programme<->Department many-to-many redesign — single shared student-scope
 # resolver (app/core/student_scope.py), re-exported under this file's
 # existing private name so every call site below is unchanged.
-from app.core.student_scope import resolve_student_scope as _resolve_student_scope
+from app.core.student_scope import course_open_to_student_level, resolve_student_scope as _resolve_student_scope
 # Research Course Assignment Strategy task — the two allowed
 # `CourseOffering.research_assignment_type` values, single source of truth
 # shared with enrollment.py/external_examiner.py (never duplicated).
@@ -1267,7 +1267,7 @@ async def list_all_offerings(
     offerings = result.scalars().all()
 
     if user.active_role == UserRole.STUDENT and offerings:
-        offerings = [o for o in offerings if o.course and o.course.program_level == scope["level"]]
+        offerings = [o for o in offerings if o.course and course_open_to_student_level(o.course.program_level, scope["level"])]
     elif level and not (user.active_role == UserRole.STUDENT):
         offerings = [o for o in offerings if o.course and o.course.program_level == level]
 

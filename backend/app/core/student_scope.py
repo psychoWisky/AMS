@@ -72,20 +72,17 @@ async def resolve_student_department_id(student_id: UUID, db: AsyncSession) -> O
     return student.department_id
 
 
-def course_level_matches(course_program_level: Optional[str], scope_level: Optional[str]) -> bool:
-    """Programme-level eligibility check (PPW course-selection task) — exact
-    string match, mirroring the identical `course.program_level ==
-    scope["level"]` comparison already used at enrollment time in
-    courses.py's `list_all_offerings` and enrollment.py's `enroll`/
-    `register_courses`. Canonical values are "UG"/"PG"/"PhD" (see
-    `Program.level`/`Course.program_level` column comments) — confirmed
-    distinct, never treated as interchangeable (a PG student may not select a
-    PhD course or vice versa). Extracted here as a small shared helper
-    (rather than a fourth inline duplicate) specifically for PPW's two course-
-    selection call sites (`GET /ppw/available-courses`, `POST
-    /ppw/{id}/courses`); courses.py/enrollment.py's existing, already-correct
-    inline checks are left exactly as they are."""
-    return bool(course_program_level) and course_program_level == scope_level
+def course_levels_for_student(student_level: Optional[str]) -> tuple[str, ...]:
+    """BUSINESS_LOGIC.md AY (2026-12-03) — the course levels a student may see and take, in Course Registration AND PPW:
+    their own level; a PhD student ALSO gets every PG (Master's) course. PG students never get PhD-only courses;
+    UG stays UG-only."""
+    if not student_level:
+        return ()
+    return ("PhD", "PG") if student_level == "PhD" else (student_level,)
+
+
+def course_open_to_student_level(course_level: Optional[str], student_level: Optional[str]) -> bool:
+    return bool(course_level) and course_level in course_levels_for_student(student_level)
 
 
 # ════════════════════════════════════════════════════════════════════════════

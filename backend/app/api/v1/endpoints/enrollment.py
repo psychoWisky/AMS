@@ -96,7 +96,7 @@ from app.core.student_scope import (
     resolve_student_scope as _resolve_student_scope,
     resolve_student_department_id as _student_department_id,
     INCHARGE_SCOPE_ROLES, incharge_scopes_held, incharge_can_access_program, resolve_student_program,
-    incharge_scope_clause,
+    incharge_scope_clause, course_open_to_student_level,
 )
 # Major/Minor/Supporting discipline validation (this task) — shared with PPW
 # (ppw.py); see app/core/classification.py's docstring for the full rules.
@@ -719,7 +719,7 @@ async def enroll(
     # OTHER existing rule (program level, published status, capacity,
     # duplicate prevention — all unchanged below).
     course = await db.get(Course, offering.course_id)
-    if not course or course.program_level != scope["level"]:
+    if not course or not course_open_to_student_level(course.program_level, scope["level"]):
         raise HTTPException(403, "This course offering is not available to your program.")
 
     # Check capacity
@@ -880,7 +880,7 @@ async def register_courses(
         # Course-visibility change: department is no longer part of
         # eligibility here either — mirrors the single-offering `enroll()`.
         course = await db.get(Course, offering.course_id)
-        if not course or course.program_level != scope["level"]:
+        if not course or not course_open_to_student_level(course.program_level, scope["level"]):
             raise HTTPException(403, "This course is not available to your programme level.")
         count_result = await db.execute(
             select(func.count()).select_from(StudentEnrollment).where(
