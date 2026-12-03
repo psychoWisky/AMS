@@ -1134,12 +1134,12 @@ async def t_non_credit_su_grades_hod_instructor_and_history():
 
 async def t_grade_card_pdf_content_and_security():
     txt = " ".join(_pdf_text(await _call("GET", f"/results/{S['R1_S2']}/grade-card", TOK["s1"])).split())
-    for needle in ("Assam Veterinary and Fishery University", "Statement of Marks/Grades", f"{S['PG'].name} ({_LABEL} College)", f"Semester II ({_LABEL} College)",
+    for needle in ("ASSAM VETERINARY AND FISHERY UNIVERSITY", "STATEMENT OF MARKS/GRADES", S['PG'].name, "Semester II", f"College : {_LABEL} College", "Faculty : Faculty of Veterinary Science",
                    "May 2098 Examination", "2097-98", f"ZZGS-1-{_TAG}", "GSS1", "Sub Code/Course ID", "Subject/Papers", "Grade Points", "Credit Points",
                    f"ZZC3-{_TAG}", "ZZTEST Advanced Immunology", "6.500", "13.000", "Total", "GPA: 6.500", "Result: Pass", "CGPA: 7.750", "Dated:"):
         assert needle in txt, f"missing in Grade Card PDF: {needle!r}"
     first = " ".join(_pdf_text(await _call("GET", f"/results/{S['R1']}/grade-card", TOK["s1"])).split())
-    assert "GPA: 9.000" in first and "CGPA: —" in first and "December 2097 Examination" in first and "Semester I (" in first
+    assert "GPA: 9.000" in first and "CGPA: —" in first and "December 2097 Examination" in first and "Semester I" in first
     assert f"ZZC1-{_TAG}" in first and f"ZZC2-{_TAG}" in first and "45.000" in first
     assert (await _call("GET", f"/results/{S['R2']}/grade-card", TOK["s1"])).status_code == 404
     assert (await _call("GET", f"/results/{S['R1']}/grade-card", TOK["hod2"])).status_code == 404

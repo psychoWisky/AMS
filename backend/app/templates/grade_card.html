@@ -6,28 +6,72 @@
 <style>
   @page { size: A4; margin: 15mm 12mm; }
   * { box-sizing: border-box; }
-  body { font-family: "Segoe UI", "Noto Sans", Arial, sans-serif; font-size: 10.5pt; color: #1a1a1a; line-height: 1.45; }
+  body {
+    font-family: "Segoe UI", "Noto Sans", Arial, sans-serif;
+    font-size: 10.5pt;
+    color: #1a1a1a;
+    line-height: 1.45;
+  }
   table { width: 100%; border-collapse: collapse; }
   tr { break-inside: avoid; }
   thead { display: table-header-group; }
+
   .header-table td { vertical-align: top; border: none; padding: 0; }
   .logo-cell { width: 70px; }
   .logo-cell img { width: 60px; height: auto; }
-  .univ-name { text-align: center; font-weight: 700; font-size: 15pt; margin: 0 0 2px 0; }
-  .center { text-align: center; margin: 1px 0; }
-  .title { text-align: center; font-weight: 700; font-size: 13pt; text-decoration: underline; margin: 10px 0 6px 0; }
-  .sub { text-align: center; font-weight: 600; margin: 2px 0; }
-  table.student { margin: 12px 0 10px 0; }
-  table.student td { border: 1px solid #666; padding: 4px 6px; font-size: 10pt; }
-  table.student td.k { width: 22%; font-weight: 600; background: #eef3f3; }
-  table.marks { margin-bottom: 10px; }
-  table.marks th, table.marks td { border: 1px solid #666; padding: 4px 6px; font-size: 9.5pt; text-align: center; }
-  table.marks th { background: #eef3f3; }
-  table.marks td.left { text-align: left; }
-  table.marks tr.total td { font-weight: 700; background: #f7f9f9; }
-  table.summary td { border: 1px solid #666; padding: 5px 8px; font-size: 10.5pt; font-weight: 600; }
-  .dated { margin-top: 26px; font-size: 10pt; }
-  .footer-note { margin-top: 18px; font-size: 8pt; color: #777; text-align: center; }
+  .univ-name { text-align: center; font-weight: 700; font-size: 15pt; text-decoration: underline; margin: 0 0 2px 0; }
+  .univ-sub { text-align: center; font-size: 10pt; margin: 1px 0; }
+  .reg-form { text-align: right; font-size: 9pt; color: #333; white-space: nowrap; }
+  .doc-title { text-align: center; font-weight: 700; font-size: 13pt; text-decoration: underline; margin: 14px 0 12px 0; }
+
+  table.data-table, table.course-table {
+    border: 1px solid #444;
+    margin-bottom: 10px;
+  }
+  table.data-table td, table.data-table th,
+  table.course-table td, table.course-table th {
+    border: 1px solid #666;
+    padding: 4px 6px;
+    font-size: 9.5pt;
+    vertical-align: top;
+  }
+  table.course-table th, table.data-table th { background: #eef3f3; font-weight: 700; text-align: left; }
+  .classification-row td { background: #f7f9f9; font-weight: 700; }
+  .empty-state td { text-align: center; color: #666; font-style: italic; }
+  .col-slno { width: 6%; }
+  .col-code { width: 12%; }
+  .col-credit { width: 10%; }
+
+  .section-heading { font-weight: 700; margin: 16px 0 6px 0; font-size: 11pt; }
+  .total-line { text-align: right; font-weight: 700; margin: 4px 0 10px 0; }
+
+  .sig-signed { color: #166534; font-weight: 700; }
+  .sig-pending { color: #92400e; }
+
+  .footer-note { margin-top: 20px; font-size: 8pt; color: #777; text-align: center; }
+  table.marks td.c, table.marks th.c { text-align: center; }
+  tr.total td { font-weight: 700; background: #f7f9f9; }
+  table.summary { margin-top: 4px; }
+  table.summary td { border: 1px solid #666; padding: 5px 8px; font-size: 10.5pt; font-weight: 700; }
+  .dated { margin-top: 24px; font-size: 10pt; }
+
+  /* Grade card polish: bigger logo, ruled header, shaded labels, teal table head, zebra rows */
+  .logo-cell { width: 120px; vertical-align: middle; }
+  .logo-cell img { width: 104px; height: auto; }
+  .header-table td { vertical-align: middle; }
+  .header-table { border-bottom: 2px solid #0D6E6E; padding-bottom: 8px; margin-bottom: 4px; }
+  .univ-name { font-size: 18pt; letter-spacing: 0.3px; margin-bottom: 4px; }
+  .univ-sub { font-size: 11pt; margin: 2px 0; }
+  .reg-form { width: 120px; }
+  .doc-title { font-size: 14pt; letter-spacing: 1px; margin: 16px 0 12px 0; }
+  table.data-table td { padding: 6px 8px; font-size: 10.5pt; }
+  table.data-table td:nth-child(odd) { background: #eef3f3; }
+  table.course-table th { background: #0D6E6E; color: #fff; padding: 7px 8px; font-size: 10pt; }
+  table.course-table td { padding: 6px 8px; font-size: 10.5pt; }
+  table.marks tbody tr:nth-child(even):not(.total) td { background: #f7f9f9; }
+  tr.total td { background: #eef3f3; font-size: 11pt; }
+  table.summary td { background: #eef3f3; padding: 8px 10px; font-size: 11.5pt; }
+  .dated { margin-top: 28px; font-size: 10.5pt; }
 </style>
 </head>
 <body>
@@ -35,48 +79,60 @@
   <table class="header-table">
     <tr>
       <td class="logo-cell">{% if logo_data_uri %}<img src="{{ logo_data_uri }}" alt="AVFU Logo">{% endif %}</td>
-      <td><p class="univ-name">Assam Veterinary and Fishery University</p></td>
-      <td class="logo-cell"></td>
+      <td>
+        <p class="univ-name">ASSAM VETERINARY AND FISHERY UNIVERSITY</p>
+        <p class="univ-sub">Faculty : Faculty of Veterinary Science</p>
+        <p class="univ-sub">College : {{ student.college or "—" }}</p>
+      </td>
+      <td class="reg-form"></td>
     </tr>
   </table>
 
-  <p class="title">Statement of Marks/Grades</p>
-  <p class="sub">{{ student.degree or "—" }}{% if student.college %} ({{ student.college }}){% endif %}</p>
-  <p class="sub">{{ semester or "—" }}{% if student.college %} ({{ student.college }}){% endif %}</p>
-  {% if exam_label %}<p class="sub">{{ exam_label }}</p>{% endif %}
-  <p class="sub">{{ academic_year or "—" }}</p>
+  <p class="doc-title">STATEMENT OF MARKS/GRADES</p>
 
-  <table class="student">
-    <tr><td class="k">Reg No.</td><td>{{ student.roll_no or "—" }}</td></tr>
-    <tr><td class="k">Roll No.</td><td>{{ student.roll_no or "—" }}</td></tr>
-    <tr><td class="k">Name</td><td>{{ student.name or "—" }}</td></tr>
-    <tr><td class="k">College/Department Name</td><td>{{ student.college or "—" }}{% if student.department %} / {{ student.department }}{% endif %}</td></tr>
+  <table class="data-table">
+    <tr>
+      <td style="width:22%; font-weight:600;">Name</td><td>{{ student.name or "—" }}</td>
+      <td style="width:22%; font-weight:600;">Roll No.</td><td>{{ student.roll_no or "—" }}</td>
+    </tr>
+    <tr>
+      <td style="font-weight:600;">Reg No.</td><td>{{ student.roll_no or "—" }}</td>
+      <td style="font-weight:600;">Degree Programme</td><td>{{ student.degree or "—" }}</td>
+    </tr>
+    <tr>
+      <td style="font-weight:600;">Semester</td><td>{{ semester or "—" }}</td>
+      <td style="font-weight:600;">Academic Session</td><td>{{ academic_year or "—" }}</td>
+    </tr>
+    <tr>
+      <td style="font-weight:600;">Department</td><td>{{ student.department or "—" }}</td>
+      <td style="font-weight:600;">Examination</td><td>{{ exam_label or "—" }}</td>
+    </tr>
   </table>
 
-  <table class="marks">
+  <table class="course-table marks">
     <thead>
       <tr>
-        <th>Sub Code/Course ID</th><th>Subject/Papers</th><th>Grade</th><th>Grade Points</th><th>Credit</th><th>Credit Points</th>
+        <th class="c">Sub Code/Course ID</th><th>Subject/Papers</th><th class="c">Grade</th><th class="c">Grade Points</th><th class="c">Credit</th><th class="c">Credit Points</th>
       </tr>
     </thead>
     <tbody>
       {% for c in courses %}
+      {% set no_points = c.grade_letter in ["S", "US", "I", "AB"] %}
       <tr>
-        <td>{{ c.course_number }}</td>
-        <td class="left">{{ c.course_title }}</td>
-        {% set no_points = c.grade_letter in ["S", "US", "I", "AB"] %}
-        <td>{% if no_points or c.grade_letter == "F" %}{{ c.grade_letter }}{% endif %}</td>
-        <td>{% if not no_points %}{{ "%.3f"|format(c.grade_points) }}{% endif %}</td>
-        <td>{{ "%g"|format(c.credits) }}</td>
-        <td>{% if not no_points %}{{ "%.3f"|format(c.credit_points) }}{% endif %}</td>
+        <td class="c">{{ c.course_number }}</td>
+        <td>{{ c.course_title }}</td>
+        <td class="c">{% if no_points or c.grade_letter == "F" %}{{ c.grade_letter }}{% endif %}</td>
+        <td class="c">{% if not no_points %}{{ "%.3f"|format(c.grade_points) }}{% endif %}</td>
+        <td class="c">{{ "%g"|format(c.credits) }}</td>
+        <td class="c">{% if not no_points %}{{ "%.3f"|format(c.credit_points) }}{% endif %}</td>
       </tr>
       {% endfor %}
       <tr class="total">
-        <td colspan="2" class="left">Total</td>
+        <td colspan="2">Total</td>
         <td></td>
-        <td>{{ "%.3f"|format(totals.grade_points) }}</td>
-        <td>{{ "%g"|format(totals.credits) }}</td>
-        <td>{{ "%.3f"|format(totals.credit_points) }}</td>
+        <td class="c">{{ "%.3f"|format(totals.grade_points) }}</td>
+        <td class="c">{{ "%g"|format(totals.credits) }}</td>
+        <td class="c">{{ "%.3f"|format(totals.credit_points) }}</td>
       </tr>
     </tbody>
   </table>
