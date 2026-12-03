@@ -14,3 +14,6 @@ deploy.sh
 backend/uploads/
 CLAUDE.md
 .claude/
+# Local-only demo/seed data (never deployed; see docs/DEMO_DATA.md)
+backend/scripts/demo_data.py
+backend/tests/test_demo_guard.py

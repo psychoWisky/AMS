@@ -103,7 +103,7 @@
         {% if practical %}<td>{% if e.is_absent %}AB{% elif e.component_marks["practical"] is not none %}{{ "%g"|format(e.component_marks["practical"]) }}{% else %}—{% endif %}</td>{% endif %}
         <td>{% if e.is_absent %}AB{% elif e.grand_total is not none %}{{ "%g"|format(e.grand_total) }}{% else %}—{% endif %}</td>
         <td>{% if e.is_absent %}—{% elif e.marks_percent is not none %}{{ "%.2f"|format(e.marks_percent) }}{% else %}—{% endif %}</td>
-        <td>{{ e.grade_letter or "—" }}{% if e.grade_points is not none %} ({{ "%g"|format(e.grade_points) }}){% endif %}</td>
+        <td>{% if e.grade_points is not none %}{{ "%.3f"|format(e.grade_points) }}{% else %}{{ e.grade_letter or "—" }}{% endif %}</td>
         <td class="{% if e.attendance_band %}att-{{ e.attendance_band }}{% endif %}">{% if e.attendance_percent is not none %}{{ "%.2f"|format(e.attendance_percent) }}{% else %}—{% endif %}</td>
         <td class="left">{{ e.remark or "" }}</td>
       </tr>

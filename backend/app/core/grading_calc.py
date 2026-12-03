@@ -87,7 +87,11 @@ def compute_entry_outcome(
         if theory_fail or practical_fail:
             letter, points = "F", 0.0
         else:
-            letter, points = compute_grade(percent)
+            # BUSINESS_LOGIC.md AX.4 (2026-12-03): the grade point is the MARKS-based value (marks % / 10, truncated to 3
+            # decimals, e.g. 86.67% -> 8.667), never a fixed per-letter number. The letter is kept internally only
+            # for pass/fail and is not shown on the gradesheet.
+            letter = compute_grade(percent)[0]
+            points = float((percent / Decimal("10")).quantize(_GPA_DISPLAY, rounding=ROUND_DOWN))
     return {
         "theory_total": theory_total, "practical_total": practical_total, "grand_total": grand_total,
         "max_total": max_total, "marks_percent": percent,

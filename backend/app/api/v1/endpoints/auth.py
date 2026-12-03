@@ -14,6 +14,7 @@ from pydantic import BaseModel, EmailStr, field_validator, model_validator
 import openpyxl
 
 from app.db.base import get_db
+from app.core.demo_guard import is_blocked_demo_login
 from app.core.security import verify_password, hash_password, create_access_token, create_refresh_token, decode_token, verify_token
 from app.core.dependencies import (
     get_current_user, require_roles, require_incharge_academic_cell, is_profile_complete, get_missing_profile_fields,
@@ -493,8 +494,8 @@ async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depe
         .where(User.email == payload.email.lower())
     )
     user = result.scalar_one_or_none()
-    if not user or not user.hashed_password or not verify_password(payload.password, user.hashed_password):
-        raise HTTPException(status_code=401, detail="Incorrect email or password.")
+    if is_blocked_demo_login(payload.email) or not user or not user.hashed_password or not verify_password(payload.password, user.hashed_password):
+        raise HTTPException(status_code=401, detail="Incorrect email or password.")   # demo accounts never log in on production
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account deactivated.")
     # SAP Phase 1 — a SAP Administrator signs in only through the SAP portal. Refused (after the credentials were verified,

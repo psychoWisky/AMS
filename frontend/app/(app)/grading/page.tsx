@@ -254,8 +254,8 @@ function buildEdits(d: GradesheetDetail): Record<string, Edit> {
   return next;
 }
 const fmt = (n: number | null | undefined, d = 2) => (n === null || n === undefined ? "—" : Number.isInteger(n) ? String(n) : n.toFixed(d).replace(/\.?0+$/, ""));
-// BUSINESS_LOGIC.md AX.4 — the grade with its points, e.g. "A+ (9)"; S / US / I carry no points
-const gradeText = (letter: string | null, points: number | null) => (letter ? (points === null || points === undefined ? letter : `${letter} (${fmt(points)})`) : "—");
+// BUSINESS_LOGIC.md AX.4 — the grade is the number only, always 3 decimals (8.000, 8.123); no letter. S / US / I (non-credit) keep their letters.
+const gradeText = (letter: string | null, points: number | null) => (points !== null && points !== undefined ? points.toFixed(3) : letter ?? "—");
 
 function SheetDetailView({ sheetId }: { sheetId: string }) {
   const router = useRouter();

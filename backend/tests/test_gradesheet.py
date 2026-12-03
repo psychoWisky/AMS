@@ -328,7 +328,7 @@ async def t_grade_calculation_fractional_marks():
     assert compute_grade(45) == ("P", 4.0) and compute_grade(90) == ("O", 10.0) and compute_grade(0) == ("F", 0.0)
     comps = [{"code": "end_term", "component_type": "theory", "max_marks": Decimal("100")}]
     out = compute_entry_outcome(comps, {"end_term": Decimal("59.5")}, theory_pass_marks=Decimal("0"))
-    assert out["grade_letter"] == "B" and out["grade_points"] == 6.0 and out["marks_percent"] == Decimal("59.50"), out
+    assert out["grade_letter"] == "B" and out["grade_points"] == 5.95 and out["marks_percent"] == Decimal("59.50"), out
     fail = compute_entry_outcome(comps, {"end_term": Decimal("55")}, theory_pass_marks=Decimal("60"))
     assert fail["grade_letter"] == "F", fail                    # below the configured theory pass marks
     inc = compute_entry_outcome(comps, {"end_term": None})
@@ -480,7 +480,7 @@ async def t_enter_marks_attendance_and_grade_calculation():
     a, b, c = e[str(U["s1"])], e[str(U["s2"])], e[str(U["s3"])]
     assert (a["theory_total"], a["practical_total"], a["grand_total"], a["marks_percent"], a["grade_letter"], a["grade_points"]) == (100, 100, 200, 100.0, "O", 10.0), a
     assert (b["theory_total"], b["grand_total"], b["marks_percent"], b["grade_letter"]) == (83, 163, 81.5, "A+"), b
-    assert (c["theory_total"], c["grand_total"], c["marks_percent"], c["grade_letter"], c["grade_points"]) == (93, 179, 89.5, "A+", 9.0), c   # fractional marks, no F fall-through
+    assert (c["theory_total"], c["grand_total"], c["marks_percent"], c["grade_letter"], c["grade_points"]) == (93, 179, 89.5, "A+", 8.95), c   # fractional marks, no F fall-through
     assert (a["attendance_percent"], a["attendance_band"]) == (90, "green") and b["attendance_band"] == "yellow" and c["attendance_band"] == "red"
     assert a["remark"] == "Excellent" and a["complete"] and c["component_marks"]["mid_term"] == 28.5
 
@@ -843,13 +843,13 @@ async def t_coe_compiles_pass_and_pass_with_backlogs_manually():
     assert len(out["compiled"]) == 2 and len(out["errors"]) == 1 and "pending" in out["errors"][0]["detail"].lower() and out["errors"][0]["student_id"] == str(U["s_other"]), out
     by = {c["student_id"]: c for c in out["compiled"]}
     S["R1"], S["R2"] = by[str(U["s1"])]["result_id"], by[str(U["s2"])]["result_id"]
-    # s1: O(10)x3 + course c2 grade for (15+60)=75 -> A(8)x2 => (30+16)/5 = 9.2
-    assert by[str(U["s1"])]["gpa"] == "9.200" and by[str(U["s2"])]["gpa"] == "7.400", by      # s2: A+(9)x3 + C(5)x2 => 37/5
+    # s1: 100% -> 10.0 x3 + c2 marks 75% -> 7.5 x2 => (30+15)/5 = 9.0 (marks-based grade point, AX.4)
+    assert by[str(U["s1"])]["gpa"] == "9.000" and by[str(U["s2"])]["gpa"] == "6.920", by      # s2: A+(9)x3 + C(5)x2 => 37/5
     async with AsyncSessionLocal() as db:
         rs = {r.student_id: r for r in (await db.execute(select(StudentSemesterResult).where(StudentSemesterResult.id.in_([uuid.UUID(S["R1"]), uuid.UUID(S["R2"])])))).scalars().all()}
     assert rs[U["s1"]].result_status == "pass" and rs[U["s2"]].result_status == "pass_with_backlogs"
     assert rs[U["s1"]].status == "compiled" and rs[U["s1"]].compiled_by == U["coe"] and rs[U["s1"]].total_credits == Decimal("5")
-    assert rs[U["s1"]].total_credit_points == Decimal("46") and rs[U["s1"]].gpa == Decimal("9.2")
+    assert rs[U["s1"]].total_credit_points == Decimal("45") and rs[U["s1"]].gpa == Decimal("9.0")
     assert rs[U["s1"]].exam_label == "December 2097 Examination" and rs[U["s1"]].semester_name == "Semester I" and rs[U["s1"]].academic_year == "2097-98"
     assert rs[U["s1"]].degree_name == S["PG"].name and rs[U["s1"]].college_name == f"{_LABEL} College" and rs[U["s1"]].department_name == S["D1"].name
 
@@ -863,7 +863,7 @@ async def t_unpublished_result_is_invisible():
     tr = (await _call("GET", "/results/tracking", TOK["s1"])).json()
     assert {r["status"] for r in tr["rows"]} == {"pending"}, tr
     d = (await _call("GET", f"/results/{S['R1']}", TOK["coe"])).json()                    # CoE previews the compiled result
-    assert d["status"] == "compiled" and d["gpa"] == "9.200" and d["cgpa"] is None
+    assert d["status"] == "compiled" and d["gpa"] == "9.000" and d["cgpa"] is None
     assert (await _call("POST", "/results/coe/publish", TOK["coe"], json={"result_ids": [str(uuid.uuid4())]})).json()["errors"][0]["detail"] == "Result not found."
 
 
@@ -881,8 +881,8 @@ async def t_publish_and_student_result_management():
     assert d["result_status_label"] == "Pass" and d["semester"] == "Semester I" and d["academic_year"] == "2097-98"
     assert d["promoted_class"] is None and d["admission_status"] is None and d["class_label"] is None, "progression fields are never fabricated"
     assert [c["grade_letter"] for c in d["courses"]] == ["O", "A"] and d["courses"][0]["course_number"].startswith("ZZC1-")
-    assert d["totals"] == {"credits": 5.0, "grade_points": 18.0, "credit_points": 46.0}
-    assert d["gpa"] == "9.200" and d["cgpa"] is None and d["cgpa_applicable"] is False     # first semester: GPA only
+    assert d["totals"] == {"credits": 5.0, "grade_points": 17.5, "credit_points": 45.0}
+    assert d["gpa"] == "9.000" and d["cgpa"] is None and d["cgpa_applicable"] is False     # first semester: GPA only
     assert (await _call("GET", f"/results/{S['R2']}", TOK["s2"])).json()["result_status_label"] == "Pass with Backlogs"
 
 
@@ -930,18 +930,18 @@ async def t_second_semester_cgpa_is_average_of_semester_gpas():
     await _finalize_after_submit_from_hod(sid)
     r = await _call("POST", "/results/coe/compile", TOK["coe"], json={"semester_id": str(S["SEM2"].id), "items": [{"student_id": str(U["s1"]), "result_status": "pass"}]})
     out = r.json()
-    assert len(out["compiled"]) == 1 and out["compiled"][0]["gpa"] == "7.000", out          # B+ (7) x 2 credits
+    assert len(out["compiled"]) == 1 and out["compiled"][0]["gpa"] == "6.500", out          # B+ (7) x 2 credits
     rid2 = out["compiled"][0]["result_id"]
     S["R1_S2"] = rid2
     assert (await _call("GET", f"/results/{rid2}", TOK["s1"])).status_code == 404               # unpublished
-    assert (await _call("GET", f"/results/{rid2}", TOK["coe"])).json()["cgpa"] == "8.100"      # CoE preview already applies the rule
+    assert (await _call("GET", f"/results/{rid2}", TOK["coe"])).json()["cgpa"] == "7.750"      # CoE preview already applies the rule
     await _call("POST", "/results/coe/publish", TOK["coe"], json={"result_ids": [rid2]})
     d = (await _call("GET", f"/results/{rid2}", TOK["s1"])).json()
-    assert d["gpa"] == "7.000" and d["cgpa"] == "8.100" and d["cgpa_applicable"] is True, d    # (9.2 + 7.0) / 2 — plain average, not credit-weighted
+    assert d["gpa"] == "6.500" and d["cgpa"] == "7.750" and d["cgpa_applicable"] is True, d    # (9.2 + 7.0) / 2 — plain average, not credit-weighted
     first = (await _call("GET", f"/results/{S['R1']}", TOK["s1"])).json()
     assert first["cgpa"] is None, "the first semester still shows GPA only"
     g = (await _call("GET", f"/grading/student/{U['s1']}/gpa", TOK["s1"])).json()
-    assert [x["sgpa"] for x in g["semesters"]] == ["9.200", "7.000"] and g["cgpa"] == "8.100" and g["cgpa_applicable"] is True, g
+    assert [x["sgpa"] for x in g["semesters"]] == ["9.000", "6.500"] and g["cgpa"] == "7.750" and g["cgpa_applicable"] is True, g
     assert (await _call("GET", f"/grading/student/{U['s1']}/gpa", TOK["fac_ma"])).status_code == 200
     mine = (await _call("GET", "/results/mine", TOK["s1"])).json()
     assert [m["semester"] for m in mine] == ["Semester II", "Semester I"]
@@ -975,10 +975,10 @@ async def t_gradesheet_pdf_contains_course_marks_components_and_signatories():
     for needle in ("COURSE GRADESHEET", f"ZZC1-{_TAG}", "ZZTEST Molecular Diagnostics", "3(2+1)", "Credit", S["D1"].name, "Semester I", "2097-98",
                    f"ZZTEST_GS College", "First Test (10)", "Mid Term (30)", "End Term (60)", "Practical (100)", "Total Theory (100)", "Grand Total (200)",
                    "Marks %", "Attendance %", "Remark", f"ZZGS-1-{_TAG}", f"ZZGS-3-{_TAG}", "GSS2", "Excellent", "100.00", "82.00", "89.50",
-                   "90.00", "80.00", "70.00", "A+", "Total Students", "Male 1, Female 2"):
+                   "90.00", "80.00", "70.00", "8.950", "Total Students", "Male 1, Female 2"):
         assert needle in flat, f"missing in Gradesheet PDF: {needle!r}"
-    # AX.4 — the grade shows its points, e.g. "A+ (9)"
-    assert "A+ (9)" in flat, "grade letter with its points"
+    # AX.4 — the grade column shows only the marks-based number with 3 decimals (never a letter, never a whole number)
+    assert "A+" not in flat and "8.950" in flat, "number only, 3 decimals"
     # AX.8 — no signatories / approval information on the PDF at all
     for gone in ("Signatories", "Signed ", "Course Instructor (Prepared by)", "GSHOD1", "GSINCHARGE", "GSDPGS", "GSCOE", "Not yet submitted"):
         assert gone not in flat, f"approval information must not be on the PDF: {gone!r}"
@@ -1044,15 +1044,15 @@ async def t_grade_card_pdf_content_and_security():
     txt = " ".join(_pdf_text(await _call("GET", f"/results/{S['R1_S2']}/grade-card", TOK["s1"])).split())
     for needle in ("Assam Veterinary and Fishery University", "Statement of Marks/Grades", f"{S['PG'].name} ({_LABEL} College)", f"Semester II ({_LABEL} College)",
                    "May 2098 Examination", "2097-98", f"ZZGS-1-{_TAG}", "GSS1", "Sub Code/Course ID", "Subject/Papers", "Grade Points", "Credit Points",
-                   f"ZZC3-{_TAG}", "ZZTEST Advanced Immunology", "B+", "7.000", "14.000", "Total", "GPA: 7.000", "Result: Pass", "CGPA: 8.100", "Dated:"):
+                   f"ZZC3-{_TAG}", "ZZTEST Advanced Immunology", "B", "6.500", "13.000", "Total", "GPA: 6.500", "Result: Pass", "CGPA: 7.750", "Dated:"):
         assert needle in txt, f"missing in Grade Card PDF: {needle!r}"
     first = " ".join(_pdf_text(await _call("GET", f"/results/{S['R1']}/grade-card", TOK["s1"])).split())
-    assert "GPA: 9.200" in first and "CGPA: —" in first and "December 2097 Examination" in first and "Semester I (" in first
-    assert f"ZZC1-{_TAG}" in first and f"ZZC2-{_TAG}" in first and "46.000" in first
+    assert "GPA: 9.000" in first and "CGPA: —" in first and "December 2097 Examination" in first and "Semester I (" in first
+    assert f"ZZC1-{_TAG}" in first and f"ZZC2-{_TAG}" in first and "45.000" in first
     assert (await _call("GET", f"/results/{S['R2']}/grade-card", TOK["s1"])).status_code == 404
     assert (await _call("GET", f"/results/{S['R1']}/grade-card", TOK["hod2"])).status_code == 404
     pb = " ".join(_pdf_text(await _call("GET", f"/results/{S['R2']}/grade-card", TOK["s2"])).split())
-    assert "Result: Pass with Backlogs" in pb and "GPA: 7.400" in pb
+    assert "Result: Pass with Backlogs" in pb and "GPA: 6.920" in pb
 
 
 # ── Several NEW gradesheets per course, each for a subset of its students (a student is on at most one) ───────────────────────
