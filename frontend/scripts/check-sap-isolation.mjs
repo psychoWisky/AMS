@@ -98,9 +98,9 @@ const memory = () => {
   assert.deepEqual(g({}), { action: "allow" });
   // the other portal's session never renders this portal, and is cleared
   assert.deepEqual(g({ user: adminUser }), { action: "redirect", to: "/sap/login", clear: true });
-  assert.deepEqual(g({ portal: "admin", user: studentUser, pathname: "/sap/admin" }), { action: "redirect", to: "/sap/admin/login", clear: true });
+  assert.deepEqual(g({ portal: "admin", user: studentUser, pathname: "/sap/admin" }), { action: "redirect", to: "/sap/login", clear: true });
   assert.deepEqual(g({ portal: "admin", user: adminUser, pathname: "/sap/admin" }), { action: "allow" });
-  assert.deepEqual(g({ portal: "admin", user: null, pathname: "/sap/admin" }), { action: "redirect", to: "/sap/admin/login", clear: false });
+  assert.deepEqual(g({ portal: "admin", user: null, pathname: "/sap/admin" }), { action: "redirect", to: "/sap/login", clear: false });
   // temporary password: only the change-password page
   const tmp = { ...studentUser, must_change_password: true };
   assert.deepEqual(g({ user: tmp, pathname: "/sap" }), { action: "redirect", to: "/sap/change-password", clear: false });
@@ -116,7 +116,7 @@ const memory = () => {
   assert.equal(logic.isPasswordChangeRequired({ response: { status: 403, data: { detail: "Student access required." } } }), false);
   assert.equal(logic.isPasswordChangeRequired({ response: { status: 401, data: { detail: err403.response.data.detail } } }), false);
   assert.equal(logic.isPasswordChangeRequired(new Error("x")), false);
-  for (const u of ["/sap/auth/admin/login", "/sap/auth/student/login", "/sap/auth/refresh"]) assert.equal(logic.isSapAuthEntry(u), true, u);
+  for (const u of ["/sap/auth/login", "/sap/auth/admin/login", "/sap/auth/student/login", "/sap/auth/refresh"]) assert.equal(logic.isSapAuthEntry(u), true, u);
   for (const u of ["/sap/auth/me", "/sap/auth/logout", "/sap/admin/overview", "/auth/refresh", undefined]) assert.equal(logic.isSapAuthEntry(u), false, String(u));
   assert.equal(logic.sapErrorText(err403, "f"), "m");
   assert.equal(logic.sapErrorText({ response: { data: { detail: "boom" } } }, "f"), "boom");
@@ -176,7 +176,10 @@ const sapFiles = [
   assert.ok(/guardDecision\(/.test(shell), "shell uses the tested guard");
   assert.ok(!/AMSSidebar/.test(shell), "the AMS sidebar is never rendered in SAP");
   const login = read("components", "sap", "sap-login-form.tsx");
-  assert.ok(/\/sap\/auth\/\$\{portal\}\/login/.test(login) && /p !== portal/.test(login), "login posts to its own portal endpoint and checks the portal");
+  const sapApi = read("services", "sap-api.ts");
+  assert.ok(/sapLogin\(/.test(login) && /\/sap\/auth\/login`/.test(sapApi), "the one login posts to /sap/auth/login with a bare request (no portal client)");
+  assert.ok(!/sapAdminApi|sapStudentApi|sapFinanceApi|SAP_PORTALS\.\w+\.api/.test(login), "the login form uses no portal client: the server picks the portal");
+  assert.ok(/user\.portal !== portal/.test(login) && /SAP_PORTALS\[portal\]\.store\.getState\(\)\.setAuth/.test(login), "the session is stored only in the store of the portal the server returned, and a mismatching response is refused");
   assert.ok(/must_change_password \? SAP_PATHS\[portal\]\.changePassword/.test(login), "temporary password goes to the change-password step");
   const cp = read("components", "sap", "sap-change-password-form.tsx");
   assert.ok(/current_password/.test(cp) && /\/sap\/auth\/change-password/.test(cp), "change-password sends the current password to the SAP endpoint");
@@ -195,9 +198,10 @@ const sapFiles = [
   ]) assert.ok(exists(...p), `missing ${p.join("/")}`);
   assert.ok(/portal="student"/.test(read("app", "sap", "(student)", "layout.tsx")));
   assert.ok(/portal="admin"/.test(read("app", "sap", "admin", "(portal)", "layout.tsx")));
-  assert.ok(/portal="student"/.test(read("app", "sap", "login", "page.tsx")) && /portal="admin"/.test(read("app", "sap", "admin", "login", "page.tsx")));
+  assert.ok(/<SapLoginForm \/>/.test(read("app", "sap", "login", "page.tsx")), "/sap/login is the one SAP login page");
+  for (const old of [["admin", "login"], ["finance", "login"]]) assert.ok(/redirect\("\/sap\/login"\)/.test(read("app", "sap", old[0], old[1], "page.tsx")), `/sap/${old[0]}/login only redirects to the one login`);
   assert.ok(!exists("app", "(app)", "sap"), "SAP pages live outside the AMS (app) group");
-  ok("route tree: /sap/login, /sap, /sap/change-password, /sap/admin/login, /sap/admin, /sap/admin/change-password — outside (app)");
+  ok("route tree: /sap/login (the one login), /sap, /sap/change-password, /sap/admin, /sap/admin/change-password — outside (app); the old /sap/admin/login and /sap/finance/login only redirect");
 }
 
 { // Users page action
@@ -219,13 +223,13 @@ const sapFiles = [
   assert.equal(logic.SAP_STORAGE_KEYS.finance, "sap-finance-auth");
   fin.getState().setAuth(financeUser, "fa", "fr");
   assert.equal(adm.getState().access_token, null, "a Finance sign-in never touches the Administrator store");
-  assert.deepEqual(logic.SAP_PATHS.finance, { login: "/sap/finance/login", home: "/sap/finance", changePassword: "/sap/finance/change-password" });
+  assert.deepEqual(logic.SAP_PATHS.finance, { login: "/sap/login", home: "/sap/finance", changePassword: "/sap/finance/change-password" });
   // a Finance session never renders another portal's pages, and vice-versa
   for (const portal of ["admin", "student"]) {
     const d = logic.guardDecision({ portal, mounted: true, user: financeUser, accessToken: "x", pathname: logic.SAP_PATHS[portal].home });
     assert.deepEqual(d, { action: "redirect", to: logic.SAP_PATHS[portal].login, clear: true }, `${portal} portal rejects a Finance session`);
   }
-  assert.deepEqual(logic.guardDecision({ portal: "finance", mounted: true, user: adminUser, accessToken: "x", pathname: "/sap/finance" }), { action: "redirect", to: "/sap/finance/login", clear: true });
+  assert.deepEqual(logic.guardDecision({ portal: "finance", mounted: true, user: adminUser, accessToken: "x", pathname: "/sap/finance" }), { action: "redirect", to: "/sap/login", clear: true });
   assert.equal(logic.isSapAuthEntry("/sap/auth/finance/login"), true, "Finance login is never silently retried");
   // a hand-edited storage value of the wrong portal is never rehydrated
   assert.deepEqual([...shared.m.keys()], ["sap-finance-auth"], "only the Finance key was written");
@@ -238,7 +242,7 @@ const sapFiles = [
   for (const p of [["app", "sap", "finance", "login", "page.tsx"], ["app", "sap", "finance", "(portal)", "layout.tsx"], ["app", "sap", "finance", "(portal)", "page.tsx"],
     ["app", "sap", "finance", "(portal)", "change-password", "page.tsx"], ["app", "sap", "finance", "(portal)", "requests", "page.tsx"],
     ["app", "sap", "finance", "(portal)", "refunds", "page.tsx"], ["app", "sap", "finance", "(portal)", "payments", "page.tsx"]]) assert.ok(exists(...p), `missing ${p.join("/")}`);
-  assert.ok(/portal="finance"/.test(read("app", "sap", "finance", "(portal)", "layout.tsx")) && /portal="finance"/.test(read("app", "sap", "finance", "login", "page.tsx")));
+  assert.ok(/portal="finance"/.test(read("app", "sap", "finance", "(portal)", "layout.tsx")) && /redirect\("\/sap\/login"\)/.test(read("app", "sap", "finance", "login", "page.tsx")));
   // Finance pages use only the Finance client and /sap/finance/** ; there is no amount input and no administration function in them
   for (const f of ["page.tsx", "requests/page.tsx", "refunds/page.tsx", "payments/page.tsx"]) {
     const src = read("app", "sap", "finance", "(portal)", ...f.split("/"));

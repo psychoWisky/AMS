@@ -143,8 +143,8 @@ def run():
               api("GET", f"/sap/finance/payments/{pay_a}", tok).json()["status"] == "confirmed" and api("GET", f"/sap/admin/admissions/{adm_a}", admin_tok).json()["status"] == "rejected")
 
         # 8. cross-portal and AMS route rejection
-        page.goto(f"{FE}/sap/admin/payments"); page.wait_for_url(f"{FE}/sap/admin/login", timeout=20000)
-        check("a Finance session cannot open an admin page (sent to the admin login)", "Sign out" not in page.inner_text("body"))
+        page.goto(f"{FE}/sap/admin/payments"); page.wait_for_url(f"{FE}/sap/login", timeout=20000)
+        check("a Finance session cannot open an admin page (sent to the SAP login)", "Sign out" not in page.inner_text("body"))
         page.goto(f"{FE}/sap/admission"); page.wait_for_url(f"{FE}/sap/login", timeout=20000)
         check("a Finance session cannot open a student page", True)
         check("Finance token: admin API 403, student API 403, AMS API 403, own API 200",
@@ -160,11 +160,11 @@ def run():
         # 7. logout and invalidation of the old session
         page.goto(f"{FE}/sap/finance"); page.wait_for_selector("text=Sign out", timeout=20000)
         old = json.loads(page.evaluate("localStorage.getItem('sap-finance-auth')"))["state"]["access_token"]
-        page.get_by_role("button", name="Sign out").click(); page.wait_for_url(f"{FE}/sap/finance/login", timeout=20000)
+        page.get_by_role("button", name="Sign out").click(); page.wait_for_url(f"{FE}/sap/login", timeout=20000)
         check("sign-out clears the browser session and revokes the server session (old token 401)", api("GET", "/sap/finance/overview", old).status_code == 401
               and page.evaluate("localStorage.getItem('sap-finance-auth')") in (None, '{"state":{"user":null,"access_token":null,"refresh_token":null},"version":0}'), page.evaluate("localStorage.getItem('sap-finance-auth')"))
-        page.goto(f"{FE}/sap/finance/requests"); page.wait_for_url(f"{FE}/sap/finance/login", timeout=20000)
-        check("after sign-out a Finance page redirects to the Finance login", True)
+        page.goto(f"{FE}/sap/finance/requests"); page.wait_for_url(f"{FE}/sap/login", timeout=20000)
+        check("after sign-out a Finance page redirects to the SAP login", True)
         check("no uncaught page errors", not errs, errs[:3])
         br.close()
 

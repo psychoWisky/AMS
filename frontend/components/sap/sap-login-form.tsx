@@ -4,16 +4,14 @@ import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { SAP_PATHS, sapErrorText, type SapPortal } from "@/lib/sap/session-logic";
+import { SAP_PATHS, sapErrorText } from "@/lib/sap/session-logic";
 import { SAP_PORTALS } from "@/lib/sap/portals";
+import { sapLogin } from "@/services/sap-api";
 
-// SAP Phase 1 — login for ONE SAP portal. Posts to that portal's own endpoint (`/sap/auth/{portal}/login`) with that
-// portal's own client and stores the result only in that portal's own store. The backend decides eligibility; this form
-// additionally refuses a response that names the other portal.
-export function SapLoginForm({ portal }: { portal: SapPortal }) {
+// The ONE SAP login (SAP Administrator, Finance & Accounts and SAP Student). It posts to `/sap/auth/login`; the backend decides which portal the account belongs to
+// and says so in `portal`; the session is stored only in THAT portal's own store and the user is sent to that portal. Nothing the form sends picks a role.
+export function SapLoginForm() {
   const router = useRouter();
-  const { api, store, title } = SAP_PORTALS[portal];
-  const setAuth = store((s) => s.setAuth);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -22,10 +20,9 @@ export function SapLoginForm({ portal }: { portal: SapPortal }) {
     e.preventDefault();
     setLoading(true);
     try {
-      const res = await api.post(`/sap/auth/${portal}/login`, { email, password });
-      const { access_token, refresh_token, user, portal: p } = res.data;
-      if (p !== portal) throw new Error("wrong portal");
-      setAuth(user, access_token, refresh_token);
+      const { access_token, refresh_token, user, portal } = await sapLogin(email, password);
+      if (!(portal in SAP_PORTALS) || user.portal !== portal) throw new Error("unknown portal");
+      SAP_PORTALS[portal].store.getState().setAuth(user, access_token, refresh_token);
       router.replace(user.must_change_password ? SAP_PATHS[portal].changePassword : SAP_PATHS[portal].home);
     } catch (err: unknown) {
       toast.error(sapErrorText(err, "Login failed."));
@@ -41,7 +38,7 @@ export function SapLoginForm({ portal }: { portal: SapPortal }) {
           <Image src="/avfu-logo.png" alt="Assam Veterinary And Fishery University logo" width={96} height={96} priority className="mb-4" />
           <h1 className="text-2xl font-bold">AVFU SAP</h1>
           <p className="text-gray-700 text-base mt-1">Semester Admission &amp; Payment</p>
-          <p className="text-gray-700 text-base mt-1">{title} sign in</p>
+          <p className="text-gray-700 text-base mt-1">Sign in</p>
         </div>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>

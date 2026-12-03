@@ -39,7 +39,7 @@ def sap_login_api(portal, email):
     return r.json()["access_token"]
 
 def ui_login(page, portal, email):
-    page.goto(f"{FE}/sap/admin/login" if portal == "admin" else f"{FE}/sap/login")
+    page.goto(f"{FE}/sap/login")
     page.fill("#sap-email", email); page.fill("#sap-password", D["pw"]); page.click("button[type=submit]")
     page.wait_for_url(f"{FE}/sap/admin" if portal == "admin" else f"{FE}/sap", timeout=30000)
     page.wait_for_selector("text=Sign out", timeout=20000)
@@ -205,8 +205,8 @@ def run():
         check("the findings queue renders (confirmed payments of finished admissions raise no finding)", admin.get_by_text("Open reconciliation findings").count() == 1)
 
         # ── portal isolation ──────────────────────────────────────────────────────────────────────────────
-        stud.goto(f"{FE}/sap/admin/payments"); stud.wait_for_url(f"{FE}/sap/admin/login", timeout=20000)
-        check("a student session cannot open an admin page (sent to the admin login)", "Sign out" not in stud.inner_text("body"))
+        stud.goto(f"{FE}/sap/admin/payments"); stud.wait_for_url(f"{FE}/sap/login", timeout=20000)
+        check("a student session cannot open an admin page (sent to the SAP login)", "Sign out" not in stud.inner_text("body"))
         tok_s = json.loads(stud.evaluate("localStorage.getItem('sap-student-auth')"))["state"]["access_token"]
         tok_a = json.loads(admin.evaluate("localStorage.getItem('sap-admin-auth')"))["state"]["access_token"]
         check("student token: admin API 403, own API 200", api("GET", "/sap/admin/payments", tok_s).status_code == 403 and api("GET", "/sap/student/status", tok_s).status_code == 200)

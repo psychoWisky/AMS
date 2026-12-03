@@ -1,5 +1,5 @@
 import axios, { type AxiosError, type InternalAxiosRequestConfig } from "axios";
-import { isPasswordChangeRequired, isSapAuthEntry, SAP_PATHS, type SapPortal } from "@/lib/sap/session-logic";
+import { isPasswordChangeRequired, isSapAuthEntry, SAP_PATHS, type SapPortal, type SapUser } from "@/lib/sap/session-logic";
 import type { SapSessionStore } from "@/lib/sap/session-store";
 import { useSapAdminStore } from "@/stores/sap-admin.store";
 import { useSapFinanceStore } from "@/stores/sap-finance.store";
@@ -65,6 +65,14 @@ export function createSapClient(portal: SapPortal, store: SapSessionStore) {
     }
   );
   return client;
+}
+
+/** The single SAP login. A bare request: no portal session exists yet and none of the portal clients (tokens, refresh) is involved. The backend derives the portal from the
+ *  account and returns it as `portal`. */
+export async function sapLogin(email: string, password: string) {
+  return (await axios.post(`${BASE_URL}/sap/auth/login`, { email, password })).data as {
+    access_token: string; refresh_token: string; portal: SapPortal; user: SapUser;
+  };
 }
 
 export const sapAdminApi = createSapClient("admin", useSapAdminStore);

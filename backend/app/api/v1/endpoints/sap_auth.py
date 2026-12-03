@@ -1,4 +1,4 @@
-"""SAP Phase 1 (Security Spine) — SAP authentication: login (two portals), refresh, logout, me, change-password.
+"""SAP Phase 1 (Security Spine) — SAP authentication: login (one login for all three portals; the portal-specific logins remain), refresh, logout, me, change-password.
 
 Design (see docs/SAP_IMPLEMENTATION_PLAN.md §4):
   * SAP reuses the existing AMS accounts and password hashes — there is no separate credential store.
@@ -124,18 +124,36 @@ async def _pin_for_login(portal: str, user: User, db: AsyncSession) -> Optional[
     return None
 
 
-async def _sap_login(portal: str, payload: SapLoginRequest, request: Request, db: AsyncSession) -> dict:
+# The order in which the single SAP login looks for the account's portal. The exclusive SAP roles (administrator, Finance & Accounts) can never be held together
+# with any other role, so at most one portal can match for them; an account that is only a student matches the student portal.
+_LOGIN_PORTAL_ORDER = (SAP_PORTAL_ADMIN, SAP_PORTAL_FINANCE, SAP_PORTAL_STUDENT)
+
+
+async def _sap_login(portal: Optional[str], payload: SapLoginRequest, request: Request, db: AsyncSession) -> dict:
+    """`portal` given: the portal-specific login (that portal or nothing). `portal` None: the single SAP login - the portal is the first of administrator, Finance &
+    Accounts, student that the account is eligible for. Either way a failure is the same 401 and the server alone decides; nothing the client sends picks a role."""
     user = (await db.execute(select(User).where(User.email == payload.email.lower()))).scalar_one_or_none()
     password_ok = _safe_verify(payload.password, user.hashed_password if user else None)
     if user is None or not password_ok or not user.is_active:
         raise HTTPException(status_code=401, detail=_LOGIN_FAILED)
-    pinned = await _pin_for_login(portal, user, db)
+    pinned = None
+    for candidate in ((portal,) if portal else _LOGIN_PORTAL_ORDER):
+        pinned = await _pin_for_login(candidate, user, db)
+        if pinned is not None:
+            break
     if pinned is None:
         await db.rollback()
         raise HTTPException(status_code=401, detail=_LOGIN_FAILED)
     resp = _issue_sap_session(user, pinned, request, db)
     await db.commit()
     return resp
+
+
+@router.post("/login")
+async def login(payload: SapLoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    """The single SAP login (SAP Administrator, Finance & Accounts and SAP Student): the portal is derived from the account's role and returned as `portal`.
+    The three portal-specific endpoints below remain and behave as before."""
+    return await _sap_login(None, payload, request, db)
 
 
 @router.post("/admin/login")

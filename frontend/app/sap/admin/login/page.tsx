@@ -1,5 +1,6 @@
-import { SapLoginForm } from "@/components/sap/sap-login-form";
+import { redirect } from "next/navigation";
 
+// Retired URL: there is one SAP login.
 export default function SapAdminLoginPage() {
-  return <SapLoginForm portal="admin" />;
+  redirect("/sap/login");
 }

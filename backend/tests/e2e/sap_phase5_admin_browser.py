@@ -71,7 +71,7 @@ def finance_decide(fin_tok, rid, decision="approve", remark="ZZTEST browser"):
 
 
 def ui_login(page, portal, email, home):
-    page.goto(f"{FE}/sap/admin/login" if portal == "admin" else f"{FE}/sap/login")
+    page.goto(f"{FE}/sap/login")
     page.fill("#sap-email", email); page.fill("#sap-password", D["pw"]); page.click("button[type=submit]")
     page.wait_for_url(f"{FE}{home}", timeout=30000)
     page.wait_for_selector("text=Sign out", timeout=20000)
@@ -131,12 +131,12 @@ def run():
         shot(admin, "01_home")
         dash = api("GET", "/sap/admin/dashboard", admin_tok).json()
         n_conf = dash["payments"].get("confirmed", 0)
-        admin.get_by_test_id("stat-payments-confirmed").filter(has_text=re.compile(rf"{n_conf}")).wait_for(timeout=15000)      # the figures load after the page
+        admin.get_by_test_id("stat-payments-confirmed").filter(has_text=str(n_conf)).wait_for(timeout=15000)      # the figures load after the page
         tile = lambda t: admin.get_by_test_id(t).inner_text()                                                                          # noqa: E731
         check("the home dashboard shows the figures of GET /sap/admin/dashboard (batches, clearances, admissions, payments, requests)",
-              n_conf >= 4 and re.search(rf"{dash['batches'].get('active', 0)}", tile("stat-active-batches")) and re.search(rf"{dash['clearances']['awaiting_review']}", tile("stat-clearances-due"))
-              and re.search(rf"{dash['payments_needing_attention']}", tile("stat-payments-attention")) and re.search(rf"{dash['finance_requests_pending']}", tile("stat-finance-pending"))
-              and re.search(rf"{dash['admissions'].get('awaiting_confirmation', 0)}", tile("stat-admissions-awaiting")) and f"{n_conf * 9000:,}" in tile("stat-collected"), (dash, tile("stat-collected")))
+              n_conf >= 4 and re.search(rf"\b{dash['batches'].get('active', 0)}\b", tile("stat-active-batches")) and re.search(rf"\b{dash['clearances']['awaiting_review']}\b", tile("stat-clearances-due"))
+              and re.search(rf"\b{dash['payments_needing_attention']}\b", tile("stat-payments-attention")) and re.search(rf"\b{dash['finance_requests_pending']}\b", tile("stat-finance-pending"))
+              and re.search(rf"\b{dash['admissions'].get('awaiting_confirmation', 0)}\b", tile("stat-admissions-awaiting")) and f"{n_conf * 9000:,}" in tile("stat-collected"), (dash, tile("stat-collected")))
         check("the dashboard figures are for the SAP Administrator only (Finance 403, unauthenticated refused)",
               api("GET", "/sap/admin/dashboard", fin_tok).status_code == 403 and api("GET", "/sap/admin/dashboard").status_code in (401, 403))
         check("administrator navigation links the Finance requests and Refunds queues", all(admin.get_by_role("link", name=n, exact=True).count() >= 1 for n in ("Finance requests", "Refunds")))
@@ -316,11 +316,11 @@ def run():
         check("an unauthenticated caller is refused", api("GET", "/sap/admin/refunds").status_code in (401, 403))
         check("only the administrator may withdraw a refund or a request (Finance 403)", api("POST", f"/sap/admin/refunds/{refund_d}/withdraw", fin_tok, json={"remark": "x"}).status_code == 403)
         ui_login(stud, "student", S["e5f"]["email"], "/sap")
-        stud.goto(f"{FE}/sap/admin/refunds"); stud.wait_for_url(f"{FE}/sap/admin/login", timeout=20000)
-        check("a student session cannot open the administrator refund queue (sent to the admin login)", "Refunds" not in stud.inner_text("body") or "Sign in" in stud.inner_text("body"))
+        stud.goto(f"{FE}/sap/admin/refunds"); stud.wait_for_url(f"{FE}/sap/login", timeout=20000)
+        check("a student session cannot open the administrator refund queue (sent to the SAP login)", "Refunds" not in stud.inner_text("body") or "Sign in" in stud.inner_text("body"))
         fin.goto(f"{FE}/sap/finance/login"); fin.fill("#sap-email", D["finance"]); fin.fill("#sap-password", D["pw"]); fin.click("button[type=submit]"); fin.wait_for_url(f"{FE}/sap/finance", timeout=30000)
-        fin.goto(f"{FE}/sap/admin/finance-requests"); fin.wait_for_url(f"{FE}/sap/admin/login", timeout=20000)
-        check("a Finance session cannot open the administrator Finance-request queue (sent to the admin login)", fin.url == f"{FE}/sap/admin/login")
+        fin.goto(f"{FE}/sap/admin/finance-requests"); fin.wait_for_url(f"{FE}/sap/login", timeout=20000)
+        check("a Finance session cannot open the administrator Finance-request queue (sent to the SAP login)", fin.url == f"{FE}/sap/login")
 
         # ── student: refunded earlier cycle, new payment required ────────────────────────────────────────────────────
         ui_login(stud, "student", S["e5f"]["email"], "/sap")

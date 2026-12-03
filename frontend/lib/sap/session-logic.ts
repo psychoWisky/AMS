@@ -13,10 +13,11 @@ export interface SapUser {
   student_roll?: string | null;
 }
 
+// ONE login page for all three portals (the server finds the portal from the account); each portal keeps its own home and change-password page.
 export const SAP_PATHS: Record<SapPortal, { login: string; home: string; changePassword: string }> = {
-  admin: { login: "/sap/admin/login", home: "/sap/admin", changePassword: "/sap/admin/change-password" },
+  admin: { login: "/sap/login", home: "/sap/admin", changePassword: "/sap/admin/change-password" },
   student: { login: "/sap/login", home: "/sap", changePassword: "/sap/change-password" },
-  finance: { login: "/sap/finance/login", home: "/sap/finance", changePassword: "/sap/finance/change-password" },
+  finance: { login: "/sap/login", home: "/sap/finance", changePassword: "/sap/finance/change-password" },
 };
 
 export const SAP_STORAGE_KEYS: Record<SapPortal, string> = { admin: "sap-admin-auth", student: "sap-student-auth", finance: "sap-finance-auth" };
@@ -56,7 +57,7 @@ export function isPasswordChangeRequired(err: unknown): boolean {
 
 /** Login / refresh calls must never trigger the silent-refresh-and-retry path. */
 export function isSapAuthEntry(url: string | undefined): boolean {
-  return !!url && /\/sap\/auth\/(admin\/login|student\/login|finance\/login|refresh)$/.test(url.split("?")[0]);
+  return !!url && /\/sap\/auth\/(login|admin\/login|student\/login|finance\/login|refresh)$/.test(url.split("?")[0]);
 }
 
 export function sapErrorText(err: unknown, fallback: string): string {

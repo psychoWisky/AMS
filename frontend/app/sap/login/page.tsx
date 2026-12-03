@@ -1,5 +1,6 @@
 import { SapLoginForm } from "@/components/sap/sap-login-form";
 
-export default function SapStudentLoginPage() {
-  return <SapLoginForm portal="student" />;
+// The one SAP login (administrator, Finance & Accounts and student).
+export default function SapLoginPage() {
+  return <SapLoginForm />;
 }
