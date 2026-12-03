@@ -414,7 +414,7 @@ async def _required_instructor_ids(db: AsyncSession, sheet: GradeSheet) -> set:
     return ids
 
 
-SU_GRADES = ("S", "US", "I")   # Satisfactory / Unsatisfactory / Incomplete — never counted in GPA (AX.3)
+SU_GRADES = ("S", "US", "I")   # S / US / I — never counted in GPA (AX.3)
 
 
 def _is_su_sheet(sheet: GradeSheet) -> bool:
@@ -649,8 +649,8 @@ async def assigned_courses(
 
 
 # BUSINESS_LOGIC.md AZ — who may be put on a Make-up / Repeat gradesheet, from the student's LATEST finalized (CoE-approved) result in this offering.
-MAKEUP_GRADES = ("AB", "US")    # authorised absent, or Unsatisfactory (re-exam)
-REPEAT_GRADES = ("F", "I")      # failed / unauthorised absent, or Incomplete
+MAKEUP_GRADES = ("AB",)          # authorised absent. US stays on its own sheet: the teacher updates it there (a revert reopens the sheet)
+REPEAT_GRADES = ("F", "I")      # failed / unauthorised absent, or I
 
 
 async def _latest_grades(db: AsyncSession, offering_id: UUID) -> dict:
@@ -750,7 +750,7 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
         ok_grades = MAKEUP_GRADES if body.gradesheet_type == "make_up" else REPEAT_GRADES
         eligible = {sid for sid, letter in latest.items() if letter in ok_grades}
         if body.student_ids is not None and any(sid not in eligible for sid in body.student_ids):
-            raise HTTPException(400, "Only " + ("authorised-absent (AB) or Unsatisfactory (US)" if body.gradesheet_type == "make_up" else "failed (F), unauthorised-absent or Incomplete (I)")
+            raise HTTPException(400, "Only " + ("authorised-absent (AB)" if body.gradesheet_type == "make_up" else "failed (F), unauthorised-absent or I")
                                 + " students of the finalized gradesheet can be put on this gradesheet.")
         enrollments = [e for e in enrollments if e.student_id in eligible]
         if not enrollments:
@@ -887,7 +887,7 @@ async def save_entries(sheet_id: UUID, body: EntriesIn, db: AsyncSession = Depen
         if item.absent_type not in (None, "authorized", "unauthorized"):
             raise HTTPException(400, "Absent type must be 'authorized' or 'unauthorized'.")
         if su and item.su_grade not in (None, *SU_GRADES):
-            raise HTTPException(400, "The grade must be S (Satisfactory), US (Unsatisfactory) or I (Incomplete).")
+            raise HTTPException(400, "The grade must be S, US or I.")
         if not su and item.su_grade is not None:
             raise HTTPException(400, "S / US / I grades apply only to non-credit courses.")
         for code, value in item.component_marks.items():

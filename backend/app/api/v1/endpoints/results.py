@@ -328,11 +328,15 @@ async def coe_semesters(db: AsyncSession = Depends(get_db), user: User = Depends
 async def coe_semester_students(semester_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(_COE))):
     """Every student with an approved registration in the semester, how many of their
     courses have a finalized gradesheet entry, and their compiled result (if any)."""
-    if not await db.get(Semester, semester_id):
+    semester = (await db.execute(select(Semester).options(selectinload(Semester.calendar)).where(Semester.id == semester_id))).scalar_one_or_none()
+    if not semester:
         raise HTTPException(404, "Semester not found.")
+    ay = semester.calendar.academic_year if semester.calendar else None
+    start_year = int(ay[:4]) if ay and ay[:4].isdigit() else None
     enrollments = (await db.execute(
         select(StudentEnrollment).options(
-            selectinload(StudentEnrollment.student), selectinload(StudentEnrollment.offering).selectinload(CourseOffering.course),
+            selectinload(StudentEnrollment.student).selectinload(User.program), selectinload(StudentEnrollment.student).selectinload(User.department),
+            selectinload(StudentEnrollment.student).selectinload(User.college), selectinload(StudentEnrollment.offering).selectinload(CourseOffering.course),
         ).join(CourseOffering, CourseOffering.id == StudentEnrollment.offering_id)
         .where(CourseOffering.semester_id == semester_id, StudentEnrollment.status == "approved")
     )).scalars().all()
@@ -352,6 +356,11 @@ async def coe_semester_students(semester_id: UUID, db: AsyncSession = Depends(ge
         r = results.get(sid)
         out.append({
             "student_id": str(sid), "name": s["student"].full_name, "roll_no": s["student"].student_roll,
+            # filter facets (Result Compilation): Year = year of study = academic-year start - admission year + 1
+            "programme": s["student"].program.name if s["student"].program else None,
+            "college": (s["student"].college.name if s["student"].college else None),
+            "department": s["student"].department.name if s["student"].department else None,
+            "year": (start_year - s["student"].admission_year + 1) if start_year and s["student"].admission_year else None,
             "courses_total": s["total"], "courses_finalized": s["done"], "pending_courses": sorted(s["pending"]),
             "ready": s["total"] > 0 and s["done"] == s["total"],
             "result": {"id": str(r.id), "status": r.status, "result_status": r.result_status, "gpa": gpa_text(r)} if r else None,

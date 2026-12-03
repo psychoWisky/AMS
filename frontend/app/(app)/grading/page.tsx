@@ -240,7 +240,7 @@ function ManageOffering({ offeringId, onBack }: { offeringId: string; onBack: ()
 // ── Gradesheet details / data entry / approval ───────────────────────────────
 
 interface Edit { marks: Record<string, string>; attendance: string; remark: string; absentType: "" | "authorized" | "unauthorized"; su: string }
-const SU_LABEL: Record<string, string> = { S: "S — Satisfactory", US: "US — Unsatisfactory", I: "I — Incomplete" };
+const SU_LABEL: Record<string, string> = { S: "S", US: "US", I: "I" };
 const parseNum = (v: string): number | null => (v.trim() === "" ? null : Number(v));
 function buildEdits(d: GradesheetDetail): Record<string, Edit> {
   const next: Record<string, Edit> = {};
@@ -498,7 +498,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
                     </td>
                     {editable && <td className={cell}>
                       <select value={ed.absentType} onChange={(ev) => setEdit(e.student_id, { absentType: ev.target.value as Edit["absentType"] })} className="border border-gray-200 rounded-md px-1.5 py-1 text-sm">
-                        <option value="">Present</option><option value="authorized">Authorised absent</option><option value="unauthorized">Unauthorised absent</option>
+                        <option value="">—</option><option value="authorized">Authorised absent</option><option value="unauthorized">Unauthorised absent</option>
                       </select></td>}
                   </tr>
                 );

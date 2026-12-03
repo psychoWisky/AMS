@@ -47,6 +47,7 @@
   <p class="sub">{{ academic_year or "—" }}</p>
 
   <table class="student">
+    <tr><td class="k">Reg No.</td><td>{{ student.roll_no or "—" }}</td></tr>
     <tr><td class="k">Roll No.</td><td>{{ student.roll_no or "—" }}</td></tr>
     <tr><td class="k">Name</td><td>{{ student.name or "—" }}</td></tr>
     <tr><td class="k">College/Department Name</td><td>{{ student.college or "—" }}{% if student.department %} / {{ student.department }}{% endif %}</td></tr>
@@ -63,10 +64,11 @@
       <tr>
         <td>{{ c.course_number }}</td>
         <td class="left">{{ c.course_title }}</td>
-        <td>{{ c.grade_letter }}</td>
-        <td>{{ "%.3f"|format(c.grade_points) }}</td>
+        {% set no_points = c.grade_letter in ["S", "US", "I", "AB"] %}
+        <td>{% if no_points or c.grade_letter == "F" %}{{ c.grade_letter }}{% endif %}</td>
+        <td>{% if not no_points %}{{ "%.3f"|format(c.grade_points) }}{% endif %}</td>
         <td>{{ "%g"|format(c.credits) }}</td>
-        <td>{{ "%.3f"|format(c.credit_points) }}</td>
+        <td>{% if not no_points %}{{ "%.3f"|format(c.credit_points) }}{% endif %}</td>
       </tr>
       {% endfor %}
       <tr class="total">

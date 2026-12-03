@@ -18,6 +18,7 @@ import { ResultDetailModal } from "@/components/ui/result-parts";
 interface SemesterOpt { semester_id: string; name: string; academic_year: string | null }
 interface StudentRow {
   student_id: string; name: string | null; roll_no: string | null;
+  programme: string | null; college: string | null; department: string | null; year: number | null;
   courses_total: number; courses_finalized: number; pending_courses: string[]; ready: boolean;
   result: { id: string; status: "compiled" | "published"; result_status: string; gpa: string | null } | null;
 }
@@ -25,10 +26,15 @@ type Choice = "" | "pass" | "pass_with_backlogs";
 
 const th = "text-left px-4 py-3 font-semibold text-gray-700";
 const NO_STUDENTS: StudentRow[] = [];
+const sel = "border border-gray-200 rounded-xl px-3 py-2.5 text-base focus:outline-none";
+const uniq = (xs: (string | null)[]) => [...new Set(xs.filter((x): x is string => !!x))].sort();
 
 export default function ResultCompilationPage() {
   const qc = useQueryClient();
+  const [year, setYear] = useState("");                                     // Academic Year
   const [semesterId, setSemesterId] = useState("");
+  const [fProgramme, setFProgramme] = useState(""); const [fStudyYear, setFStudyYear] = useState("");
+  const [fCollege, setFCollege] = useState(""); const [fDepartment, setFDepartment] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [choice, setChoice] = useState<Record<string, Choice>>({});
   const [viewId, setViewId] = useState<string | null>(null);
@@ -46,7 +52,12 @@ export default function ResultCompilationPage() {
   });
 
   // Reset the per-row choices/selection whenever a new student list arrives (derived while rendering).
-  const students = studentsData ?? NO_STUDENTS;
+  const allStudents = studentsData ?? NO_STUDENTS;
+  // Programme / Year / College / Department narrow the list; their choices come from the students registered in the chosen semester.
+  const students = allStudents.filter((s) => (!fProgramme || s.programme === fProgramme) && (!fStudyYear || String(s.year) === fStudyYear)
+    && (!fCollege || s.college === fCollege) && (!fDepartment || s.department === fDepartment));
+  const years = uniq(semesters.map((s) => s.academic_year));
+  const semestersOfYear = semesters.filter((s) => !year || s.academic_year === year);
   const [syncedFor, setSyncedFor] = useState<StudentRow[] | undefined>(undefined);
   if (studentsData && studentsData !== syncedFor) {
     setSyncedFor(studentsData);
@@ -92,11 +103,23 @@ export default function ResultCompilationPage() {
         <Link href="/grading" className="px-4 py-2.5 border border-[#0D6E6E] text-[#0D6E6E] rounded-xl font-semibold hover:bg-[#E6F4F4]">Gradesheet Approvals</Link>
       </div>
 
-      <div className="mb-4">
-        <select value={semesterId} onChange={(e) => setSemesterId(e.target.value)} className="border border-gray-200 rounded-xl px-3 py-2.5 text-base focus:outline-none min-w-[18rem]">
-          <option value="">{semLoading ? "Loading semesters…" : "Select a semester"}</option>
-          {semesters.map((s) => <option key={s.semester_id} value={s.semester_id}>{s.name} — {s.academic_year ?? "—"}</option>)}
+      <div className="mb-4 flex flex-wrap gap-3">
+        <select aria-label="Academic Year" value={year} onChange={(e) => { setYear(e.target.value); setSemesterId(""); }} className={sel}>
+          <option value="">{semLoading ? "Loading…" : "Academic Year"}</option>
+          {years.map((y) => <option key={y} value={y}>{y}</option>)}
         </select>
+        <select aria-label="Semester" value={semesterId} onChange={(e) => { setSemesterId(e.target.value); setFProgramme(""); setFStudyYear(""); setFCollege(""); setFDepartment(""); }} className={`${sel} min-w-[14rem]`}>
+          <option value="">Select a semester</option>
+          {semestersOfYear.map((s) => <option key={s.semester_id} value={s.semester_id}>{s.name}{year ? "" : ` — ${s.academic_year ?? "—"}`}</option>)}
+        </select>
+        {semesterId && (
+          <>
+            <select aria-label="Programme" value={fProgramme} onChange={(e) => setFProgramme(e.target.value)} className={sel}><option value="">All programmes</option>{uniq(allStudents.map((s) => s.programme)).map((v) => <option key={v}>{v}</option>)}</select>
+            <select aria-label="Year" value={fStudyYear} onChange={(e) => setFStudyYear(e.target.value)} className={sel}><option value="">All years</option>{uniq(allStudents.map((s) => (s.year ? String(s.year) : null))).map((v) => <option key={v} value={v}>Year {v}</option>)}</select>
+            <select aria-label="College" value={fCollege} onChange={(e) => setFCollege(e.target.value)} className={sel}><option value="">All colleges</option>{uniq(allStudents.map((s) => s.college)).map((v) => <option key={v}>{v}</option>)}</select>
+            <select aria-label="Department" value={fDepartment} onChange={(e) => setFDepartment(e.target.value)} className={sel}><option value="">All departments</option>{uniq(allStudents.map((s) => s.department)).map((v) => <option key={v}>{v}</option>)}</select>
+          </>
+        )}
       </div>
 
       {semesterId && (

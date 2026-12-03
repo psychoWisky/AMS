@@ -152,7 +152,7 @@ export function GradesheetStructureModal({ mode, offering, students = [], sheets
 
           {nonCredit ? (
             <p className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
-              Non-credit course: no marks structure. You will grade each student <b>S</b> (Satisfactory), <b>US</b> (Unsatisfactory) or <b>I</b> (Incomplete). These grades are not counted in the GPA.
+              Non-credit course: no marks structure. You will grade each student <b>S</b>, <b>US</b> or <b>I</b>. These grades are not counted in the GPA.
             </p>
           ) : (<>
           <div className="border border-gray-200 rounded-xl p-4 space-y-3">

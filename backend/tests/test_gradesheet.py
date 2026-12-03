@@ -435,7 +435,7 @@ import app.api.v1.endpoints.grading as _gr
 
 @contextlib.contextmanager
 def _latest_as(letter, *keys):
-    """AZ — Make up / Repeat take only students whose latest FINALIZED grade is AB/US or F/I. These older tests only exercise creation, so they pretend `keys`
+    """AZ — Make up / Repeat take only students whose latest FINALIZED grade is AB or F/I. These older tests only exercise creation, so they pretend `keys`
     (student keys) already hold `letter` on a finalized sheet; the real eligibility rules have their own test (t_makeup_repeat_eligibility_...)."""
     real = _gr._latest_grades
 
@@ -568,7 +568,7 @@ async def t_absent_types_ab_and_f():
 
 
 async def t_makeup_repeat_eligibility_and_delete_draft():
-    """AZ — Make up: only AB / US students; Repeat: only F / I students; a draft (and only a draft) can be deleted by its creator."""
+    """AZ — Make up: only AB students (US stays on its own sheet); Repeat: only F / I students; a draft (and only a draft) can be deleted by its creator."""
     body = lambda t: {"offering_id": str(OFF["o1"]), "gradesheet_type": t, **_theory_only(), "student_ids": [str(U["s3"])]}  # noqa: E731
     with _latest_as("AB", "s3"):
         v = (await _call("GET", f"/grading/offering/{OFF['o1']}/sheets", TOK["fac_a"])).json()
@@ -584,6 +584,9 @@ async def t_makeup_repeat_eligibility_and_delete_draft():
         r = await _call("POST", "/grading/sheets", TOK["fac_a"], json=body("repeat"))
         assert r.status_code == 201, r.text
         rid = r.json()["id"]
+    with _latest_as("US", "s3"):
+        for t in ("make_up", "repeat"):
+            assert (await _call("POST", "/grading/sheets", TOK["fac_a"], json=body(t))).status_code == 400, ("US has no follow-up sheet", t)
     with _latest_as("F"):
         r = await _call("POST", "/grading/sheets", TOK["fac_a"], json={k: v for k, v in body("repeat").items() if k != "student_ids"})
         assert r.status_code == 400, ("nobody eligible", r.text)
@@ -1133,7 +1136,7 @@ async def t_grade_card_pdf_content_and_security():
     txt = " ".join(_pdf_text(await _call("GET", f"/results/{S['R1_S2']}/grade-card", TOK["s1"])).split())
     for needle in ("Assam Veterinary and Fishery University", "Statement of Marks/Grades", f"{S['PG'].name} ({_LABEL} College)", f"Semester II ({_LABEL} College)",
                    "May 2098 Examination", "2097-98", f"ZZGS-1-{_TAG}", "GSS1", "Sub Code/Course ID", "Subject/Papers", "Grade Points", "Credit Points",
-                   f"ZZC3-{_TAG}", "ZZTEST Advanced Immunology", "B", "6.500", "13.000", "Total", "GPA: 6.500", "Result: Pass", "CGPA: 7.750", "Dated:"):
+                   f"ZZC3-{_TAG}", "ZZTEST Advanced Immunology", "6.500", "13.000", "Total", "GPA: 6.500", "Result: Pass", "CGPA: 7.750", "Dated:"):
         assert needle in txt, f"missing in Grade Card PDF: {needle!r}"
     first = " ".join(_pdf_text(await _call("GET", f"/results/{S['R1']}/grade-card", TOK["s1"])).split())
     assert "GPA: 9.000" in first and "CGPA: —" in first and "December 2097 Examination" in first and "Semester I (" in first
@@ -1388,7 +1391,7 @@ async def main() -> None:
             "Only the creating instructor enters data (co-instructors/outsiders cannot)": t_only_the_creator_enters_data,
             "Absent student gets F": t_absent_student_gets_grade_f,
             "ABSENT dropdown: authorised -> AB (no grade), unauthorised -> F (AZ)": t_absent_types_ab_and_f,
-            "MAKE UP / REPEAT eligibility (AB,US / F,I) + delete a draft only (AZ)": t_makeup_repeat_eligibility_and_delete_draft,
+            "MAKE UP / REPEAT eligibility (AB / F,I) + delete a draft only (AZ)": t_makeup_repeat_eligibility_and_delete_draft,
             "WH: GPA and CGPA withheld while a course is AB / F / I / US (AZ)": t_withheld_gpa_and_cgpa,
             "Structure update rules (existing marks guard)": t_structure_update_rules,
             "Submit requires complete marks and the creator": t_submit_requires_complete_marks,
