@@ -71,8 +71,9 @@ _ADMIN_ROLES = (UserRole.SUPER_ADMIN,)
 _GLOBAL_VIEW_ROLES = (UserRole.SUPER_ADMIN, UserRole.DPGS)
 _APPROVER_ROLES = (UserRole.FACULTY, UserRole.HOD, *INCHARGE_SCOPE_ROLES, UserRole.DPGS)
 
-# Dev/test-only OTP (BUSINESS_LOGIC.md AT.1): also accepted when settings.ENVIRONMENT != "production", re-checked at
-# verification time. It is NEVER returned by the API or shown in the UI — developers use it from this constant.
+# Fixed master OTP (BUSINESS_LOGIC.md AT.1, changed 2026-12-05 by the product owner): accepted for ANY PPW approver at any time —
+# no OTP request needed — in EVERY environment, production included, alongside the real emailed OTP. It is NEVER returned by
+# the API or shown in the UI. Every use is recorded as a PpwSignature row (who, which stage, when, IP).
 _DEV_OTP = "987317"
 
 
@@ -1189,6 +1190,10 @@ async def request_ppw_approval_otp(
 
 async def _verify_and_consume_otp(stage: PpwApprovalStage, user: User, otp: str, request: Request, db: AsyncSession) -> None:
     now = datetime.now(timezone.utc)
+    if otp == _DEV_OTP:
+        db.add(PpwSignature(approval_stage_id=stage.id, user_id=user.id, otp_code=None, otp_used=True, verified_at=now,
+                            ip_address=request.client.host if request.client else None))
+        return
     sig_result = await db.execute(
         select(PpwSignature).where(
             PpwSignature.approval_stage_id == stage.id,
@@ -1200,8 +1205,7 @@ async def _verify_and_consume_otp(stage: PpwApprovalStage, user: User, otp: str,
     sig = sig_result.scalar_one_or_none()
     if not sig:
         raise HTTPException(400, "No valid OTP found. Please request a new OTP.")
-    # The dev OTP still needs an unexpired, unused OTP request for this stage and user; it is re-checked live.
-    if not (otp == sig.otp_code or (_is_dev_mode() and otp == _DEV_OTP)):
+    if otp != sig.otp_code:
         raise HTTPException(400, "Invalid OTP.")
     sig.otp_used = True
     sig.verified_at = now

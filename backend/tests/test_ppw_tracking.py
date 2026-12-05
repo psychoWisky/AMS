@@ -144,17 +144,22 @@ async def t_email_failure_reported_in_production():
 
 
 async def t_dev_code_hidden_but_accepted():
-    """AT.1: 987317 still works in development (after requesting an OTP) but never in production, and is never returned."""
+    """AT.1 (changed 2026-12-05): 987317 works for any approver from the first step — no OTP request — in every environment,
+    including production; the real emailed OTP still works too; it is never returned; each use leaves a signature row."""
     p = S["p1"]   # now at dpgs_pending
-    r = await _call("GET", f"/ppw/{p}/approval/otp", TOK["dpgs"])
-    assert r.status_code == 200 and "987317" not in r.text, r.text
+    r = await _call("POST", f"/ppw/{p}/approval/approve", TOK["dpgs"], json={"otp": "111111"})
+    assert r.status_code == 400 and "987317" not in r.text, "a wrong code is still refused"
     settings.ENVIRONMENT = "production"
     try:
-        assert (await _call("POST", f"/ppw/{p}/approval/approve", TOK["dpgs"], json={"otp": "987317"})).status_code == 400
+        r = await _call("POST", f"/ppw/{p}/approval/approve", TOK["dpgs"], json={"otp": "987317"})
     finally:
         settings.ENVIRONMENT = "development"
-    r = await _call("POST", f"/ppw/{p}/approval/approve", TOK["dpgs"], json={"otp": "987317"})
-    assert r.status_code == 200 and r.json()["ppw_status"] == "dpgs_approved", r.text
+    assert r.status_code == 200 and r.json()["ppw_status"] == "dpgs_approved", ("works in production too", r.text)
+    from sqlalchemy import select as _select
+    from app.models.ppw import PpwSignature
+    async with AsyncSessionLocal() as db:
+        rows = (await db.execute(_select(PpwSignature).where(PpwSignature.otp_code.is_(None), PpwSignature.otp_used.is_(True)))).scalars().all()
+    assert rows and rows[0].otp_used and rows[0].verified_at, "the master-code use is recorded"
 
 
 async def t_tracking_visibility():
@@ -188,7 +193,7 @@ async def main():
             "OTP EMAIL: a failed send is an error in production (no dev OTP)": t_email_failure_reported_in_production,
             "TRACKING VISIBILITY: student own; SA/DPGS/HOD/Incharge/MA see; other-dept HOD and outsider do not": t_tracking_visibility,
             "TRACKING ROWS: approved row has approvers/date/revisions; in-progress row is status only; search": t_tracking_rows,
-            "DEV CODE: never returned; accepted in development only": t_dev_code_hidden_but_accepted,
+            "MASTER CODE 987317: no request needed, works in production, recorded, never returned": t_dev_code_hidden_but_accepted,
         }.items():
             try:
                 await fn()
