@@ -15,7 +15,7 @@ export interface ThesisStage {
 export interface SignatureRow { role_label: string; status: "Signed" | "Approved" | "Pending"; acted_at: string | null }
 export interface RevertInfo { reverted_by: string | null; role: string | null; department: string | null; reverted_at: string | null; remark: string | null }
 export interface ExternalReportRow {
-  id: string; name: string; status: string; report_available: boolean; submitted_at: string | null; dpgs_approved_at: string | null;
+  id: string; name: string; status: string; report_available: boolean; submitted_at: string | null; dpgs_approved_at: string | null; can_upload_on_behalf?: boolean;
 }
 export interface Pg25Summary {
   id: string; status: string; status_label: string;
@@ -191,12 +191,13 @@ export function RevertNotice({ info }: { info: RevertInfo }) {
   );
 }
 
-export function ExternalReportTable({ rows }: { rows: ExternalReportRow[] }) {
+export function ExternalReportTable({ rows, onUpload, uploading }: { rows: ExternalReportRow[]; onUpload?: (evaluationId: string, file: File) => void; uploading?: boolean }) {
+  const canUpload = !!onUpload && rows.some((r) => r.can_upload_on_behalf);   // Incharge only: an examiner who does not use AMS sends the report to the Incharge
   return (
     <div className="bg-white rounded-2xl border border-gray-200 overflow-x-auto">
       <table className="w-full text-sm">
         <thead className="bg-gray-50 border-b border-gray-200">
-          <tr>{["#SL NO", "Name", "Evaluated Thesis", "Evaluation Report", "Status"].map((h) => <th key={h} className="text-left px-4 py-2.5 font-semibold text-gray-600">{h}</th>)}</tr>
+          <tr>{["#SL NO", "Name", "Evaluated Thesis", "Evaluation Report", "Status", ...(canUpload ? ["Upload on examiner's behalf"] : [])].map((h) => <th key={h} className="text-left px-4 py-2.5 font-semibold text-gray-600">{h}</th>)}</tr>
         </thead>
         <tbody>
           {rows.map((r, i) => (
@@ -205,10 +206,20 @@ export function ExternalReportTable({ rows }: { rows: ExternalReportRow[] }) {
               <td className="px-4 py-2.5 font-semibold text-gray-800">{r.name}</td>
               <td className="px-4 py-2.5 text-gray-500">N/A</td>
               <td className="px-4 py-2.5">{r.report_available ? "Report" : "—"}</td>
-              <td className="px-4 py-2.5"><span className="text-green-700 font-semibold">{r.status === "approved" ? "Signed" : r.status}</span></td>
+              <td className="px-4 py-2.5"><span className={`font-semibold ${r.status === "assigned" ? "text-gray-600" : "text-green-700"}`}>{r.status === "approved" ? "Signed" : r.status === "assigned" ? "Examiner selected" : r.status}</span></td>
+              {canUpload && (
+                <td className="px-4 py-2.5">
+                  {r.can_upload_on_behalf ? (
+                    <label className={`inline-block px-3 py-1.5 rounded-lg text-xs font-semibold border border-[#0D6E6E] text-[#0D6E6E] cursor-pointer hover:bg-teal-50 ${uploading ? "opacity-50 pointer-events-none" : ""}`}>
+                      Upload report (.docx)
+                      <input type="file" accept=".docx" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) onUpload?.(r.id, f); e.target.value = ""; }} />
+                    </label>
+                  ) : "—"}
+                </td>
+              )}
             </tr>
           ))}
-          {rows.length === 0 && <tr><td colSpan={5} className="px-4 py-4 text-gray-500 text-center">No approved external report yet.</td></tr>}
+          {rows.length === 0 && <tr><td colSpan={canUpload ? 6 : 5} className="px-4 py-4 text-gray-500 text-center">No approved external report yet.</td></tr>}
         </tbody>
       </table>
     </div>

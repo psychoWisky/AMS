@@ -55,6 +55,7 @@ from app.core.student_scope import (
     incharge_can_access_program, resolve_student_program,
 )
 from app.db.base import get_db
+from app.models.audit import AuditLog
 from app.models.enrollment import CourseRegistration
 from app.models.external_examiner import ExternalExaminer, ExternalExaminerAssignment
 from app.models.ppw import Ppw
@@ -727,6 +728,9 @@ def _external_report_section(t: Thesis, viewer: User) -> dict:
         return {"external_evaluation_completed": any_approved}
     if role in (UserRole.DPGS, UserRole.SUPER_ADMIN):
         return {"external_report": [_evaluation_row(ev) for ev in t.evaluations]}
+    if role in INCHARGE_SCOPE_ROLES:     # the Incharge records a report an examiner sent outside AMS, so they must see who is still pending
+        return {"external_report": [{**_evaluation_row(ev), "can_upload_on_behalf": ev.status == "pending" and t.status == "external_examiner_pending"} for ev in t.evaluations],
+                "external_evaluation_completed": any_approved}
     return {"external_evaluation_completed": any_approved}
 
 
@@ -826,6 +830,17 @@ async def _thesis_dict(t: Thesis, viewer: User, db: AsyncSession) -> dict:
         body["stages"] = [_stage_dict(st, dept_names) for st in cycle.stages] if cycle else []
         body["signature_table"] = _signature_table(t, cycle)
         body.update(_external_report_section(t, viewer))
+        if viewer.active_role in (UserRole.DPGS, UserRole.SUPER_ADMIN) and not is_final and not t.evaluations:
+            # No evaluation rows exist until DPGS approves and sends the thesis for evaluation, so show the examiner(s) the VC has already selected (active assignments).
+            picked = (await db.execute(
+                select(ExternalExaminerAssignment).options(selectinload(ExternalExaminerAssignment.examiner).selectinload(ExternalExaminer.user))
+                .where(ExternalExaminerAssignment.student_id == t.student_id, ExternalExaminerAssignment.status == "active")
+                .order_by(ExternalExaminerAssignment.created_at)
+            )).scalars().all()
+            body["external_report"] = [
+                {"id": str(a.id), "name": _person_name(a.examiner.user) or "External Examiner", "status": "assigned",
+                 "report_available": False, "submitted_at": None, "dpgs_approved_at": None} for a in picked
+            ]
     return body
 
 
@@ -978,12 +993,22 @@ async def list_pending_approvals(db: AsyncSession = Depends(get_db), user: User 
 
 
 @router.get("/all")
-async def list_all_theses(db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_OVERSIGHT_ROLES))):
-    """Read-only list of every submitted Thesis (Initial and Final) for Super Admin / Vice Chancellor."""
+async def list_all_theses(db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_OVERSIGHT_ROLES, *_APPROVER_ROLES))):
+    """Read-only list of every submitted Thesis (Initial and Final) for Super Admin / Vice Chancellor; the approval roles get the same list narrowed
+    to the theses they may view (`_authorize_view`), so a thesis stays reachable after it has left their own stage (e.g. while awaiting external examiners)."""
     theses = (await db.execute(
         select(Thesis).options(selectinload(Thesis.student).selectinload(User.program), selectinload(Thesis.student).selectinload(User.department))
         .where(Thesis.status != "draft").order_by(Thesis.submitted_at.desc()).limit(500)
     )).scalars().all()
+    if user.active_role not in _OVERSIGHT_ROLES:
+        visible = []
+        for t in theses:
+            try:
+                await _authorize_view(t, user, db)
+                visible.append(t)
+            except HTTPException:
+                continue
+        theses = visible
     return [{
         "thesis_id": str(t.id), "thesis_type": t.thesis_type, "student_name": t.student.full_name, "student_roll": t.student.student_roll,
         "degree_name": t.student.program.name if t.student.program else None,
@@ -2503,6 +2528,13 @@ async def upload_evaluation_report(
         raise HTTPException(404, "Evaluation not found.")
     if t.status != "external_examiner_pending" or ev.status != "pending":
         raise HTTPException(400, "This evaluation is not currently open for submission.")
+    await _store_evaluation_report(t, ev, file, db)
+    await db.commit()
+    return {"message": "Evaluation report submitted.", "status": ev.status}
+
+
+async def _store_evaluation_report(t: Thesis, ev: ThesisExternalEvaluation, file: UploadFile, db: AsyncSession) -> None:
+    """Validates and stores the report file, marks the evaluation submitted and moves the thesis to DPGS final approval once every examiner has submitted. Caller commits."""
     data, digest = await _validate_docx_upload(file)
     stored_name = f"{secrets.token_hex(16)}.docx"
     _write_stored(t.id, stored_name, data)
@@ -2516,8 +2548,28 @@ async def upload_evaluation_report(
     await db.flush()
     if all(e.status in ("submitted", "approved") for e in t.evaluations):
         t.status = "dpgs_final_pending"
+
+
+@router.post("/{thesis_id}/evaluations/{evaluation_id}/report/by-incharge", status_code=201)
+async def upload_evaluation_report_by_incharge(
+    thesis_id: UUID, evaluation_id: UUID, request: Request, file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*INCHARGE_SCOPE_ROLES)),
+):
+    """An External Examiner who will not use AMS sends the report to the Incharge Academic Cell, who uploads it here on the examiner's behalf (same file rules
+    and same effect as the examiner's own upload). Limited to theses of the Incharge's own programme scope; audited with the Incharge as the actor."""
+    t = await _get_thesis(thesis_id, db)
+    await _authorize_view(t, user, db)
+    ev = next((e for e in t.evaluations if e.id == evaluation_id), None)
+    if not ev:
+        raise HTTPException(404, "Evaluation not found.")
+    if t.status != "external_examiner_pending" or ev.status != "pending":
+        raise HTTPException(400, "This evaluation is not currently open for submission.")
+    await _store_evaluation_report(t, ev, file, db)
+    db.add(AuditLog(user_id=user.id, action="thesis.evaluation_report_uploaded_by_incharge", entity_type="thesis_external_evaluation", entity_id=str(ev.id),
+                    new_value={"thesis_id": str(t.id), "assignment_id": str(ev.assignment_id)}, ip_address=request.client.host if request.client else None,
+                    user_agent=request.headers.get("user-agent"), role_context=user.active_role.value))
     await db.commit()
-    return {"message": "Evaluation report submitted.", "status": ev.status}
+    return {"message": "Evaluation report recorded on the examiner's behalf.", "status": ev.status}
 
 
 @router.get("/{thesis_id}/evaluations/{evaluation_id}/report")

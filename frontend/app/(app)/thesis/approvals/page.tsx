@@ -60,7 +60,8 @@ export default function ThesisApprovalsPage() {
   const [libWords, setLibWords] = useState("");
   const [confirmApprove, setConfirmApprove] = useState(false);
   const [typeFilter, setTypeFilter] = useState<"initial" | "final">("initial");
-  const oversight = role === "super_admin" || role === "vice_chancellor";
+  const [scope, setScope] = useState<"pending" | "all">("pending");   // "all" = every thesis I may view, including ones that already left my stage
+  const oversight = role === "super_admin" || role === "vice_chancellor" || scope === "all";
 
   const { data: rows = [], isLoading } = useQuery<PendingRow[]>({
     queryKey: ["ams-thesis-pending", oversight],
@@ -81,6 +82,14 @@ export default function ThesisApprovalsPage() {
     setShowRevert(false);
   }
 
+  const uploadOnBehalf = useMutation({
+    mutationFn: ({ evaluationId, file }: { evaluationId: string; file: File }) => {
+      const fd = new FormData(); fd.append("file", file);
+      return api.post(`/thesis/${selectedId}/evaluations/${evaluationId}/report/by-incharge`, fd, { headers: { "Content-Type": "multipart/form-data" } });
+    },
+    onSuccess: () => { toast.success("Evaluation report recorded on the examiner's behalf."); done(); qc.invalidateQueries({ queryKey: ["ams-thesis-pending"] }); },
+    onError: (e) => toast.error(apiErrorMessage(e, "Upload failed.")),
+  });
   const approve = useMutation({
     mutationFn: () => api.post(`/thesis/${selectedId}/approval/approve`, {}),
     onSuccess: () => { toast.success("Approved."); setConfirmApprove(false); done(); },
@@ -130,7 +139,15 @@ export default function ThesisApprovalsPage() {
     <div className="p-6 w-full space-y-6">
       <div>
         <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><ClipboardCheck size={24} className="text-[#0D6E6E]" />Thesis Approvals</h1>
-        <p className="text-gray-600 text-base mt-1">{oversight ? "Every submitted thesis (read-only)." : "Thesis applications awaiting your action in your current role."}</p>
+        <p className="text-gray-600 text-base mt-1">{oversight ? "Every submitted thesis you may view (read-only)." : "Thesis applications awaiting your action in your current role."}</p>
+        {role !== "super_admin" && role !== "vice_chancellor" && (
+          <div className="flex gap-2 mt-3" role="tablist" aria-label="Thesis list scope">
+            {([["pending", "Awaiting my action"], ["all", "All theses (view)"]] as const).map(([k, label]) => (
+              <button key={k} role="tab" aria-selected={scope === k} onClick={() => setScope(k)}
+                className={`px-4 py-2 rounded-xl text-sm font-semibold border ${scope === k ? "bg-[#0D6E6E] text-white border-[#0D6E6E]" : "border-gray-300 text-gray-700 hover:bg-gray-50"}`}>{label}</button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="flex gap-2" role="tablist">
@@ -250,7 +267,7 @@ export default function ThesisApprovalsPage() {
 
             {detail.signature_table && <SignatureTable rows={detail.signature_table} />}
             {detail.stages && <StageTimeline stages={detail.stages} />}
-            {detail.external_report && <ExternalReportTable rows={detail.external_report} />}
+            {detail.external_report && <ExternalReportTable rows={detail.external_report} onUpload={(evaluationId, file) => uploadOnBehalf.mutate({ evaluationId, file })} uploading={uploadOnBehalf.isPending} />}
 
             {isMajorAdvisorStage && (
               <div className="bg-white rounded-2xl border border-gray-200 p-5 space-y-2">

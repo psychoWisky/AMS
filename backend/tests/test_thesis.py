@@ -898,6 +898,9 @@ async def t_multi_examiner_phd():
     await _complete_pg25("s_phd")
     await _submit("s_phd")
     await _advance_to("s_phd", "dpgs_pending")
+    pre = (await _detail(TH["s_phd"], TOK["dpgs"]))["external_report"]      # VC-selected examiners are visible to DPGS BEFORE it sends the thesis for evaluation
+    assert len(pre) == 2 and {r["status"] for r in pre} == {"assigned"} and all(r["name"] for r in pre), pre
+    assert "external_report" not in await _detail(TH["s_phd"], TOK["hod1"])
     await _approve(TH["s_phd"], TOK["dpgs"])
     sid = TH["s_phd"]
     assert (await _row(sid)).status == "external_examiner_pending"
@@ -914,10 +917,21 @@ async def t_multi_examiner_phd():
     r = await _call("POST", f"/thesis/{sid}/evaluations/{ev_a.id}/report", TOK["ex_phd_a"],
                      files={"file": ("r2.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})
     assert r.status_code == 400, r.text
-    # second examiner submits -> now dpgs_final_pending
-    r = await _call("POST", f"/thesis/{sid}/evaluations/{ev_b.id}/report", TOK["ex_phd_b"],
-                     files={"file": ("r.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})
+    # a thesis awaiting examiners stays viewable from the approvers' own list (it is no longer at their stage)
+    for who in ("hod1", "incharge", "dpgs"):
+        listed = (await _call("GET", "/thesis/all", TOK[who])).json()
+        assert any(x["thesis_id"] == str(sid) for x in listed), who
+    assert not any(x["thesis_id"] == str(sid) for x in (await _call("GET", "/thesis/all", TOK["hod2"])).json()), "another department's HOD does not see it"
+    rows = (await _detail(sid, TOK["incharge"]))["external_report"]
+    assert {r["id"] for r in rows if r["can_upload_on_behalf"]} == {str(ev_b.id)}, rows
+    docx = {"file": ("r.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")}
+    ex = f"/thesis/{sid}/evaluations/{ev_b.id}/report/by-incharge"
+    assert (await _call("POST", ex, TOK["hod1"], files=docx)).status_code == 403, "only an Incharge may upload on an examiner's behalf"
+    assert (await _call("POST", ex, TOK["dpgs"], files=docx)).status_code == 403
+    # the Incharge records the second examiner's report (sent outside AMS) -> now dpgs_final_pending
+    r = await _call("POST", ex, TOK["incharge"], files=docx)
     assert r.status_code == 201, r.text
+    assert (await _call("POST", ex, TOK["incharge"], files={"file": ("r.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})).status_code == 400, "only once"
     assert (await _row(sid)).status == "dpgs_final_pending"
     await _approve(sid, TOK["dpgs"])
     assert (await _row(sid)).status == "approved"
@@ -1036,10 +1050,12 @@ async def t_confidentiality_external_report():
         "report_available": True, "submitted_at": d["external_report"][0]["submitted_at"],
         "dpgs_approved_at": d["external_report"][0]["dpgs_approved_at"],
     }]
-    for tok in (TOK["ma1"], TOK["hod1"], TOK["librarian1"], TOK["incharge"]):
+    for tok in (TOK["ma1"], TOK["hod1"], TOK["librarian1"]):
         body = await _detail(sid, tok)
         assert "external_report" not in body, (tok, body.keys())
         assert body["external_evaluation_completed"] is True
+    body = await _detail(sid, TOK["incharge"])      # the Incharge records reports sent outside AMS, so it sees which examiners are pending
+    assert len(body["external_report"]) == 1 and body["external_evaluation_completed"] is True
     for tok in (TOK["dpgs"], S["SA"]):
         body = await _detail(sid, tok)
         assert "external_report" in body and len(body["external_report"]) == 1
@@ -1056,9 +1072,10 @@ async def t_confidentiality_external_report():
     sid2 = TH["s_examx"]
     d2 = await _detail(sid2, TOK["s_examx"])
     assert "external_report" not in d2 and d2["external_evaluation_completed"] is False
-    for tok in (TOK["ma1"], TOK["hod1"], TOK["librarian1"], TOK["incharge"]):
+    for tok in (TOK["ma1"], TOK["hod1"], TOK["librarian1"]):
         body = await _detail(sid2, tok)
         assert "external_report" not in body
+    assert [r["can_upload_on_behalf"] for r in (await _detail(sid2, TOK["incharge"]))["external_report"]] == [True]
     # DPGS always sees the full list, even pending
     body = await _detail(sid2, TOK["dpgs"])
     assert "external_report" in body and len(body["external_report"]) == 1 and body["external_report"][0]["status"] == "pending"
@@ -1785,8 +1802,9 @@ async def t_oversight_list_super_admin_and_vc():
         rows = {row["thesis_id"]: row for row in r.json()}
         assert rows[TH["s1"]]["thesis_type"] == "initial" and rows[FINAL_TH["s_final"]]["thesis_type"] == "final"
         assert all(row["status"] != "draft" for row in rows.values())
-    for key in ("dpgs", "hod1", "ma1", "librarian1", "s1"):
-        assert (await _call("GET", "/thesis/all", TOK[key])).status_code == 403, key
+    assert (await _call("GET", "/thesis/all", TOK["s1"])).status_code == 403, "a student has no list"
+    for key in ("dpgs", "hod1", "ma1", "librarian1"):     # approvers get the same list, narrowed to the theses they may view
+        assert (await _call("GET", "/thesis/all", TOK[key])).status_code == 200, key
     assert (await _detail(TH["s1"], TOK["vc"]))["my_pending_stage"] is None
     assert (await _call("POST", f"/thesis/{TH['s1']}/approval/approve", TOK["vc"], json={})).status_code == 403, "read-only"
 
