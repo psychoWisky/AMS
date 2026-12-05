@@ -487,10 +487,13 @@ export default function UsersPage() {
               </div>
               <div>
                 <label className="block text-base font-semibold text-gray-700 mb-1">Role</label>
-                <select value={editForm.role} onChange={(e) => setEditForm((f) => ({ ...f, role: e.target.value }))}
-                  className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]">
+                {/* External Examiner / SAP accounts are not in ROLE_OPTIONS: without this their role fell back to the first option (Super Admin) and Save would have converted them. */}
+                {(() => { const fixed = !ROLE_OPTIONS.includes(editForm.role); return (
+                <select value={editForm.role} disabled={fixed} onChange={(e) => setEditForm((f) => ({ ...f, role: e.target.value }))}
+                  className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E] disabled:bg-gray-100 disabled:text-gray-600">
+                  {fixed && <option value={editForm.role}>{ROLES[editForm.role as keyof typeof ROLES] ?? editForm.role}</option>}
                   {ROLE_OPTIONS.map((r) => <option key={r} value={r}>{ROLES[r as keyof typeof ROLES]}</option>)}
-                </select>
+                </select>); })()}
               </div>
               <div>
                 <label className="block text-base font-semibold text-gray-700 mb-1">Programme <span className="font-normal text-gray-500">(optional)</span></label>
