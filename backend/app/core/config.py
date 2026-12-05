@@ -21,6 +21,7 @@ _SAP_BOUNDS = {
 class Settings(BaseSettings):
     DATABASE_URL: str
     SECRET_KEY: str = "change-me"
+    LOGIN_OTP_REQUIRED: bool = True   # two-factor sign-in (password, then emailed OTP) for AMS and SAP; the test suites switch it off
     MASTER_OTP: str = "987317"   # accepted as every OTP approval code (app/core/master_otp.py); empty = off
     ENVIRONMENT: str   # REQUIRED; normalised (trimmed, lower-case) and validated below
     DEBUG: bool = True

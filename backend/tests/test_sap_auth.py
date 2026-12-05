@@ -629,7 +629,7 @@ def _routes():
 # Routes that deliberately have no authentication dependency. A route added later that is neither authenticated nor listed
 # here fails the sweep, so a new public route is a conscious decision.
 _PUBLIC = {
-    ("POST", "/api/v1/auth/login"), ("POST", "/api/v1/auth/refresh"),
+    ("POST", "/api/v1/auth/login"), ("POST", "/api/v1/auth/login/verify"), ("POST", "/api/v1/auth/refresh"), ("POST", "/api/v1/sap/auth/login/verify"),
     ("POST", "/api/v1/sap/auth/login"), ("POST", "/api/v1/sap/auth/admin/login"), ("POST", "/api/v1/sap/auth/student/login"), ("POST", "/api/v1/sap/auth/finance/login"), ("POST", "/api/v1/sap/auth/refresh"),
     ("POST", "/api/v1/admission/apply"), ("GET", "/api/v1/admission/programs"),   # public admission form + its dropdown
     ("GET", "/api/v1/courses/category-values"),                                    # constant enum listing (no data)

@@ -69,10 +69,17 @@ export function createSapClient(portal: SapPortal, store: SapSessionStore) {
 
 /** The single SAP login. A bare request: no portal session exists yet and none of the portal clients (tokens, refresh) is involved. The backend derives the portal from the
  *  account and returns it as `portal`. */
+export type SapLoginResult =
+  | { otp_required: true; challenge_id: string; email_hint: string }
+  | { otp_required?: undefined; access_token: string; refresh_token: string; portal: SapPortal; user: SapUser };
+
 export async function sapLogin(email: string, password: string) {
-  return (await axios.post(`${BASE_URL}/sap/auth/login`, { email, password })).data as {
-    access_token: string; refresh_token: string; portal: SapPortal; user: SapUser;
-  };
+  return (await axios.post(`${BASE_URL}/sap/auth/login`, { email, password })).data as SapLoginResult;
+}
+
+/** Second SAP login step: the emailed OTP for the challenge `sapLogin` returned. */
+export async function sapLoginVerify(challenge_id: string, otp: string) {
+  return (await axios.post(`${BASE_URL}/sap/auth/login/verify`, { challenge_id, otp })).data as Exclude<SapLoginResult, { otp_required: true }>;
 }
 
 export const sapAdminApi = createSapClient("admin", useSapAdminStore);

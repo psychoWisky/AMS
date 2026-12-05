@@ -23,6 +23,7 @@ from app.core.dependencies import (
 from app.core.student_scope import INCHARGE_SCOPE_ROLES, incharge_scopes_held
 from app.core import profile_fields as pf
 from app.core.config import settings
+from app.core.login_otp import start_challenge, consume_challenge
 from app.core.email import enqueue_email
 from app.core.bulk_upload import bulk_cell_to_str, parse_bulk_upload_file
 from app.models.user import User, UserRole, RefreshToken, UserRoleAssignment, Designation, Department, DepartmentCollege, College
@@ -83,6 +84,10 @@ _ROLE_DISPLAY_NAMES = {
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+
+class LoginOtpRequest(BaseModel):
+    challenge_id: str
+    otp: str
 
 class TokenResponse(BaseModel):
     access_token: str
@@ -487,7 +492,7 @@ def _sap_ams_login_detail(role) -> str:
     return _SAP_FINANCE_AMS_LOGIN_DETAIL if role == UserRole.SAP_FINANCE else _SAP_ADMIN_AMS_LOGIN_DETAIL
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post("/login")   # TokenResponse, or the OTP challenge when two-factor sign-in is on
 async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
         select(User).options(selectinload(User.department), selectinload(User.college))
@@ -500,6 +505,25 @@ async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depe
         raise HTTPException(status_code=403, detail="Account deactivated.")
     # SAP Phase 1 — a SAP Administrator signs in only through the SAP portal. Refused (after the credentials were verified,
     # so this reveals nothing to a stranger) BEFORE any session row is created.
+    _excl = await _sap_exclusive_role_of(user, db)
+    if _excl is not None:
+        raise HTTPException(status_code=403, detail=_sap_ams_login_detail(_excl))
+    if settings.LOGIN_OTP_REQUIRED:
+        return await start_challenge(db, user, "ams")
+    resp = await _issue_tokens(user, request, db)
+    await db.commit()
+    return resp
+
+
+@router.post("/login/verify", response_model=TokenResponse)
+async def login_verify(payload: LoginOtpRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    """Second login step: the emailed OTP (or the master OTP) for the challenge `/auth/login` returned. Every rule is re-checked."""
+    row = await consume_challenge(db, payload.challenge_id, payload.otp, "ams", request)
+    user = (await db.execute(
+        select(User).options(selectinload(User.department), selectinload(User.college)).where(User.id == row.user_id)
+    )).scalar_one_or_none()
+    if not user or not user.is_active:
+        raise HTTPException(status_code=403, detail="Account deactivated.")
     _excl = await _sap_exclusive_role_of(user, db)
     if _excl is not None:
         raise HTTPException(status_code=403, detail=_sap_ams_login_detail(_excl))

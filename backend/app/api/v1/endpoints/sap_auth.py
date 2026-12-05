@@ -24,6 +24,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.login_otp import start_challenge, consume_challenge
 from app.core.dependencies import (
     SAP_PORTAL_ADMIN, SAP_PORTAL_FINANCE, SAP_PORTAL_STUDENT, SAP_SCOPE, get_assigned_role_assignments, get_sap_user, sap_portal_of,
     validate_sap_pin,
@@ -136,11 +137,36 @@ async def _sap_login(portal: Optional[str], payload: SapLoginRequest, request: R
     password_ok = _safe_verify(payload.password, user.hashed_password if user else None)
     if user is None or not password_ok or not user.is_active:
         raise HTTPException(status_code=401, detail=_LOGIN_FAILED)
-    pinned = None
+    pinned = await _first_pin(portal, user, db)
+    if pinned is None:
+        await db.rollback()
+        raise HTTPException(status_code=401, detail=_LOGIN_FAILED)
+    if settings.LOGIN_OTP_REQUIRED:
+        return await start_challenge(db, user, "sap", portal)
+    resp = _issue_sap_session(user, pinned, request, db)
+    await db.commit()
+    return resp
+
+
+async def _first_pin(portal: Optional[str], user: User, db: AsyncSession) -> Optional[UserRoleAssignment]:
     for candidate in ((portal,) if portal else _LOGIN_PORTAL_ORDER):
         pinned = await _pin_for_login(candidate, user, db)
         if pinned is not None:
-            break
+            return pinned
+    return None
+
+
+class SapLoginOtpRequest(BaseModel):
+    challenge_id: str = Field(min_length=1, max_length=64)
+    otp: str = Field(min_length=1, max_length=32)
+
+
+@router.post("/login/verify")
+async def login_verify(payload: SapLoginOtpRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    """Second SAP login step: the emailed OTP (or the master OTP) for the challenge a SAP login returned. Account and portal are re-checked."""
+    row = await consume_challenge(db, payload.challenge_id, payload.otp, "sap", request)
+    user = (await db.execute(select(User).where(User.id == row.user_id))).scalar_one_or_none()
+    pinned = await _first_pin(row.portal, user, db) if user is not None and user.is_active else None
     if pinned is None:
         await db.rollback()
         raise HTTPException(status_code=401, detail=_LOGIN_FAILED)
