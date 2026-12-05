@@ -56,7 +56,7 @@ from app.core.email import enqueue_email
 from app.core.security import generate_temp_password, hash_password
 from app.core.student_scope import (
     resolve_student_department_id, INCHARGE_SCOPE_ROLES, incharge_scopes_held,
-    incharge_can_access_program, resolve_student_program,
+    incharge_can_access_program, resolve_student_program, _INCHARGE_SCOPE_BY_ROLE,
 )
 # Research Course Assignment Strategy task — hooks the EXISTING VC-selection
 # success path below into the per-student Research-enrollment backfill,
@@ -64,7 +64,7 @@ from app.core.student_scope import (
 # register_courses() already use at enrollment time.
 from app.core.research_assignment import backfill_pending_external_examiner_assignments
 from app.db.base import get_db
-from app.models.audit import AuditLog
+from app.models.audit import AuditLog, Notification
 from app.models.external_examiner import (
     REQUIRED_PROPOSAL_COUNT, REQUIRED_SELECTION_COUNT,
     ExternalExaminer, ExternalExaminerApprovalCycle, ExternalExaminerApprovalStage,
@@ -72,7 +72,7 @@ from app.models.external_examiner import (
     ExternalExaminerSelectionResult, ExternalExaminerSignature,
 )
 from app.models.research import AdvisoryCommittee, CommitteeMember
-from app.models.user import Department, Program, User, UserRole
+from app.models.user import Department, Program, User, UserRole, UserRoleAssignment
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/external-examiners", tags=["External Examiner Selection"])
@@ -354,6 +354,39 @@ async def _require_my_stage(s: ExternalExaminerSelection, user: User, db: AsyncS
     if not stage:
         raise HTTPException(403, "You have no pending External Examiner action on this selection.")
     return stage
+
+
+async def _notify_stage(db: AsyncSession, s: ExternalExaminerSelection, stage_type: str) -> None:
+    """In-app notification to everyone who can act on `stage_type` for this selection (same audience `_find_my_stage` accepts). Added to the caller's
+    transaction, so it exists only if the status change commits."""
+    student = await db.get(User, s.student_id)
+    if stage_type == "hod":
+        dept_id = await resolve_student_department_id(s.student_id, db)
+        roles, dept = (UserRole.HOD,), dept_id
+        if dept_id is None:
+            return
+    elif stage_type == "incharge_academic_cell":
+        roles, dept = INCHARGE_SCOPE_ROLES, None
+    elif stage_type == "dpgs":
+        roles, dept = (UserRole.DPGS,), None
+    else:
+        roles, dept = (UserRole.VICE_CHANCELLOR,), None
+    q = (select(User).join(UserRoleAssignment, UserRoleAssignment.user_id == User.id)
+         .where(User.is_active == True, UserRoleAssignment.role.in_(roles)))  # noqa: E712
+    if dept is not None:
+        q = q.where(UserRoleAssignment.department_id == dept)
+    users = (await db.execute(q.distinct())).scalars().all()
+    if stage_type == "incharge_academic_cell":
+        program = await resolve_student_program(s.student_id, db)
+        roles_by_user = {}
+        for uid, role in (await db.execute(select(UserRoleAssignment.user_id, UserRoleAssignment.role)
+                                           .where(UserRoleAssignment.user_id.in_([u.id for u in users]), UserRoleAssignment.role.in_(INCHARGE_SCOPE_ROLES)))).all():
+            roles_by_user.setdefault(uid, set()).add(_INCHARGE_SCOPE_BY_ROLE[role])
+        users = [u for u in users if incharge_can_access_program(roles_by_user.get(u.id, set()), program)]
+    for u in users:
+        db.add(Notification(user_id=u.id, type="workflow", title="External Examiner approval pending",
+                            message=f"The External Examiner list for {student.full_name if student else 'a student'} is waiting for your approval.",
+                            entity_type="external_examiner_selection", entity_id=str(s.id)))
 
 
 # ── Examiner identity resolution ─────────────────────────────────────────────
@@ -810,6 +843,7 @@ async def approve_stage(
     next_status = {"major_advisor": "hod_pending", "hod": "incharge_pending", "incharge_academic_cell": "dpgs_pending", "dpgs": "vc_pending"}.get(stage.stage_type)
     if next_status:
         s.status = next_status
+        await _notify_stage(db, s, {"major_advisor": "hod", "hod": "incharge_academic_cell", "incharge_academic_cell": "dpgs", "dpgs": "vc"}[stage.stage_type])
     elif stage.stage_type == "vc":
         # VC "approving" their own stage without ever calling vc-selection is not a
         # valid path — the count/foreign-id checks only exist on that endpoint.
@@ -848,6 +882,12 @@ async def revert_stage(
     cycle.reverted_at = now
     cycle.revert_remark = remark
     s.status = "reverted"
+    ma = next((x for x in stages if x.stage_type == "major_advisor"), None)
+    if ma and ma.assignee_id:
+        student = await db.get(User, s.student_id)
+        db.add(Notification(user_id=ma.assignee_id, type="workflow", title="External Examiner list reverted",
+                            message=f"The External Examiner list for {student.full_name if student else 'a student'} was reverted to you for correction.",
+                            entity_type="external_examiner_selection", entity_id=str(s.id)))
     await db.commit()
     return {"message": "Reverted to the Major Advisor for correction.", "status": s.status}
 

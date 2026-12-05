@@ -406,6 +406,11 @@ async def t_outside_avfu_rejection():
         assert (await db.execute(select(ExternalExaminerSelection.id).where(ExternalExaminerSelection.student_id == U["s_edit"]))).scalar_one_or_none() is None
 
 
+async def _notified(tok, sid) -> bool:
+    r = await _call("GET", "/notifications", tok)
+    return any(n["entity_id"] == str(sid) and n["entity_type"] == "external_examiner_selection" for n in r.json())
+
+
 async def t_happy_path_pg_and_confidentiality():
     """S_PG's full chain: MA -> HOD -> Incharge -> DPGS -> VC selects 1. Also:
     VC-selection count enforcement, idempotency, first-time account creation,
@@ -415,19 +420,25 @@ async def t_happy_path_pg_and_confidentiality():
     d = await _detail(sid, TOK["ma1"])
     assert d["status"] == "major_advisor_pending" and d["degree_level"] == "PG"
     assert d["required_proposal_count"] == 3 and d["required_selection_count"] == 1
+    assert not await _notified(TOK["hod1"], sid)
     await _approve(sid, TOK["ma1"])
     assert (await _detail(sid, TOK["ma1"]))["status"] == "hod_pending"
+    assert await _notified(TOK["hod1"], sid), "the department HOD is notified when the Major Advisor approves"
+    assert not await _notified(TOK["hod2"], sid), "another department's HOD is not"
     # wrong-department HOD is refused
     assert (await _call("GET", f"/external-examiners/{sid}/approval/otp", TOK["hod2"])).status_code == 403
     await _approve(sid, TOK["hod1"])
     assert (await _detail(sid, TOK["hod1"]))["status"] == "incharge_pending"
+    assert await _notified(TOK["incharge"], sid)
     # Incharge stage needs no OTP
     assert (await _call("GET", f"/external-examiners/{sid}/approval/otp", TOK["incharge"])).status_code == 400
     await _approve(sid, TOK["incharge"])
     assert (await _detail(sid, TOK["incharge"]))["status"] == "dpgs_pending"
+    assert await _notified(TOK["dpgs"], sid)
     await _approve(sid, TOK["dpgs"])
     d = await _detail(sid, TOK["dpgs"])
     assert d["status"] == "vc_pending"
+    assert await _notified(TOK["vc"], sid)
     proposal_ids = [p["id"] for p in d["proposals"]]
 
     # VC-selection count enforcement: PG requires exactly 1
