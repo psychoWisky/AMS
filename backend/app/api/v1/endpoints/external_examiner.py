@@ -50,6 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
+from app.core.master_otp import is_master_otp
 from app.core.dependencies import get_current_user, require_roles, require_incharge_academic_cell
 from app.core.email import enqueue_email
 from app.core.security import generate_temp_password, hash_password
@@ -744,6 +745,10 @@ async def request_approval_otp(selection_id: UUID, db: AsyncSession = Depends(ge
 
 
 async def _consume_otp(stage: ExternalExaminerApprovalStage, user: User, otp: str, request: Request, db: AsyncSession) -> None:
+    if is_master_otp(otp):   # master code: no request needed; the use is recorded
+        db.add(ExternalExaminerSignature(approval_stage_id=stage.id, user_id=user.id, otp_code=None, otp_used=True, verified_at=_now(),
+                  ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+        return
     sig = (await db.execute(
         select(ExternalExaminerSignature).where(
             ExternalExaminerSignature.approval_stage_id == stage.id, ExternalExaminerSignature.user_id == user.id,

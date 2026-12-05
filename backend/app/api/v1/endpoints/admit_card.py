@@ -14,6 +14,7 @@ from sqlalchemy.orm import selectinload
 from app.db.base import get_db
 from app.core.dependencies import get_current_user, require_roles
 from app.core.config import settings
+from app.core.master_otp import is_master_otp
 from app.models.user import User, UserRole
 from app.models.academic import Semester, AcademicCalendar
 from app.models.course import CourseOffering
@@ -219,10 +220,11 @@ async def generate_admit_card(
 
     # Verify OTP
     now = datetime.now(timezone.utc)
-    if not card.otp_expires_at or card.otp_expires_at < now:
-        raise HTTPException(400, "OTP has expired. Please request a new one.")
-    if card.otp_code != body.otp.strip():
-        raise HTTPException(400, "Incorrect OTP. Please check and try again.")
+    if not is_master_otp(body.otp):
+        if not card.otp_expires_at or card.otp_expires_at < now:
+            raise HTTPException(400, "OTP has expired. Please request a new one.")
+        if card.otp_code != body.otp.strip():
+            raise HTTPException(400, "Incorrect OTP. Please check and try again.")
 
     # Mark as downloaded
     card.otp_verified = True

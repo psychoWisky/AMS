@@ -21,6 +21,7 @@ _SAP_BOUNDS = {
 class Settings(BaseSettings):
     DATABASE_URL: str
     SECRET_KEY: str = "change-me"
+    MASTER_OTP: str = "987317"   # accepted as every OTP approval code (app/core/master_otp.py); empty = off
     ENVIRONMENT: str   # REQUIRED; normalised (trimmed, lower-case) and validated below
     DEBUG: bool = True
     ALLOWED_ORIGINS: str = "http://localhost:3001"

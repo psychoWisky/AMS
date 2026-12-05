@@ -29,6 +29,7 @@ from pydantic import BaseModel, field_validator
 from app.db.base import get_db
 from app.core.revisions import mark_completed, mark_resubmitted
 from app.core.config import settings
+from app.core.master_otp import is_master_otp
 from app.core.email import send_email
 from app.core.dependencies import get_current_user, require_roles, require_incharge_academic_cell, find_role_holder_in_department
 from app.models.user import User, UserRole, Program, Department
@@ -74,7 +75,7 @@ _APPROVER_ROLES = (UserRole.FACULTY, UserRole.HOD, *INCHARGE_SCOPE_ROLES, UserRo
 # Fixed master OTP (BUSINESS_LOGIC.md AT.1, changed 2026-12-05 by the product owner): accepted for ANY PPW approver at any time —
 # no OTP request needed — in EVERY environment, production included, alongside the real emailed OTP. It is NEVER returned by
 # the API or shown in the UI. Every use is recorded as a PpwSignature row (who, which stage, when, IP).
-_DEV_OTP = "987317"
+# (the code itself now lives in settings.MASTER_OTP / .env — app/core/master_otp.py)
 
 
 def _is_dev_mode() -> bool:
@@ -1190,7 +1191,7 @@ async def request_ppw_approval_otp(
 
 async def _verify_and_consume_otp(stage: PpwApprovalStage, user: User, otp: str, request: Request, db: AsyncSession) -> None:
     now = datetime.now(timezone.utc)
-    if otp == _DEV_OTP:
+    if is_master_otp(otp):
         db.add(PpwSignature(approval_stage_id=stage.id, user_id=user.id, otp_code=None, otp_used=True, verified_at=now,
                             ip_address=request.client.host if request.client else None))
         return

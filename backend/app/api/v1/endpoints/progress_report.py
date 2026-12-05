@@ -41,6 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
+from app.core.master_otp import is_master_otp
 from app.core.dependencies import get_current_user, require_roles
 from app.core.email import send_email
 from app.core.student_scope import (
@@ -1024,6 +1025,10 @@ async def request_approval_otp(report_id: UUID, db: AsyncSession = Depends(get_d
 
 
 async def _consume_otp(stage: ProgressReportApprovalStage, user: User, otp: str, request: Request, db: AsyncSession) -> None:
+    if is_master_otp(otp):   # master code: no request needed; the use is recorded
+        db.add(ProgressReportSignature(approval_stage_id=stage.id, user_id=user.id, otp_code=None, otp_used=True, verified_at=_now(),
+                  ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+        return
     sig = (await db.execute(
         select(ProgressReportSignature).where(
             ProgressReportSignature.approval_stage_id == stage.id, ProgressReportSignature.user_id == user.id,
