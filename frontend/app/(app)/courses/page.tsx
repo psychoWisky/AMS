@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { useRole, useActiveDepartmentId } from "@/stores/auth.store";
 import { toast } from "sonner";
+import { UG_YEAR_LABELS } from "@/lib/ug";
 import { ADMIN_ROLES, COURSE_CATEGORY_LABELS, CREDIT_TYPE_LABELS, levelLabel, RESEARCH_ASSIGNMENT_TYPE_LABELS, researchAssignmentTypeLabel } from "@/lib/utils";
 import { BookOpen, Plus, Search, Loader2, Globe, EyeOff, Pencil, Trash2, X, Crown, UserPlus, Upload } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -21,7 +22,7 @@ interface Offering {
   id: string; calendar_id: string; academic_year: string | null;
   course_number: string; course_title: string; program_level: string | null; credit_structure: string;
   category: string | null; credit_type: string | null; is_research: boolean;
-  semester_id: string; semester_name: string | null; section: string | null; practical_group: string | null; max_enrollment: number;
+  semester_id: string; semester_name: string | null; professional_year?: number | null; ug_program_id?: string | null; section: string | null; practical_group: string | null; max_enrollment: number;
   // Research Course Assignment Strategy task — offering-level strategy
   // (null for every non-Research-category offering).
   research_assignment_type: string | null;
@@ -41,7 +42,7 @@ const LEVELS = ["UG","PG","PhD"];
 const STATUS_COLOR: Record<string, string> = { active: "bg-green-100 text-green-700", inactive: "bg-gray-100 text-gray-600", archived: "bg-red-100 text-red-700", draft: "bg-gray-100 text-gray-700", published: "bg-green-100 text-green-700", closed: "bg-red-100 text-red-700" };
 const MAX_OFFERING_FACULTY = 3;
 
-const EMPTY_COURSE_FORM = { course_number: "", title: "", credit_theory: "3", credit_practical: "0", program_level: "UG", category: "", credit_type: "", status: "active", department_id: "" };
+const EMPTY_COURSE_FORM = { course_number: "", title: "", credit_theory: "3", credit_practical: "0", program_level: "", category: "", credit_type: "", status: "active", department_id: "" };
 
 export default function CoursesPage() {
   const role = useRole();
@@ -76,6 +77,9 @@ export default function CoursesPage() {
   const [offerLevel, setOfferLevel] = useState("");
   const [showOfferingCreate, setShowOfferingCreate] = useState(false);
   const [offeringForm, setOfferingForm] = useState({ calendar_id: "", semester_id: "", course_id: "", section: "", max_enrollment: "60", department_id: "", research_assignment_type: "" });
+  // UG offering: the target UG programme + professional year replace the semester.
+  const [ugProgramId, setUgProgramId] = useState("");
+  const [ugYear, setUgYear] = useState("");
   const [facultySearch, setFacultySearch] = useState("");
   const [facultyOpen, setFacultyOpen] = useState(false);
   const [selectedFaculty, setSelectedFaculty] = useState<{ id: string; name: string }[]>([]);
@@ -126,6 +130,10 @@ export default function CoursesPage() {
   // flag already shown in the Course Management table, never a name/code
   // guess.
   const isResearchOffering = !!courses.find((c) => c.id === offeringForm.course_id)?.is_research;
+  const isUgOffering = courses.find((c) => c.id === offeringForm.course_id)?.program_level === "UG";
+  const { data: ugProgrammes = [] } = useQuery<{ id: string; name: string }[]>({
+    queryKey: ["ug-programmes"], queryFn: async () => (await api.get("/ug/programmes")).data, enabled: showOfferingCreate && isUgOffering,
+  });
   const { data: facultyUsers = [] } = useQuery<FacultyUser[]>({
     // Candidates are exactly the users holding a FACULTY role assignment in the
     // offering's department, filtered by the backend (GET /auth/users?role=faculty
@@ -196,7 +204,7 @@ export default function CoursesPage() {
   const createOffering = useMutation({
     mutationFn: () => api.post("/courses/offerings", {
       calendar_id: offeringForm.calendar_id,
-      semester_id: offeringForm.semester_id,
+      ...(isUgOffering ? { professional_year: parseInt(ugYear, 10), ug_program_id: ugProgramId } : { semester_id: offeringForm.semester_id }),
       course_id: offeringForm.course_id,
       department_id: isHod ? activeDepartmentId : offeringForm.department_id,
       max_enrollment: parseInt(offeringForm.max_enrollment),
@@ -216,8 +224,9 @@ export default function CoursesPage() {
   const setOfferingStatus = useMutation({
     mutationFn: ({ id, status }: { id: string; status: string }) =>
       api.patch(`/courses/offerings/${id}/status?status=${status}`),
-    onSuccess: (_, { status }) => {
-      toast.success(status === "published" ? "Offering published — students can now enroll." : status === "closed" ? "Offering removed." : "Offering updated.");
+    onSuccess: (res, { status }) => {
+      const en = (res.data as { enrolment?: { eligible: number; enrolled_now: number; already_enrolled: number } })?.enrolment;
+      toast.success(en ? `Offering published — ${en.enrolled_now} student(s) enrolled automatically (${en.eligible} eligible, ${en.already_enrolled} already enrolled).` : status === "published" ? "Offering published — students can now enroll." : status === "closed" ? "Offering removed." : "Offering updated.");
       qc.invalidateQueries({ queryKey: ["ams-offerings"] });
     },
     onError: (e: unknown) => toast.error((e as {response?:{data?:{detail?:string}}})?.response?.data?.detail ?? "Failed."),
@@ -287,9 +296,15 @@ export default function CoursesPage() {
 
   const isEditResearchOffering = !!editOffering?.is_research;
 
+  const syncUg = useMutation({
+    mutationFn: (id: string) => api.post(`/ug/offerings/${id}/sync-enrollments`),
+    onSuccess: (res) => { const d = res.data as { eligible: number; enrolled_now: number; already_enrolled: number }; toast.success(`Students synced: ${d.enrolled_now} newly enrolled, ${d.already_enrolled} already enrolled (${d.eligible} eligible).`); qc.invalidateQueries({ queryKey: ["ams-offerings"] }); },
+    onError: (e: unknown) => toast.error((e as {response?:{data?:{detail?:string}}})?.response?.data?.detail ?? "Failed to sync students."),
+  });
+
   const updateOffering = useMutation({
     mutationFn: () => api.patch(`/courses/offerings/${editOffering!.id}`, {
-      semester_id: offeringEditForm.semester_id,
+      ...(editOffering?.professional_year ? {} : { semester_id: offeringEditForm.semester_id }),
       max_enrollment: parseInt(offeringEditForm.max_enrollment, 10),
       section: offeringEditForm.section || null,
       practical_group: offeringEditForm.practical_group || null,
@@ -308,6 +323,7 @@ export default function CoursesPage() {
   function closeOfferingModal() {
     setShowOfferingCreate(false);
     setOfferingForm({ calendar_id: "", semester_id: "", course_id: "", section: "", max_enrollment: "60", department_id: "", research_assignment_type: "" });
+    setUgProgramId(""); setUgYear("");
     setSelectedFaculty([]); setLeaderId(""); setFacultySearch("");
   }
 
@@ -472,7 +488,7 @@ export default function CoursesPage() {
           templateFilename="ams_courses_bulk_upload_template.xlsx"
           description={
             <>Upload an <span className="font-semibold">.xlsx</span> or <span className="font-semibold">.csv</span> file with columns:
-              Course Number, Course Title, Programme (UG/PG/PhD), Course Type, Credit Type, Theory Credit, Practical Credit, Status, Department.
+              Course Number, Course Title, Programme (UG/PG/PhD, required), Course Type, Credit Type, Theory Credit, Practical Credit, Status, Department.
               {isHod ? " Department must match your own department." : " Department is matched by its exact existing code."} Course codes no
               longer need to be unique — the same code may repeat, including within the same department, as long as the titles differ.
               Use <span className="font-semibold">Download Template</span> below to get the exact format.</>
@@ -503,7 +519,7 @@ export default function CoursesPage() {
                   className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
               </div>
               <div>
-                <label className="block text-base font-semibold text-gray-700 mb-1">Programme</label>
+                <label className="block text-base font-semibold text-gray-700 mb-1">Programme *</label>
                 <div className="flex gap-2">
                   {LEVELS.map((l) => (
                     <button key={l} type="button" onClick={() => setForm((f) => ({ ...f, program_level: l }))}
@@ -580,6 +596,7 @@ export default function CoursesPage() {
               <button
                 onClick={() => {
                   if (!form.course_number || !form.title) { toast.error("Course Number and Course Title are required."); return; }
+                  if (!form.program_level) { toast.error("Select the Programme (UG, PG or PhD)."); return; }
                   if (editCourse) { updateCourse.mutate(form); } else { createCourse.mutate(form); }
                 }}
                 disabled={createCourse.isPending || updateCourse.isPending}
@@ -630,7 +647,7 @@ export default function CoursesPage() {
                       <td className="px-4 py-3 text-gray-600">{i + 1}</td>
                       <td className="px-4 py-3 font-mono font-bold text-[#0D6E6E] whitespace-nowrap">{o.course_number}</td>
                       <td className="px-4 py-3 max-w-xs truncate">{o.course_title}{o.program_level && (<span className="ml-2 px-2 py-0.5 bg-blue-50 text-blue-700 rounded text-xs font-semibold">{levelLabel(o.program_level)}</span>)}</td>
-                      <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{o.semester_name ?? "—"}</td>
+                      <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{o.professional_year ? UG_YEAR_LABELS[o.professional_year] : (o.semester_name ?? "—")}</td>
                       <td className="px-4 py-3 font-mono text-sm">{o.credit_structure}</td>
                       <td className="px-4 py-3 text-gray-600">{o.credit_type ? CREDIT_TYPE_LABELS[o.credit_type] : "—"}</td>
                       <td className="px-4 py-3">
@@ -649,6 +666,10 @@ export default function CoursesPage() {
                           {canManage && o.status !== "closed" && (
                             <>
                               <button onClick={() => openOfferingEdit(o)} className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg" title="Edit offering details"><Pencil size={14} /></button>
+                              {o.status === "published" && o.professional_year && (
+                                <button onClick={() => syncUg.mutate(o.id)} disabled={syncUg.isPending}
+                                  className="text-sm font-semibold text-[#0D6E6E] hover:underline">Sync students</button>
+                              )}
                               {o.status === "draft" && (
                                 <button onClick={() => setOfferingStatus.mutate({ id: o.id, status: "published" })}
                                   className="flex items-center gap-1 text-sm font-semibold text-green-700 hover:underline"><Globe size={12} /> Publish</button>
@@ -689,7 +710,7 @@ export default function CoursesPage() {
                   {calendars.map((c) => <option key={c.id} value={c.id}>{c.academic_year}</option>)}
                 </select>
               </div>
-              <div>
+              {!editOffering.professional_year && (<div>
                 <label className="block text-base font-semibold text-gray-700 mb-1">Semester</label>
                 <select value={offeringEditForm.semester_id} onChange={(e) => setOfferingEditForm((f) => ({ ...f, semester_id: e.target.value }))}
                   disabled={!offeringEditForm.calendar_id}
@@ -697,7 +718,7 @@ export default function CoursesPage() {
                   <option value="">Select semester…</option>
                   {editSemesters.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                 </select>
-              </div>
+              </div>)}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-base font-semibold text-gray-700 mb-1">Max Enrollment</label>
@@ -782,7 +803,7 @@ export default function CoursesPage() {
             <div className="flex gap-3 mt-5">
               <button onClick={closeOfferingEdit} className="flex-1 py-2.5 border border-gray-200 rounded-xl text-base font-medium hover:bg-gray-50">Cancel</button>
               <button onClick={() => {
-                  if (!offeringEditForm.calendar_id || !offeringEditForm.semester_id) { toast.error("Academic year and semester are required."); return; }
+                  if (!offeringEditForm.calendar_id || (!editOffering.professional_year && !offeringEditForm.semester_id)) { toast.error("Academic year and semester are required."); return; }
                   if (!offeringEditForm.max_enrollment || parseInt(offeringEditForm.max_enrollment, 10) <= 0) { toast.error("Max Enrollment must be a positive number."); return; }
                   if (isEditResearchOffering) {
                     if (!offeringEditForm.research_assignment_type) { toast.error("Select a Research Course Assignment strategy."); return; }
@@ -815,7 +836,7 @@ export default function CoursesPage() {
                   {calendars.map((c) => <option key={c.id} value={c.id}>{c.academic_year}</option>)}
                 </select>
               </div>
-              <div>
+              {!isUgOffering && (<div>
                 <label className="block text-base font-semibold text-gray-700 mb-1">Semester *</label>
                 <select value={offeringForm.semester_id} onChange={(e) => setOfferingForm((f) => ({ ...f, semester_id: e.target.value }))}
                   disabled={!offeringForm.calendar_id}
@@ -823,7 +844,7 @@ export default function CoursesPage() {
                   <option value="">Select semester…</option>
                   {createSemesters.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                 </select>
-              </div>
+              </div>)}
               <div>
                 <label className="block text-base font-semibold text-gray-700 mb-1">Course *</label>
                 <select value={offeringForm.course_id} onChange={(e) => setOfferingForm((f) => ({ ...f, course_id: e.target.value }))}
@@ -832,6 +853,26 @@ export default function CoursesPage() {
                   {courses.map((c) => <option key={c.id} value={c.id}>{c.course_number} — {c.title} — {levelLabel(c.program_level)}{c.is_research ? " (Research)" : ""}</option>)}
                 </select>
               </div>
+              {isUgOffering && (
+                <>
+                  <div>
+                    <label className="block text-base font-semibold text-gray-700 mb-1">UG Programme *</label>
+                    <select value={ugProgramId} onChange={(e) => setUgProgramId(e.target.value)}
+                      className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]">
+                      <option value="">Select UG programme…</option>
+                      {ugProgrammes.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-base font-semibold text-gray-700 mb-1">Professional Year *</label>
+                    <select value={ugYear} onChange={(e) => setUgYear(e.target.value)}
+                      className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]">
+                      <option value="">Select professional year…</option>
+                      {[1, 2, 3, 4].map((y) => <option key={y} value={y}>{UG_YEAR_LABELS[y]}</option>)}
+                    </select>
+                  </div>
+                </>
+              )}
               {isHod ? (
                 <div>
                   <label className="block text-base font-semibold text-gray-700 mb-1">Department</label>
@@ -943,9 +984,10 @@ export default function CoursesPage() {
                 className="flex-1 py-2.5 border border-gray-200 rounded-xl text-base font-medium hover:bg-gray-50">Cancel</button>
               <button
                 onClick={() => {
-                  if (!offeringForm.calendar_id || !offeringForm.semester_id || !offeringForm.course_id) {
+                  if (!offeringForm.calendar_id || !offeringForm.course_id || (!isUgOffering && !offeringForm.semester_id)) {
                     toast.error("Academic year, semester and course are required."); return;
                   }
+                  if (isUgOffering && (!ugProgramId || !ugYear)) { toast.error("UG programme and professional year are required."); return; }
                   if (!isHod && !offeringForm.department_id) { toast.error("Department is required."); return; }
                   if (isResearchOffering) {
                     if (!offeringForm.research_assignment_type) { toast.error("Select a Research Course Assignment strategy."); return; }
@@ -979,7 +1021,7 @@ export default function CoursesPage() {
               <div className="grid grid-cols-2 md:grid-cols-3 gap-4 bg-gray-50 rounded-xl p-4">
                 <div><p className="text-xs font-semibold text-gray-500 uppercase">Department</p><p className="text-sm text-gray-800">{selectedOffering.department_name ?? "—"}</p></div>
                 <div><p className="text-xs font-semibold text-gray-500 uppercase">Credit</p><p className="text-sm text-gray-800 font-mono">{selectedOffering.credit_structure}</p></div>
-                <div><p className="text-xs font-semibold text-gray-500 uppercase">Semester</p><p className="text-sm text-gray-800">{selectedOffering.semester_name ?? "—"}</p></div>
+                <div><p className="text-xs font-semibold text-gray-500 uppercase">Semester</p><p className="text-sm text-gray-800">{selectedOffering.professional_year ? UG_YEAR_LABELS[selectedOffering.professional_year] : (selectedOffering.semester_name ?? "—")}</p></div>
                 <div><p className="text-xs font-semibold text-gray-500 uppercase">Credit Type</p><p className="text-sm text-gray-800">{selectedOffering.credit_type ? CREDIT_TYPE_LABELS[selectedOffering.credit_type] : "—"}</p></div>
                 <div><p className="text-xs font-semibold text-gray-500 uppercase">Section</p><p className="text-sm text-gray-800">{selectedOffering.section ?? "—"}</p></div>
                 <div><p className="text-xs font-semibold text-gray-500 uppercase">Status</p><p className="text-sm text-gray-800 capitalize">{selectedOffering.status}</p></div>

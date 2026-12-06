@@ -201,7 +201,7 @@ async def delete_calendar(
 
 @router.get("/calendars/{cal_id}/semesters", response_model=List[SemesterOut])
 async def list_semesters(cal_id: UUID, db: AsyncSession = Depends(get_db), _: User = Depends(get_current_user)):
-    result = await db.execute(select(Semester).where(Semester.calendar_id == cal_id).order_by(Semester.start_date))
+    result = await db.execute(select(Semester).where(Semester.calendar_id == cal_id, Semester.sem_type != "ug").order_by(Semester.start_date))   # the UG session container row is never a semester
     return result.scalars().all()
 
 
@@ -210,6 +210,8 @@ async def create_semester(
     body: SemesterIn, db: AsyncSession = Depends(get_db),
     _: User = Depends(require_roles(UserRole.SUPER_ADMIN)),
 ):
+    if body.sem_type == "ug":
+        raise HTTPException(400, "The UG session record is created automatically with the first UG offering; it can not be created as a semester.")
     sem = Semester(**body.model_dump())
     db.add(sem); await db.commit(); await db.refresh(sem)
     return sem
@@ -229,6 +231,8 @@ async def update_semester(
 ):
     sem = await db.get(Semester, sem_id)
     if not sem: raise HTTPException(404, "Semester not found.")
+    if sem.sem_type == "ug" or body.sem_type == "ug":
+        raise HTTPException(400, "The UG session record is managed by the system and can not be edited as a semester.")
     # exclude_unset: omitted fields are preserved; an explicit null clears a
     # nullable column (the optional dates).
     for k, v in body.model_dump(exclude_unset=True).items():
@@ -277,11 +281,13 @@ async def update_semester_status(
 ):
     sem = await db.get(Semester, sem_id)
     if not sem: raise HTTPException(404, "Semester not found.")
+    if sem.sem_type == "ug":
+        raise HTTPException(400, "The UG session record is managed by the system.")
     sem.status = status; await db.commit()
     return {"message": f"Semester status updated to {status}."}
 
 
 @router.get("/semesters")
 async def all_semesters(db: AsyncSession = Depends(get_db), _: User = Depends(get_current_user)):
-    result = await db.execute(select(Semester).order_by(Semester.start_date.desc()))
+    result = await db.execute(select(Semester).where(Semester.sem_type != "ug").order_by(Semester.start_date.desc()))
     return result.scalars().all()

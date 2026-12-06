@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Eye, FileText, Loader2 } from "lucide-react";
 import { api } from "@/services/api";
+import { UgMyResults } from "@/components/ui/ug-my-results";
 import { ResultDetailModal, ResultStatusBadge, type ResultListRow } from "@/components/ui/result-parts";
 
 // Student Result Management: the student's own PUBLISHED semester results. View Details opens
@@ -21,6 +22,7 @@ export default function ResultManagementPage() {
         <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><FileText size={24} className="text-[#0D6E6E]" />Result Management</h1>
         <p className="text-gray-700 text-base mt-1">Your published semester results, marksheets and grade cards</p>
       </div>
+      <UgMyResults />
       <div className="bg-white rounded-2xl border border-gray-200 overflow-auto max-h-[70vh]">
         {isLoading ? <div className="flex items-center justify-center py-16 text-gray-600"><Loader2 className="animate-spin mr-2" />Loading…</div>
           : isError ? <div className="text-center py-14 text-red-600">Could not load your results.</div>

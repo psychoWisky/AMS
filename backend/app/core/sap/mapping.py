@@ -29,6 +29,8 @@ async def semester_problems(db: AsyncSession, *, level: Optional[str], batch: Op
     if semester is None:
         return ["The AMS semester was not found."]
     problems: list[str] = []
+    if semester.sem_type == "ug":
+        problems.append("The UG session record is not an AMS semester.")
     if not in_scope(level):
         problems.append("AMS semester mapping applies to Master's and PhD programmes only.")
     sem_cal = await db.get(AcademicCalendar, semester.calendar_id)
@@ -91,7 +93,7 @@ async def mapping_detail(db: AsyncSession, student_id) -> dict:
     candidates = []
     if in_scope(level) and term is not None:
         for sem, cal in (await db.execute(select(Semester, AcademicCalendar).join(AcademicCalendar, AcademicCalendar.id == Semester.calendar_id)
-                                          .order_by(AcademicCalendar.start_date, Semester.start_date))).all():
+                                          .where(Semester.sem_type != "ug").order_by(AcademicCalendar.start_date, Semester.start_date))).all():
             probs = await semester_problems(db, level=level, batch=batch, term=term, semester=sem)
             candidates.append({"id": str(sem.id), "name": sem.name, "sem_type": sem.sem_type, "academic_year": cal.academic_year, "compatible": not probs, "problems": probs})
     cur_sem = await db.get(Semester, cur.ams_semester_id) if cur and cur.ams_semester_id else None

@@ -7,6 +7,7 @@ import {
 // `incharge_academic_cell` role string used throughout this file's `roles`
 // arrays is replaced by this shared 4-item list (see lib/utils.ts).
 import { INCHARGE_ROLES } from "./utils";
+import { UG_INCHARGE_ROLES } from "./ug";
 
 export const DASHBOARD_ROUTE = "/dashboard";
 
@@ -80,6 +81,8 @@ export const NAV: NavItem[] = [
   // Tracking / Result Management are the student's own pages.
   { label: "Gradesheet",      icon: BarChart3,       href: "/grading",      roles: ["faculty","hod",...INCHARGE_ROLES,"dpgs","controller_of_examination"] },
   { label: "Result Compilation", icon: ClipboardCheck, href: "/result-compilation", roles: ["controller_of_examination"] },
+  { label: "UG Professional Year", icon: GraduationCap, href: "/ug-students", roles: ["super_admin", ...UG_INCHARGE_ROLES] },
+  { label: "UG Results", icon: ClipboardCheck, href: "/ug-results", roles: ["controller_of_examination"] },
   { label: "Student Results", icon: GraduationCap, href: "/student-results", roles: ["faculty","hod",...INCHARGE_ROLES,"dpgs","controller_of_examination"] },
   { label: "Result Tracking", icon: TrendingUp,      href: "/result-tracking",   roles: ["student"] },
   { label: "Result Management", icon: FileText,      href: "/result-management", roles: ["student"] },

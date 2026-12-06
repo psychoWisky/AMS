@@ -65,11 +65,11 @@ async def _make_offerings():
 
 
 async def _sheet(offering, gtype="new"):
-    async with H.AsyncSessionLocal() as db:
-        sh = GradeSheet(offering_id=offering, sheet_type="final", gradesheet_type=gtype, status="draft", created_by=MADE["creator"])
-        db.add(sh)
-        await db.commit()
-        return sh.id
+    # raw insert: this test also runs at the older 0071 schema, which has no `scheme` column (added by 0076) that the ORM model would write
+    sid = uuid.uuid4()
+    await H.sql("insert into ams_grade_sheets (id, offering_id, sheet_type, gradesheet_type, status, created_by, is_locked, created_at, updated_at) values (:i, :o, 'final', :t, 'draft', :c, false, now(), now())",
+                i=sid, o=offering, t=gtype, c=MADE["creator"])
+    return sid
 
 
 async def _cleanup():

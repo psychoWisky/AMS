@@ -405,7 +405,7 @@ async def test_required_scenario_dpgs_hod_a_faculty_b():
             async with _client() as c:
                 r_create_a = await c.post(
                     "/api/v1/courses", headers={"Authorization": f"Bearer {token}"},
-                    json={"course_number": course_number, "title": "Required Scenario Course", "department_id": str(_DEPT_A)},
+                    json={"course_number": course_number, "title": "Required Scenario Course", "department_id": str(_DEPT_A), "program_level": "PG"},
                 )
             assert r_create_a.status_code == 201, r_create_a.text
             created_course_id = r_create_a.json()["id"]
@@ -415,7 +415,7 @@ async def test_required_scenario_dpgs_hod_a_faculty_b():
             async with _client() as c:
                 r_create_b = await c.post(
                     "/api/v1/courses", headers={"Authorization": f"Bearer {token}"},
-                    json={"course_number": f"ZZTEST_REQ2_{uuid.uuid4().hex[:6]}".upper(), "title": "Should Fail", "department_id": str(_DEPT_B)},
+                    json={"course_number": f"ZZTEST_REQ2_{uuid.uuid4().hex[:6]}".upper(), "title": "Should Fail", "department_id": str(_DEPT_B), "program_level": "PG"},
                 )
             assert r_create_b.status_code == 403, r_create_b.text
 
@@ -444,7 +444,7 @@ async def test_required_scenario_dpgs_hod_a_faculty_b():
             async with _client() as c:
                 r_update = await c.put(
                     f"/api/v1/courses/{created_course_id}", headers={"Authorization": f"Bearer {token}"},
-                    json={"course_number": course_number, "title": "Hijacked?", "department_id": str(_DEPT_A)},
+                    json={"course_number": course_number, "title": "Hijacked?", "department_id": str(_DEPT_A), "program_level": "PG"},
                 )
             assert r_update.status_code == 403, r_update.text
 
@@ -564,7 +564,7 @@ async def test_faculty_a_hod_b_forged_department_and_inactive_assignment():
         # A course OWNED BY department A, created by the Super Admin.
         async with _client() as c:
             r = await c.post("/api/v1/courses", headers=_super_headers(), json={
-                "course_number": f"{course_prefix}{uuid.uuid4().hex[:6]}".upper(), "title": "Owned by A", "department_id": str(_DEPT_A)})
+                "course_number": f"{course_prefix}{uuid.uuid4().hex[:6]}".upper(), "title": "Owned by A", "department_id": str(_DEPT_A), "program_level": "PG"})
         assert r.status_code == 201, r.text
         a_course_id = r.json()["id"]
 
@@ -576,7 +576,7 @@ async def test_faculty_a_hod_b_forged_department_and_inactive_assignment():
             auth = {"Authorization": f"Bearer {token}"}
 
             def new_course(dept, tag):
-                return {"course_number": f"{course_prefix}{tag}{uuid.uuid4().hex[:5]}".upper(), "title": "Forge test", "department_id": str(dept)}
+                return {"course_number": f"{course_prefix}{tag}{uuid.uuid4().hex[:5]}".upper(), "title": "Forge test", "department_id": str(dept), "program_level": "PG"}
 
             # ── Active as FACULTY@A: the inactive HOD@B assignment grants nothing.
             assert (await _switch_role(token, faculty_a_id)).status_code == 200
@@ -599,10 +599,10 @@ async def test_faculty_a_hod_b_forged_department_and_inactive_assignment():
                 assert r.status_code == 201, r.text
                 b_course_id = r.json()["id"]
                 r = await c.put(f"/api/v1/courses/{a_course_id}", headers=auth,
-                                json={"course_number": "ZZTEST_FORGE_X", "title": "hijack", "department_id": str(_DEPT_A)})
+                                json={"course_number": "ZZTEST_FORGE_X", "title": "hijack", "department_id": str(_DEPT_A), "program_level": "PG"})
                 assert r.status_code == 403, f"HOD@B updating a department-A course must be 403, got {r.status_code}"
                 r = await c.put(f"/api/v1/courses/{b_course_id}", headers=auth,
-                                json={"course_number": "ZZTEST_FORGE_Y", "title": "move", "department_id": str(_DEPT_A)})
+                                json={"course_number": "ZZTEST_FORGE_Y", "title": "move", "department_id": str(_DEPT_A), "program_level": "PG"})
                 assert r.status_code == 403, f"HOD@B moving its own course into department A must be 403, got {r.status_code}"
                 r = await c.post(f"/api/v1/courses/{a_course_id}/availability", headers=auth, json={"department_id": str(_DEPT_A)})
                 assert r.status_code == 403, f"HOD@B managing department A availability must be 403, got {r.status_code}"
@@ -699,7 +699,7 @@ async def test_faculty_teacher_courses_and_assigned_access_still_work():
         async def make_course(tag):
             async with _client() as c:
                 r = await c.post("/api/v1/courses", headers=_super_headers(), json={
-                    "course_number": f"{prefix}{tag}{uuid.uuid4().hex[:5]}".upper(), "title": f"Teach {tag}", "department_id": str(_DEPT_A)})
+                    "course_number": f"{prefix}{tag}{uuid.uuid4().hex[:5]}".upper(), "title": f"Teach {tag}", "department_id": str(_DEPT_A), "program_level": "PG"})
             assert r.status_code == 201, r.text
             return r.json()["id"]
 

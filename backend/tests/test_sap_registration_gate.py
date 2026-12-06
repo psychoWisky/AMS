@@ -96,7 +96,7 @@ async def t_initial_placement_ug_and_students_outside_sap_are_never_blocked():
         await H.sql("update ams_programs set level = 'UG' where id = :p", p=H.W["prog"])
         try:
             r = await register(ug, ug["sems"]["even"], "UG")
-            assert r.status_code == 201, r.text
+            assert r.status_code == 403 and "professional year" in r.text, r.text        # a UG student never registers (UG courses are allocated); the SAP gate is not what refuses it
             assert (await dash(ug))["state"] == "ok"
         finally:
             await H.sql("update ams_programs set level = 'PG' where id = :p", p=H.W["prog"])

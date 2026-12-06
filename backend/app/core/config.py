@@ -54,6 +54,11 @@ class Settings(BaseSettings):
     # Optional: the rule is ALSO enforced lazily on every gradesheet read/act, so the
     # worker only makes an overdue sheet reach the HOD inbox without anyone opening it.
     GRADESHEET_WORKER_POLL_INTERVAL: int = 60  # seconds between sweeps
+    # UG result visibility to the STUDENT - AVFU has not decided what a student sees when a professional-year result is withheld. The three switches are the ONE
+    # policy point (read only by app.core.ug_visibility); the stored course results and component marks never depend on them.
+    UG_WITHHELD_SHOW_STATUS: bool = True        # a published, withheld result is shown to the student as "Withheld"
+    UG_WITHHELD_SHOW_COURSES: bool = False      # course-wise results of a withheld professional-year result
+    UG_PASSED_SHOW_COURSES: bool = True         # course-wise results of a passed professional-year result
 
     # SAP Phase 2 (Semester Admission and Payment) — payment gateway selection. EMPTY (the default) means no online gateway is
     # configured: online payment is unavailable, offline payment still works. "simulator" is the local development/test gateway

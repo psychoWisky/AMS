@@ -66,7 +66,16 @@ async def _setup():
     settings.ENVIRONMENT = "development"
     async with AsyncSessionLocal() as db:
         d = (await db.execute(select(Department).where(Department.code != "LPM").order_by(Department.code).limit(1))).scalar_one()
-        progs = {lv: (await db.execute(select(Program).where(Program.level == lv).limit(1))).scalar_one() for lv in ("UG", "PG", "PhD")}
+        progs = {}
+        for lv in ("UG", "PG", "PhD"):
+            pr = (await db.execute(select(Program).where(Program.level == lv).limit(1))).scalars().first()
+            if pr is None:                      # a freshly cloned / empty database has no programme of this level: create a disposable one (removed in _teardown)
+                pr = Program(name=f"ZZTEST XP {lv} {_TAG}", code=f"ZZXP{lv}{_TAG}"[:20], level=lv, faculty="Veterinary", duration_years=2, is_active=True)
+                db.add(pr)
+                await db.flush()
+                S.setdefault("made_programs", []).append(pr.id)
+            progs[lv] = pr
+        await db.commit()
         S["sem"] = (await db.execute(select(Semester).limit(1))).scalars().first()
         admin = (await db.execute(select(User.id).where(User.role == UserRole.SUPER_ADMIN).limit(1))).scalar_one()
     await _mk_user("ma", UserRole.FACULTY, d)
@@ -104,6 +113,8 @@ async def _teardown():
         await db.execute(delete(RefreshToken).where(RefreshToken.device_info == _DEVICE))
         await db.execute(delete(UserRoleAssignment).where(UserRoleAssignment.user_id.in_(uids)))
         await db.execute(delete(User).where(User.email.like(f"%{_TAG}@%")))
+        if S.get("made_programs"):
+            await db.execute(delete(Program).where(Program.id.in_(S["made_programs"])))
         await db.commit()
 
 

@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import String, Boolean, DateTime, ForeignKey, Text, Integer, Float, UniqueConstraint
+from sqlalchemy import String, Boolean, DateTime, ForeignKey, Text, Integer, Float, UniqueConstraint, CheckConstraint, Index, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID
 from app.db.base import Base
@@ -112,12 +112,22 @@ class CourseOffering(Base):
     # assignment` for why: the actual Major Advisor/examiner is always
     # STUDENT-specific, resolved per enrollment, never offering-wide.
     research_assignment_type: Mapped[str | None] = mapped_column(String(20))  # major_advisor / external_examiner
+    # UG workflow - an offering is a UG offering exactly when `professional_year` is set (then `ug_program_id` is set too; a DB CHECK keeps the two together).
+    # UG is year-wise: the offering targets ONE UG programme and ONE professional year (1-4); it is never tied to an odd/even semester (its `semester_id` points at the
+    # calendar's UG session container row, `Semester.sem_type = 'ug'`). Students are enrolled automatically (app.core.ug_enrollment), never by selection.
+    professional_year: Mapped[int | None] = mapped_column(Integer)
+    ug_program_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_programs.id", ondelete="RESTRICT"))
     status: Mapped[str]            = mapped_column(String(20), default="draft")  # draft / published / closed
     created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id"))
     created_at: Mapped[datetime]   = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime]   = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
-    __table_args__ = (UniqueConstraint("semester_id", "course_id", "department_id", "section", name="uq_offering_section"),)
+    __table_args__ = (
+        UniqueConstraint("semester_id", "course_id", "department_id", "section", name="uq_offering_section"),
+        CheckConstraint("(professional_year IS NULL) = (ug_program_id IS NULL)", name="ck_offering_ug_together"),
+        CheckConstraint("professional_year IS NULL OR professional_year BETWEEN 1 AND 4", name="ck_offering_ug_year"),
+        Index("uq_offering_ug_course_section", "calendar_id", "ug_program_id", "professional_year", "course_id", text("coalesce(section, '')"), unique=True, postgresql_where=text("professional_year IS NOT NULL")),
+    )
 
     calendar: Mapped["AcademicCalendar"] = relationship("AcademicCalendar", foreign_keys=[calendar_id])
     semester: Mapped["Semester"] = relationship("Semester", back_populates="offerings")

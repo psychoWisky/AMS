@@ -1,0 +1,142 @@
+"use client";
+import { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { ClipboardCheck, Eye, Loader2, X } from "lucide-react";
+import { toast } from "sonner";
+import { api } from "@/services/api";
+
+// UG Results (Controller of Examination): compile each student's professional-year result from the finalised UG gradesheets, then publish.
+// A student who fails ANY course is "Withheld". Theory ≥ 30/60 and practical ≥ 20/40 are both mandatory; there are no grades or grade points.
+
+interface Group { calendar_id: string; academic_year: string; program_id: string; program: string; professional_year: number; professional_year_label: string; offerings: number }
+interface StudentRow { student_id: string; name: string; roll_no: string | null; courses_total: number; courses_finalized: number; pending_courses: string[] | number; ready: boolean; failed_courses: number | string[] | null; result: { id: string; status: string; outcome: string; version: number } | null }
+interface CourseLine { course_number: string; course_title: string; internal_20: string | null; practical_40: string | null; theory_papers_40: string | null; theory_60: string | null; total_100: string | null; practical_pass: boolean; theory_pass: boolean; course_pass: boolean }
+interface Detail { id: string; student_name: string; student_roll: string | null; program: string | null; academic_year: string | null; professional_year_label: string; status: string; version: number; outcome: string; compiled_at: string | null; published_at: string | null; courses: CourseLine[] }
+
+const errText = (e: unknown) => (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? "The request failed.";
+const count = (v: number | string[] | null) => (v == null ? 0 : Array.isArray(v) ? v.length : v);
+const key = (g: Group) => `${g.calendar_id}|${g.program_id}|${g.professional_year}`;
+const PF = ({ ok }: { ok: boolean }) => <span className={ok ? "text-green-700 font-semibold" : "text-red-600 font-semibold"}>{ok ? "Pass" : "Fail"}</span>;
+const outcomeLabel = (o: string) => (o === "withheld" ? "Withheld" : "Pass");
+
+function DetailModal({ id, onClose }: { id: string; onClose: () => void }) {
+  const { data: d, isLoading } = useQuery<Detail>({ queryKey: ["ug-result", id], queryFn: async () => (await api.get(`/ug/results/${id}`)).data });
+  const th = "px-3 py-2 text-left font-semibold text-gray-700";
+  return (
+    <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" role="dialog">
+      <div className="bg-white rounded-2xl w-full max-w-5xl max-h-[90vh] overflow-auto p-6">
+        <div className="flex justify-between items-start mb-4">
+          <h2 className="text-xl font-bold text-gray-900">UG professional-year result</h2>
+          <button onClick={onClose} aria-label="Close"><X size={20} /></button>
+        </div>
+        {isLoading || !d ? <div className="py-10 text-center text-gray-600"><Loader2 className="animate-spin inline mr-2" />Loading…</div> : (
+          <>
+            <p className="text-gray-800">{d.student_name} · {d.student_roll ?? "—"} · {d.program ?? "—"} · {d.professional_year_label} · {d.academic_year ?? "—"}</p>
+            <p className="mt-1 mb-4 text-sm text-gray-700">Status: <b>{d.status}</b> (v{d.version}) · Overall: <b className={d.outcome === "withheld" ? "text-red-600" : "text-green-700"}>{outcomeLabel(d.outcome)}</b></p>
+            <table className="w-full text-sm border border-gray-200">
+              <thead className="bg-gray-50"><tr>
+                {["Course", "Internal /20", "Practical /40", "Theory papers /40", "Theory /60", "Total /100", "Theory ≥30", "Practical ≥20", "Course"].map((h) => <th key={h} className={th}>{h}</th>)}
+              </tr></thead>
+              <tbody>
+                {d.courses.map((c) => (
+                  <tr key={c.course_number} className="border-t border-gray-100">
+                    <td className="px-3 py-2">{c.course_number}<span className="block text-xs text-gray-500">{c.course_title}</span></td>
+                    <td className="px-3 py-2">{c.internal_20 ?? "—"}</td><td className="px-3 py-2">{c.practical_40 ?? "—"}</td><td className="px-3 py-2">{c.theory_papers_40 ?? "—"}</td>
+                    <td className="px-3 py-2">{c.theory_60 ?? "—"}</td><td className="px-3 py-2 font-semibold">{c.total_100 ?? "—"}</td>
+                    <td className="px-3 py-2"><PF ok={c.theory_pass} /></td><td className="px-3 py-2"><PF ok={c.practical_pass} /></td><td className="px-3 py-2"><PF ok={c.course_pass} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function UgResultsPage() {
+  const qc = useQueryClient();
+  const [sel, setSel] = useState("");
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [openId, setOpenId] = useState<string | null>(null);
+
+  const { data: groups = [] } = useQuery<Group[]>({ queryKey: ["ug-coe-groups"], queryFn: async () => (await api.get("/ug/results/coe/groups")).data });
+  const g = groups.find((x) => key(x) === sel);
+  const { data: students = [], isLoading } = useQuery<StudentRow[]>({
+    queryKey: ["ug-coe-students", sel],
+    enabled: !!g,
+    queryFn: async () => (await api.get("/ug/results/coe/students", { params: { calendar_id: g!.calendar_id, program_id: g!.program_id, professional_year: g!.professional_year } })).data,
+  });
+
+  const refresh = () => qc.invalidateQueries({ queryKey: ["ug-coe-students"] });
+  const compile = useMutation({
+    mutationFn: async () => (await api.post("/ug/results/coe/compile", { calendar_id: g!.calendar_id, program_id: g!.program_id, professional_year: g!.professional_year, student_ids: [...picked] })).data as { compiled: { student_id: string }[]; errors: { student_id: string; detail: string }[] },
+    onSuccess: (r) => {
+      const e: Record<string, string> = {}; r.errors.forEach((x) => { e[x.student_id] = x.detail; }); setErrors(e);
+      if (r.compiled.length) toast.success(`${r.compiled.length} result(s) compiled.`);
+      if (r.errors.length) toast.error(`${r.errors.length} student(s) could not be compiled.`);
+      setPicked(new Set()); refresh();
+    },
+    onError: (e) => toast.error(errText(e)),
+  });
+  const publish = useMutation({
+    mutationFn: async () => (await api.post("/ug/results/coe/publish", { result_ids: students.filter((s) => picked.has(s.student_id) && s.result).map((s) => s.result!.id) })).data as { published: number; errors: { result_id: string; detail: string }[] },
+    onSuccess: (r) => {
+      if (r.published) toast.success(`${r.published} result(s) published.`);
+      if (r.errors.length) toast.error(r.errors.map((x) => x.detail).join(" · "));
+      setPicked(new Set()); refresh();
+    },
+    onError: (e) => toast.error(errText(e)),
+  });
+
+  const toggle = (id: string) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const th = "text-left px-4 py-3 font-semibold text-gray-700";
+  const canPublish = students.some((s) => picked.has(s.student_id) && s.result);
+
+  return (
+    <div className="p-6 w-full">
+      <div className="mb-6">
+        <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><ClipboardCheck size={24} className="text-[#0D6E6E]" />UG Results</h1>
+        <p className="text-gray-700 text-base mt-1">Compile and publish professional-year results. Theory ≥ 30/60 and practical ≥ 20/40 are each mandatory; failing any course withholds the year’s result.</p>
+      </div>
+      <div className="flex flex-wrap gap-3 mb-4 items-center">
+        <select value={sel} onChange={(e) => { setSel(e.target.value); setPicked(new Set()); setErrors({}); }} className="border border-gray-200 rounded-xl px-3 py-2.5 text-base" aria-label="Professional year group">
+          <option value="">Select programme and professional year…</option>
+          {groups.map((x) => <option key={key(x)} value={key(x)}>{x.program} · {x.professional_year_label} · {x.academic_year} ({x.offerings} offering{x.offerings === 1 ? "" : "s"})</option>)}
+        </select>
+        <button disabled={!picked.size || compile.isPending} onClick={() => compile.mutate()} className="px-4 py-2.5 bg-[#0D6E6E] text-white font-semibold rounded-xl disabled:opacity-50">Compile selected</button>
+        <button disabled={!canPublish || publish.isPending} onClick={() => publish.mutate()} className="px-4 py-2.5 border border-[#0D6E6E] text-[#0D6E6E] font-semibold rounded-xl disabled:opacity-50">Publish selected</button>
+      </div>
+      <div className="bg-white rounded-2xl border border-gray-200 overflow-auto max-h-[65vh]">
+        {!g ? <div className="text-center py-14 text-gray-600">Choose a programme and professional year.</div>
+          : isLoading ? <div className="flex items-center justify-center py-16 text-gray-600"><Loader2 className="animate-spin mr-2" />Loading…</div>
+          : students.length === 0 ? <div className="text-center py-14 text-gray-600">No students found.</div>
+          : (
+            <table className="w-full text-sm">
+              <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10"><tr>
+                <th className={th}><input type="checkbox" aria-label="Select all" checked={picked.size === students.length} onChange={() => setPicked(picked.size === students.length ? new Set() : new Set(students.map((s) => s.student_id)))} /></th>
+                {["Student", "Roll No", "Courses finalised", "Ready", "Failed courses", "Result", "Status", ""].map((h) => <th key={h} className={th}>{h}</th>)}
+              </tr></thead>
+              <tbody>
+                {students.map((s, i) => (
+                  <tr key={s.student_id} className={errors[s.student_id] ? "bg-red-50" : i % 2 === 0 ? "bg-white" : "bg-gray-50/50"}>
+                    <td className="px-4 py-3"><input type="checkbox" checked={picked.has(s.student_id)} onChange={() => toggle(s.student_id)} aria-label={`Select ${s.name}`} /></td>
+                    <td className="px-4 py-3">{s.name}{errors[s.student_id] && <span className="block text-xs text-red-600">{errors[s.student_id]}</span>}</td>
+                    <td className="px-4 py-3">{s.courses_finalized} / {s.courses_total}{count(s.pending_courses) > 0 && <span className="block text-xs text-amber-700">{count(s.pending_courses)} pending</span>}</td>
+                    <td className="px-4 py-3">{s.ready ? "Yes" : "No"}</td>
+                    <td className="px-4 py-3">{s.ready ? count(s.failed_courses) : "—"}</td>
+                    <td className="px-4 py-3">{s.result ? <b className={s.result.outcome === "withheld" ? "text-red-600" : "text-green-700"}>{outcomeLabel(s.result.outcome)}</b> : "—"}</td>
+                    <td className="px-4 py-3">{s.result ? `${s.result.status} (v${s.result.version})` : "Not compiled"}</td>
+                    <td className="px-4 py-3">{s.result && <button onClick={() => setOpenId(s.result!.id)} className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-semibold text-[#0D6E6E] border border-[#0D6E6E] rounded-lg hover:bg-[#E6F4F4]"><Eye size={13} /> View</button>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+      </div>
+      {openId && <DetailModal id={openId} onClose={() => setOpenId(null)} />}
+    </div>
+  );
+}

@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core import gradesheet_flow as flow
+from app.core import ug, ug_calc
 from app.core.document_render import pdf_response, render_template
 from app.core.dependencies import get_current_user, require_roles
 from app.core.grading_calc import attendance_band, compute_entry_outcome, format_gpa, round2
@@ -77,6 +78,8 @@ def _offering_incharge_scope_match(scopes: set[tuple[str, str]], offering: Cours
     BUSINESS_LOGIC.md AX.11 (2026-11-28): otherwise — a department with no stream or a dual stream (e.g. the
     departments offering Compulsory courses), which previously matched NO Incharge and left the sheet stuck — the
     sheet goes to every Incharge whose scope covers at least one of its students' own programmes."""
+    if offering is not None and getattr(offering, "professional_year", None) is not None:     # UG offering: the Incharge of the students' own programme (never a department stream)
+        return any(incharge_can_access_program(scopes, getattr(st, "program", None)) for st in students if st)
     course = offering.course if offering else None
     department = offering.department if offering else None
     group = programme_group(course.program_level) if course else None
@@ -116,6 +119,8 @@ class SheetCreateIn(StructureIn):
     gradesheet_type: str = "new"
     related_sheet_id: Optional[UUID] = None
     student_ids: Optional[List[UUID]] = None
+    # UG only: the raw maximum of each practical examination (converted to 20). Configurable because AVFU has not fixed it; ignored for a PG/PhD gradesheet.
+    ug_practical_max: Optional[Decimal] = None
 
 
 class EntryIn(BaseModel):
@@ -293,7 +298,7 @@ async def _authorize_offering_view(db: AsyncSession, offering: CourseOffering, u
         return "instructor"
     if role == UserRole.HOD and _dept_matches(user, offering):
         return "reviewer"
-    if role in (UserRole.DPGS, UserRole.CONTROLLER_OF_EXAMINATION):
+    if role == UserRole.CONTROLLER_OF_EXAMINATION or (role == UserRole.DPGS and not ug.is_ug_offering(offering)):
         return "reviewer"
     if role in INCHARGE_SCOPE_ROLES and _offering_incharge_scope_match(incharge_scopes_held(user), offering, await _offering_students(db, offering)):
         return "reviewer"
@@ -314,7 +319,9 @@ async def _authorize_view(db: AsyncSession, sheet: GradeSheet, user: User) -> st
         return "instructor"
     if role == UserRole.HOD and _dept_matches(user, offering) and submitted:
         return "reviewer"
-    if role in (UserRole.DPGS, UserRole.CONTROLLER_OF_EXAMINATION) and submitted:
+    if role == UserRole.DPGS and submitted and not _is_ug(sheet):     # DPGS has no role in the UG workflow
+        return "reviewer"
+    if role == UserRole.CONTROLLER_OF_EXAMINATION and submitted:
         return "reviewer"
     if role in INCHARGE_SCOPE_ROLES and submitted and _offering_incharge_scope_match(incharge_scopes_held(user), offering, _sheet_students(sheet)):
         return "reviewer"
@@ -431,7 +438,21 @@ def _absent_type(entry: GradeEntry) -> Optional[str]:
     return "authorized" if entry.grade_letter == "AB" else "unauthorized"
 
 
+def _is_ug(sheet: GradeSheet) -> bool:
+    return sheet.scheme == "ug"
+
+
+def _ug_outcome_for(sheet: GradeSheet, entry: GradeEntry) -> dict:
+    """The shape `_outcome_for` returns, filled from the UG calculation. Never a letter grade or grade point: `complete` = what the TEACHER must enter (3 internal tests + 2 practicals)."""
+    out = ug.compute_entry(sheet, entry)
+    zero = Decimal("0")
+    return {"theory_total": out["theory_60"], "practical_total": out["practical_40"], "grand_total": out["total_100"], "max_total": Decimal("100"), "marks_percent": None,
+            "grade_letter": None, "grade_points": None, "complete": bool(out["internal_complete"] and out["practical_complete"]), "ug": out}
+
+
 def _outcome_for(sheet: GradeSheet, entry: GradeEntry) -> dict:
+    if _is_ug(sheet):
+        return _ug_outcome_for(sheet, entry)
     if _is_su_sheet(sheet):
         letter = entry.grade_letter if entry.grade_letter in SU_GRADES else None
         zero = Decimal("0")
@@ -448,6 +469,8 @@ def _outcome_for(sheet: GradeSheet, entry: GradeEntry) -> dict:
 
 def _recompute_entry(sheet: GradeSheet, entry: GradeEntry) -> dict:
     out = _outcome_for(sheet, entry)
+    if _is_ug(sheet):          # UG entries never receive a PG/PhD grade, grade point, percentage or total: the UG outcome lives in ams_ug_entry_outcomes
+        return out
     entry.theory_total = out["theory_total"]
     entry.practical_total = out["practical_total"]
     entry.total_marks = float(out["grand_total"])
@@ -507,6 +530,8 @@ def _entry_dict(sheet: GradeSheet, e: GradeEntry) -> dict:
         if m.component_id in by_id:
             marks[by_id[m.component_id]] = _num(m.marks)
     out = _outcome_for(sheet, e)
+    if "ug" in out:     # UG: no grade / percentage / grand total of the PG kind
+        out = {**out, "theory_total": None, "practical_total": None, "grand_total": None}
     return {
         "id": str(e.id), "student_id": str(e.student_id),
         "student_name": e.student.full_name if e.student else None,
@@ -517,6 +542,7 @@ def _entry_dict(sheet: GradeSheet, e: GradeEntry) -> dict:
         "grade_letter": out["grade_letter"], "grade_points": out["grade_points"], "complete": out["complete"],
         "attendance_percent": _num(e.attendance_percent), "attendance_band": attendance_band(e.attendance_percent),
         "is_absent": e.is_absent, "absent_type": _absent_type(e), "remark": e.remarks,
+        **({"ug": {k: (ug_calc.display2(v) if isinstance(v, Decimal) else v) for k, v in out["ug"].items()}} if "ug" in out else {}),
     }
 
 
@@ -570,7 +596,8 @@ async def _permissions(db: AsyncSession, sheet: GradeSheet, user: User, access: 
             awaiting = flow.STAGE_LABELS[next(s.stage_type for s in cycle.stages if s.sequence == seq and s.status == "pending")]
     return {
         "can_edit_data": bool(is_instructor and _can_edit_data(sheet, user)),
-        "can_edit_structure": bool(is_creator and editable and not _is_su_sheet(sheet)),
+        "can_edit_structure": bool(is_creator and editable and not _is_su_sheet(sheet) and not _is_ug(sheet)),
+        "can_enter_theory": bool(_is_ug(sheet) and stage is not None and stage.stage_type == "coe"),
         "can_submit": bool(is_creator and editable),
         "can_delete": bool(is_creator and sheet.status == "draft" and not sheet.cycles),   # AZ — a draft only; never once submitted
         "can_approve": stage is not None,
@@ -589,6 +616,9 @@ async def _sheet_detail(db: AsyncSession, sheet: GradeSheet, user: User, access:
         "gradesheet_type": sheet.gradesheet_type, "related_sheet_id": str(sheet.related_sheet_id) if sheet.related_sheet_id else None,
         "status": sheet.status, "is_locked": sheet.is_locked,
         "grading_mode": "su" if _is_su_sheet(sheet) else "marks",
+        "scheme": sheet.scheme,
+        "ug": ({"professional_year": sheet.offering.professional_year, "teacher_codes": list(ug_calc.TEACHER_CODES), "theory_codes": list(ug_calc.THEORY_CODES),
+                "practical_max": {c.code: _num(c.max_marks) for c in sheet.components if c.code in ug_calc.PRACTICAL_CODES}} if _is_ug(sheet) else None),
         "teacher": sheet.creator.full_name if sheet.creator else None,
         "created_at": _iso(sheet.created_at), "submitted_at": _iso(sheet.submitted_at), "finalized_at": _iso(sheet.finalized_at),
         "course": info, "students": _student_summary(sheet),
@@ -644,6 +674,7 @@ async def assigned_courses(
             "semester": o.semester.name if o.semester else None, "semester_id": str(o.semester_id),
             "calendar_id": str(o.calendar_id), "academic_year": o.calendar.academic_year if o.calendar else None,
             "total_students": students.get(o.id, 0), "gradesheet_count": sheets.get(o.id, 0),
+            "professional_year": o.professional_year,
         })
     return rows
 
@@ -703,7 +734,7 @@ async def sheets_for_offering(offering_id: UUID, db: AsyncSession = Depends(get_
     n_covered = (await db.execute(select(func.count()).select_from(StudentEnrollment).where(
         StudentEnrollment.offering_id == offering_id, StudentEnrollment.status == "approved", StudentEnrollment.student_id.in_(list(covered) or [UUID(int=0)])))).scalar_one()
     return {
-        "offering": {"id": str(offering.id), **(await _course_info(db, offering)), "total_students": total},
+        "offering": {"id": str(offering.id), **(await _course_info(db, offering)), "total_students": total, "professional_year": offering.professional_year},
         "new_coverage": {"total": total, "covered": n_covered, "remaining": total - n_covered},
         "students": students,
         "can_create": user.active_role == UserRole.FACULTY and access == "instructor",
@@ -719,8 +750,17 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
         raise HTTPException(404, "Course offering not found.")
     if body.gradesheet_type not in GRADESHEET_TYPES:
         raise HTTPException(400, f"Gradesheet type must be one of: {', '.join(GRADESHEET_TYPES)}.")
-    non_credit = offering.course.credit_type == "non_credit"
-    specs = [] if non_credit else _validate_structure(body)   # AX.3 — non-credit: S / US / I, no marks structure
+    is_ug = ug.is_ug_offering(offering)
+    if is_ug and body.gradesheet_type != "new":
+        raise HTTPException(400, "Only a New gradesheet exists for a UG course for now (repeat / revised / make-up rules are pending AVFU).")
+    non_credit = offering.course.credit_type == "non_credit" and not is_ug
+    if is_ug:
+        try:
+            specs = ug_calc.component_specs(body.ug_practical_max if body.ug_practical_max is not None else ug_calc.DEFAULT_PRACTICAL_RAW_MAX)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+    else:
+        specs = [] if non_credit else _validate_structure(body)   # AX.3 — non-credit: S / US / I, no marks structure
 
     related_id = None
     if body.related_sheet_id:
@@ -771,13 +811,12 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
     if not enrollments:
         raise HTTPException(400, "No students have an approved registration for this course.")
 
+    totals = ((Decimal("60"), Decimal("30"), Decimal("40"), Decimal("20")) if is_ug else
+              ((Decimal("0"),) * 4 if non_credit else (round2(body.total_theory_marks), round2(body.theory_pass_marks), round2(body.total_practical_marks), round2(body.practical_pass_marks))))
     sheet = GradeSheet(
         offering_id=offering.id, sheet_type="final", gradesheet_type=body.gradesheet_type, related_sheet_id=related_id,
-        total_theory_marks=Decimal("0") if non_credit else round2(body.total_theory_marks),
-        theory_pass_marks=Decimal("0") if non_credit else round2(body.theory_pass_marks),
-        total_practical_marks=Decimal("0") if non_credit else round2(body.total_practical_marks),
-        practical_pass_marks=Decimal("0") if non_credit else round2(body.practical_pass_marks),
-        status="draft", created_by=user.id,
+        total_theory_marks=totals[0], theory_pass_marks=totals[1], total_practical_marks=totals[2], practical_pass_marks=totals[3],
+        scheme="ug" if is_ug else "standard", status="draft", created_by=user.id,
     )
     db.add(sheet)
     try:
@@ -786,6 +825,8 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
             db.add(GradesheetComponent(sheet_id=sheet.id, **s))
         for e in enrollments:
             db.add(GradeEntry(sheet_id=sheet.id, student_id=e.student_id, enrollment_id=e.id))
+        if is_ug:
+            ug.audit(db, user, "ug.gradesheet.create", "grade_sheet", sheet.id, {"offering_id": str(offering.id), "students": len(enrollments), "practical_max": str(specs[3]["max_marks"])})
         await db.commit()
     except IntegrityError:
         await db.rollback()
@@ -806,8 +847,8 @@ async def get_sheet(sheet_id: UUID, db: AsyncSession = Depends(get_db), user: Us
     ):
         # Server-authoritative 24h rule, applied lazily under the cycle's row lock.
         locked = await flow.lock_open_cycle(db, sheet.id)
-        if locked:
-            flow.apply_deadline(sheet, locked)
+        if locked and flow.apply_deadline(sheet, locked, db) and _is_ug(sheet):
+            await ug.notify_current_stage(db, sheet, locked)
         await db.commit()  # persists the forward (if any) and releases the row lock
         sheet = await _load_sheet(db, sheet_id)
     return await _sheet_detail(db, sheet, user, access)
@@ -826,6 +867,8 @@ async def update_structure(sheet_id: UUID, body: StructureIn, db: AsyncSession =
         raise _not_found()
     if sheet.status not in GRADESHEET_EDITABLE_STATUSES:
         raise HTTPException(409, "The gradesheet structure can only be changed while it is in draft or reverted state.")
+    if _is_ug(sheet):
+        raise HTTPException(400, "A UG gradesheet has a fixed structure (3 internal tests, 2 practicals, 2 theory papers).")
     if _is_su_sheet(sheet):
         raise HTTPException(400, "A non-credit course is graded S / US / I and has no marks structure.")
     specs = _validate_structure(body)
@@ -875,7 +918,13 @@ async def save_entries(sheet_id: UUID, body: EntriesIn, db: AsyncSession = Depen
     comps = {c.code: c for c in sheet.components}
     entries = {e.student_id: e for e in sheet.entries}
     su = _is_su_sheet(sheet)
+    is_ug = _is_ug(sheet)
     for item in body.entries:
+        if is_ug:
+            if item.is_absent or item.absent_type is not None or item.su_grade is not None:
+                raise HTTPException(400, "Absence / S-US-I grades are not available on a UG gradesheet yet (pending AVFU). Enter the marks obtained.")
+            if any(code in ug_calc.THEORY_CODES for code in item.component_marks):
+                raise HTTPException(403, "The theory papers are entered by the Controller of Examination only.")
         entry = entries.get(item.student_id)
         if entry is None:
             raise HTTPException(400, "A submitted student is not part of this gradesheet.")
@@ -922,6 +971,9 @@ async def save_entries(sheet_id: UUID, body: EntriesIn, db: AsyncSession = Depen
             entry.grade_letter, entry.grade_points = item.su_grade, None
         entry.updated_by = user.id
         _recompute_entry(sheet, entry)
+    if is_ug:
+        ug.audit(db, user, "ug.gradesheet.marks_saved", "grade_sheet", sheet.id, {"students": [str(i.student_id) for i in body.entries],
+                 "marks": {str(i.student_id): {k: (None if v is None else str(v)) for k, v in i.component_marks.items()} for i in body.entries if i.component_marks}})
     await db.commit()
     return {"message": "Gradesheet saved."}
 
@@ -951,11 +1003,21 @@ async def submit_sheet(sheet_id: UUID, request: Request, db: AsyncSession = Depe
 
     at = flow.now()
     number = max((c.cycle_number for c in sheet.cycles), default=0) + 1
-    instructors = await _required_instructor_ids(db, sheet)
-    cycle = flow.create_cycle(sheet, cycle_number=number, creator_id=user.id, other_instructor_ids=instructors, at=at, ip=_client_ip(request))
+    if _is_ug(sheet):
+        peer = await ug.designate_peer(db, sheet.offering_id, user.id)
+        cycle = flow.create_ug_cycle(sheet, cycle_number=number, creator_id=user.id, peer_id=peer, at=at, ip=_client_ip(request))
+        ug.audit(db, user, "ug.gradesheet.submit", "grade_sheet", sheet.id, {"cycle": number, "peer_id": str(peer) if peer else None, "peer_deadline_at": cycle.instructor_deadline_at.isoformat() if peer else None})
+        if peer is None:    # explicit, audited rule: a course with no eligible second teacher goes straight to the HOD (HOD approval stays mandatory)
+            ug.audit(db, user, "ug.gradesheet.peer_skipped_no_eligible_peer", "grade_sheet", sheet.id, {"cycle": number, "next": "hod"})
+    else:
+        instructors = await _required_instructor_ids(db, sheet)
+        cycle = flow.create_cycle(sheet, cycle_number=number, creator_id=user.id, other_instructor_ids=instructors, at=at, ip=_client_ip(request))
     db.add(cycle)
     flow.refresh_sheet_status(sheet, cycle, at)
     sheet.submitted_at = at
+    if _is_ug(sheet):
+        await db.flush()
+        await ug.notify_current_stage(db, sheet, cycle)
     await db.commit()
     return {"message": "Gradesheet submitted and signed.", "status": sheet.status, "cycle_number": number,
             "instructor_deadline_at": _iso(cycle.instructor_deadline_at)}
@@ -972,7 +1034,9 @@ async def _resolve_actor(db: AsyncSession, sheet_id: UUID, user: User) -> tuple[
     cycle = await flow.lock_open_cycle(db, sheet_id)
     if cycle is None:
         raise HTTPException(409, "This gradesheet is not awaiting approval.")
-    changed = flow.apply_deadline(sheet, cycle)
+    changed = flow.apply_deadline(sheet, cycle, db)
+    if changed and _is_ug(sheet):
+        await ug.notify_current_stage(db, sheet, cycle)
     stage = _actor_stage(cycle, user, sheet)
     if stage is None:
         # Work out the error BEFORE releasing the row lock (commit/rollback expire loaded state).
@@ -993,6 +1057,13 @@ async def approve_sheet(sheet_id: UUID, request: Request, db: AsyncSession = Dep
     signed-at) on their stage. Strict order enforced server-side."""
     sheet, cycle, stage = await _resolve_actor(db, sheet_id, user)
     at = flow.now()
+    if _is_ug(sheet) and stage.stage_type == "coe":
+        # The CoE finalises only once BOTH theory papers are entered for every student; the course outcomes are (re)calculated here from the stored marks.
+        missing = [(e.student.student_roll or e.student.full_name) for e in sheet.entries if not ug.compute_entry(sheet, e)["theory_papers_complete"]]
+        if missing:
+            raise HTTPException(409, f"Theory Paper 1 and 2 marks are missing for {len(missing)} student(s): {', '.join(missing[:8])}{'…' if len(missing) > 8 else ''}.")
+        for e in sheet.entries:
+            await ug.upsert_outcome(db, sheet, e, user.id)
     stage.status = "approved"
     stage.approver_id = user.id
     stage.acted_role = user.active_role.value
@@ -1000,6 +1071,10 @@ async def approve_sheet(sheet_id: UUID, request: Request, db: AsyncSession = Dep
     stage.acted_at = at
     stage.ip_address = _client_ip(request)
     flow.refresh_sheet_status(sheet, cycle, at)
+    if _is_ug(sheet):
+        ug.audit(db, user, "ug.gradesheet.approve", "grade_sheet", sheet.id, {"stage": stage.stage_type, "cycle": cycle.cycle_number, "status": sheet.status})
+        await db.flush()
+        await ug.notify_current_stage(db, sheet, cycle)
     await db.commit()
     return {"message": f"Signed as {flow.STAGE_LABELS[stage.stage_type]}.", "status": sheet.status}
 
@@ -1025,6 +1100,9 @@ async def revert_sheet(sheet_id: UUID, body: RevertIn, request: Request, db: Asy
     cycle.closed_at = at
     sheet.status = "reverted"
     sheet.is_locked = False
+    if _is_ug(sheet):
+        ug.audit(db, user, "ug.gradesheet.revert", "grade_sheet", sheet.id, {"stage": stage.stage_type, "cycle": cycle.cycle_number, "remark": body.remark})
+        ug.notify(db, sheet.created_by, "UG gradesheet reverted", f"Reverted by {flow.STAGE_LABELS[stage.stage_type]}: {body.remark}", "grade_sheet", sheet.id)
     await db.commit()
     return {"message": "Gradesheet reverted to the creating instructor.", "status": sheet.status}
 
@@ -1163,6 +1241,8 @@ async def gradesheet_document(sheet_id: UUID, db: AsyncSession = Depends(get_db)
     if not sheet:
         raise _not_found()
     await _authorize_view(db, sheet, user)
+    if _is_ug(sheet):
+        raise HTTPException(400, "The printable document of a UG gradesheet is not available yet.")
     from app.utils.pdf import get_logo_data_uri
     detail = await _sheet_detail(db, sheet, user, "reviewer")
     detail["logo_data_uri"] = get_logo_data_uri()

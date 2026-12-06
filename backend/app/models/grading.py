@@ -76,6 +76,11 @@ class GradeSheet(Base):
     total_practical_marks: Mapped[Decimal] = mapped_column(Numeric(6, 2), default=Decimal("0"), server_default="0", nullable=False)
     practical_pass_marks: Mapped[Decimal]  = mapped_column(Numeric(6, 2), default=Decimal("0"), server_default="0", nullable=False)
     finalized_at: Mapped[datetime | None]  = mapped_column(DateTime(timezone=True))  # CoE approval time
+    # `standard` = the PG/PhD gradesheet (unchanged). `ug` = the UG professional-year gradesheet: fixed components (3 internal tests, 2 practicals, 2 external theory
+    # papers), its own calculation (app.core.ug_calc) and approval chain; it NEVER receives a letter grade, grade point or percentage.
+    scheme: Mapped[str] = mapped_column(String(20), default="standard", server_default="standard", nullable=False)
+
+    __table_args__ = (CheckConstraint("scheme IN ('standard','ug')", name="ck_grade_sheet_scheme"),)
 
     # An offering may have SEVERAL New gradesheets (a teacher can cover a subset of the registered students and later the rest; migration 0072 dropped the
     # old one-per-offering unique index). "A student is on at most one New gradesheet of a course" is enforced by the application in POST /grading/sheets

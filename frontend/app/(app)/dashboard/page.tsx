@@ -44,6 +44,8 @@ const STAFF_DESC: Record<string, string> = {
   "/courses": "Course catalog & offerings",
   "/enrollment": "Course enrollment management",
   "/grading": "Course gradesheets, approval & signatures",
+  "/ug-students": "Assign UG students their professional year",
+  "/ug-results": "Compile & publish UG professional-year results",
   "/result-compilation": "Compile & publish student semester results",
   "/research": "Advisory committees, PhD tracking",
   "/students": "Student details, filters and Excel export",

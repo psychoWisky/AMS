@@ -28,6 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.models.audit import AuditLog, Notification
 from app.models.grading import GradeSheet, GradesheetCycle, GradesheetStage
 
 INSTRUCTOR_APPROVAL_WINDOW = timedelta(hours=24)
@@ -96,10 +97,33 @@ def create_cycle(
     return cycle
 
 
-def apply_deadline(sheet: GradeSheet, cycle: GradesheetCycle) -> bool:
+def create_ug_cycle(
+    sheet: GradeSheet, *, cycle_number: int, creator_id: UUID, peer_id: Optional[UUID], at: datetime, ip: Optional[str] = None,
+) -> GradesheetCycle:
+    """UG approval cycle: creator (auto-signed) -> ONE designated peer teacher (24h; omitted when the course has no eligible second teacher) -> HOD -> Incharge Academic
+    Cell -> CoE. There is NO DPGS stage. The peer stage is the only one the 24h rule can skip, and skipping it only moves the sheet to the HOD (the HOD, Incharge and CoE
+    stages stay mandatory: `current_sequence` is always the lowest still-pending stage)."""
+    cycle = GradesheetCycle(
+        sheet_id=sheet.id, cycle_number=cycle_number, status="open", submitted_by=creator_id, submitted_at=at,
+        instructor_deadline_at=(at + INSTRUCTOR_APPROVAL_WINDOW) if peer_id else None,
+    )
+    stages = [GradesheetStage(
+        sequence=SEQ_CREATOR, stage_type="creator", assigned_user_id=creator_id, status="approved",
+        approver_id=creator_id, acted_role="faculty", acted_at=at, ip_address=ip,
+    )]
+    if peer_id:
+        stages.append(GradesheetStage(sequence=SEQ_INSTRUCTOR, stage_type="instructor", assigned_user_id=peer_id, status="pending"))
+    stages += [GradesheetStage(sequence=STAGE_SEQUENCE[t], stage_type=t, status="pending") for t in ("hod", "incharge", "coe")]
+    cycle.stages = stages
+    return cycle
+
+
+def apply_deadline(sheet: GradeSheet, cycle: GradesheetCycle, db: Optional[AsyncSession] = None) -> bool:
     """If the server-side deadline has passed, deem every still-pending OTHER
     instructor as approved (audit distinction: `deemed_approved` / `is_deemed`,
-    no approver, no signature) and advance to HOD. Idempotent."""
+    no approver, no signature) and advance to HOD. Idempotent. For a UG sheet
+    (and a `db` session) the automatic forwarding is also written to the audit
+    log and the creating teacher is notified."""
     if cycle.status != "open" or cycle.instructor_deadline_at is None:
         return False
     t = now()
@@ -115,6 +139,12 @@ def apply_deadline(sheet: GradeSheet, cycle: GradesheetCycle) -> bool:
             changed = True
     if changed:
         refresh_sheet_status(sheet, cycle, t)
+        if db is not None and sheet.scheme == "ug":
+            db.add(AuditLog(user_id=None, action="ug.gradesheet.peer_timeout_forwarded", entity_type="grade_sheet", entity_id=str(sheet.id), role_context="SYSTEM",
+                            new_value={"cycle": cycle.cycle_number, "deadline_at": cycle.instructor_deadline_at.isoformat(), "next": sheet.status}))
+            if sheet.created_by:
+                db.add(Notification(user_id=sheet.created_by, type="workflow", title="Gradesheet forwarded to HOD",
+                                    message="No peer-teacher approval within 24 hours: the UG gradesheet was forwarded to the HOD.", entity_type="grade_sheet", entity_id=str(sheet.id)))
     return changed
 
 
@@ -155,7 +185,10 @@ async def sweep_overdue(db: AsyncSession, only_sheet_ids: Optional[list] = None)
         sheet = (await db.execute(
             select(GradeSheet).where(GradeSheet.id == cycle.sheet_id).execution_options(populate_existing=True)
         )).scalar_one()
-        if apply_deadline(sheet, cycle):
+        if apply_deadline(sheet, cycle, db):
             forwarded += 1
+            if sheet.scheme == "ug":
+                from app.core import ug as _ug          # local import: ug imports the dependency layer
+                await _ug.notify_current_stage(db, sheet, cycle)
     await db.commit()
     return forwarded

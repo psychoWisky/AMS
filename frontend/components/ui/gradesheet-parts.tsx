@@ -11,12 +11,12 @@ export interface AssignedCourse {
   offering_id: string; college_degree: string | null; department: string | null;
   course_number: string; course_title: string; course_credit: string;
   semester: string | null; semester_id: string; calendar_id: string; academic_year: string | null;
-  total_students: number; gradesheet_count: number;
+  total_students: number; gradesheet_count: number; professional_year?: number | null;
 }
 export interface OfferingInfo {
   id: string; college: string | null; degree: string | null; department: string | null;
   course_number: string; course_title: string; credit: string; credit_type: string;
-  semester: string | null; session: string | null; total_students: number;
+  semester: string | null; session: string | null; total_students: number; professional_year?: number | null;
 }
 export interface SheetRow {
   id: string; offering_id: string; teacher: string | null; gradesheet_type: string; status: string;
@@ -38,6 +38,9 @@ export interface EntryRow {
   grade_letter: string | null; grade_points: number | null; complete: boolean;
   attendance_percent: number | null; attendance_band: "red" | "yellow" | "green" | null;
   is_absent: boolean; absent_type?: "authorized" | "unauthorized" | null; remark: string | null;
+  // UG gradesheet only: server-calculated figures (display strings, 2 dp) and the independent pass flags. Never a grade letter / points / percentage.
+  ug?: { internal_20: string | null; practical_40: string | null; theory_papers_40: string | null; theory_60: string | null; total_100: string | null;
+         internal_complete: boolean; practical_complete: boolean; theory_papers_complete: boolean; practical_pass: boolean | null; theory_pass: boolean | null; course_pass: boolean | null };
 }
 export interface Signatory {
   id: string; sequence: number; stage_type: string; label: string; status: string; name: string | null;
@@ -52,13 +55,15 @@ export interface GradesheetDetail {
   status: string; is_locked: boolean; teacher: string | null;
   created_at: string | null; submitted_at: string | null; finalized_at: string | null;
   grading_mode?: "su" | "marks";
+  scheme?: "standard" | "ug";
+  ug?: { professional_year: number | null; teacher_codes: string[]; theory_codes: string[]; practical_max: Record<string, number | null> } | null;
   course: { college: string | null; degree: string | null; department: string | null; course_number: string; course_title: string; credit: string; credit_type: string; semester: string | null; session: string | null };
   students: { total: number; male: number; female: number };
   structure: { total_theory_marks: number; theory_pass_marks: number; total_practical_marks: number; practical_pass_marks: number; components: ComponentDef[] };
   entries: EntryRow[];
   signatories: Signatories | null;
   instructor_deadline_at: string | null;
-  permissions: { can_edit_data: boolean; can_edit_structure: boolean; can_submit: boolean; can_delete?: boolean; can_approve: boolean; can_revert: boolean; acting_as: string | null; awaiting: string | null };
+  permissions: { can_edit_data: boolean; can_edit_structure: boolean; can_submit: boolean; can_delete?: boolean; can_enter_theory?: boolean; can_approve: boolean; can_revert: boolean; acting_as: string | null; awaiting: string | null };
 }
 export interface ApprovalCycle { id: string; cycle_number: number; status: string; submitted_at: string | null; instructor_deadline_at: string | null; closed_at: string | null; stages: Signatory[]; }
 
@@ -117,12 +122,12 @@ const STAGE_TEXT_STYLE: Record<string, string> = {
 
 // Signatories of the latest approval cycle — each approval IS the signature (approve = sign);
 // a deemed (24 h auto-forward) approval is shown as such and never as a signature.
-export function SignatoryPanel({ signatories }: { signatories: Signatories | null }) {
+export function SignatoryPanel({ signatories, ug = false }: { signatories: Signatories | null; ug?: boolean }) {
   if (!signatories) return <p className="text-sm text-gray-600">Not yet submitted for approval — no signatures recorded.</p>;
   const rows: { role: string; s: Signatory | null }[] = [
-    ...signatories.instructors.map((s) => ({ role: s.stage_type === "creator" ? "Course Instructor (Prepared by)" : "Course Instructor", s })),
+    ...signatories.instructors.map((s) => ({ role: s.stage_type === "creator" ? "Course Instructor (Prepared by)" : ug ? "Peer teacher (24h)" : "Course Instructor", s })),
     { role: "HOD", s: signatories.hod }, { role: "Incharge Academic Cell", s: signatories.incharge },
-    { role: "DPGS", s: signatories.dpgs }, { role: "Controller of Examination", s: signatories.coe },
+    ...(ug ? [] : [{ role: "DPGS", s: signatories.dpgs }]), { role: "Controller of Examination", s: signatories.coe },
   ];
   return (
     <div className="overflow-auto">
@@ -147,7 +152,7 @@ export function SignatoryPanel({ signatories }: { signatories: Signatories | nul
   );
 }
 
-export function ApprovalHistory({ cycles }: { cycles: ApprovalCycle[] }) {
+export function ApprovalHistory({ cycles, ug = false }: { cycles: ApprovalCycle[]; ug?: boolean }) {
   if (!cycles.length) return <p className="text-sm text-gray-600">No approval cycles yet.</p>;
   return (
     <div className="space-y-4">
@@ -159,7 +164,7 @@ export function ApprovalHistory({ cycles }: { cycles: ApprovalCycle[] }) {
           <ul className="text-sm space-y-1">
             {c.stages.map((s) => (
               <li key={s.id} className="flex flex-wrap gap-x-2">
-                <span className="font-medium w-48">{s.label}{s.stage_type === "creator" ? " (Prepared by)" : ""}</span>
+                <span className="font-medium w-48">{ug && s.stage_type === "instructor" ? "Peer teacher (24h)" : s.label}{s.stage_type === "creator" ? " (Prepared by)" : ""}</span>
                 <span className="text-gray-700">{s.name ?? "—"}</span>
                 <span className={`font-semibold ${STAGE_TEXT_STYLE[s.status]}`}>— {stageText(s)}</span>
                 {s.remark && s.status !== "deemed_approved" && <span className="text-gray-700">· “{s.remark}”</span>}

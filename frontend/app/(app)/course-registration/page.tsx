@@ -258,7 +258,7 @@ function RegistrationDisciplineSection({
   );
 }
 
-export default function CourseRegistrationPage() {
+function PgCourseRegistration() {
   const user = useUser();
   const qc = useQueryClient();
   const [calendarId, setCalendarId] = useState("");
@@ -966,4 +966,35 @@ export default function CourseRegistrationPage() {
       )}
     </div>
   );
+}
+
+interface UgMe { is_ug: boolean; professional_year: number | null; professional_year_label: string | null; courses: { offering_id: string; course_number: string; course_title: string; credit_structure: string; academic_year: string | null }[] }
+
+// UG students do not self-register: they are enrolled automatically in the published offerings of the professional year an administrator assigned.
+function UgCourseList({ me }: { me: UgMe }) {
+  return (
+    <div className="p-6 w-full">
+      <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2 mb-2"><ClipboardCheck size={24} className="text-[#0D6E6E]" />Your courses{me.professional_year_label ? ` for ${me.professional_year_label}` : ""}</h1>
+      <p className="text-gray-700 text-sm mb-6">UG courses are assigned automatically for your professional year; no registration is needed.</p>
+      <div className="bg-white rounded-2xl border border-gray-200 overflow-auto">
+        {!me.professional_year ? <div className="text-center py-14 text-gray-600">Your professional year has not been assigned yet. Please contact the Academic Cell.</div>
+          : me.courses.length === 0 ? <div className="text-center py-14 text-gray-600">No courses have been published for your professional year yet.</div>
+          : (
+            <table className="w-full text-sm">
+              <thead className="bg-gray-50 border-b border-gray-200"><tr>{["Course", "Title", "Credits"].map((h) => <th key={h} className="text-left px-4 py-3 font-semibold text-gray-700">{h}</th>)}</tr></thead>
+              <tbody>{me.courses.map((c) => (
+                <tr key={c.offering_id} className="border-t border-gray-100"><td className="px-4 py-3 font-mono font-bold text-[#0D6E6E]">{c.course_number}</td><td className="px-4 py-3">{c.course_title}</td><td className="px-4 py-3">{c.credit_structure}</td></tr>
+              ))}</tbody>
+            </table>
+          )}
+      </div>
+    </div>
+  );
+}
+
+export default function CourseRegistrationPage() {
+  const { data: me, isLoading } = useQuery<UgMe>({ queryKey: ["ug-me"], queryFn: async () => (await api.get("/ug/me")).data });
+  if (isLoading) return <div className="p-6 flex items-center text-gray-600"><Loader2 className="animate-spin mr-2" />Loading…</div>;
+  if (me?.is_ug) return <UgCourseList me={me} />;
+  return <PgCourseRegistration />;
 }

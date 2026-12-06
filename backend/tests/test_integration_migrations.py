@@ -9,6 +9,8 @@ from tests import sap_harness as H
 import os
 import subprocess
 import sys
+import uuid
+from sqlalchemy import text as sqltext
 from datetime import date, datetime, timezone
 
 from app.models.academic import Semester
@@ -43,7 +45,7 @@ async def n_sap_tables() -> int:
 
 
 async def t_head_has_the_new_schema_and_guards():
-    assert await rev() == R75 == H.alembic_head()
+    assert await rev() == H.alembic_head() and H.alembic_head() >= R75              # 0076 (UG workflow) follows 0075 and is covered by tests/test_ug_migration.py
     for t in ("ams_student_semester_result_versions", "ams_sap_standing_checks", "ams_sap_repeat_placements"):
         assert await has_table(t), t
     assert await n_sap_tables() == 38
@@ -90,9 +92,8 @@ async def t_0074_backfills_published_results_and_its_downgrade_protects_publishe
         c = Course(course_number=f"ZZMG{H.TAG}", title="ZZTEST migration course", credit_theory=2, credit_practical=0, course_type="theory", program_level="PG", category="core", credit_type="credit")
         db.add(c)
         await db.flush()
-        o = CourseOffering(calendar_id=cal, semester_id=sem, course_id=c.id, status="published")
-        db.add(o)
-        await db.flush()
+        o = type("O", (), {"id": uuid.uuid4()})()      # raw insert: the ORM model already carries the 0076 UG columns, which this older schema does not have
+        await db.execute(sqltext("insert into ams_course_offerings (id, calendar_id, semester_id, course_id, status, max_enrollment, created_at, updated_at) values (:i, :c, :s, :k, 'published', 60, now(), now())"), {"i": o.id, "c": cal, "s": sem, "k": c.id})
         r = StudentSemesterResult(student_id=s, semester_id=sem, calendar_id=cal, result_status="pass", status="published", version=3, gpa=Decimal("6.5"), student_name="ZZTEST", compiled_at=now, published_at=now)
         db.add(r)
         await db.flush()
@@ -118,7 +119,7 @@ async def t_0074_backfills_published_results_and_its_downgrade_protects_publishe
     assert [tuple(x) for x in row] == [("baseline", 3, 1, True, 1, "F", "C1")], row
     assert alembic("upgrade", "head").returncode == 0
     await H.engine.dispose()
-    assert await rev() == R75
+    assert await rev() == H.alembic_head()
 
 
 async def t_0075_refuses_to_downgrade_over_history_it_cannot_represent_even_with_the_override():

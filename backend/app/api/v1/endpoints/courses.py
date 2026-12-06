@@ -46,6 +46,7 @@ from app.models.enrollment import StudentEnrollment
 # Programme<->Department many-to-many redesign — single shared student-scope
 # resolver (app/core/student_scope.py), re-exported under this file's
 # existing private name so every call site below is unchanged.
+from app.core import ug as ug_core
 from app.core.student_scope import course_open_to_student_level, resolve_student_scope as _resolve_student_scope
 # Research Course Assignment Strategy task — the two allowed
 # `CourseOffering.research_assignment_type` values, single source of truth
@@ -66,7 +67,7 @@ class CourseIn(BaseModel):
     department_id: Optional[UUID] = None
     credit_theory: int = 0
     credit_practical: int = 0
-    program_level: str = "UG"
+    program_level: str    # required: a UG course follows the year-wise UG workflow, so the level is never assumed
     category: Optional[str] = None
     credit_type: Optional[str] = None
     description: Optional[str] = None
@@ -137,8 +138,12 @@ class CourseOut(BaseModel):
 
 class OfferingIn(BaseModel):
     calendar_id: UUID
-    semester_id: UUID
+    # Required for a PG/PhD offering (checked in create_offering). A UG offering has no semester: the server uses the calendar's UG session container itself.
+    semester_id: Optional[UUID] = None
     course_id: UUID
+    # UG offering: the target UG programme and professional year (1-4). Required for a UG-level course, forbidden otherwise (checked in create_offering).
+    professional_year: Optional[int] = None
+    ug_program_id: Optional[UUID] = None
     department_id: UUID
     max_enrollment: int = 60
     section: Optional[str] = None
@@ -625,8 +630,9 @@ _COURSE_BULK_COLUMNS = [
 ]
 # Programme/Course Type/Credit Type/Theory Credit/Practical Credit/Status may
 # be left blank — a blank cell falls back to the same default the individual
-# CourseIn schema already uses (program_level="UG", category=None,
-# credit_type=None, credit_theory=0, credit_practical=0, status="active").
+# CourseIn schema already uses (category=None, credit_type=None,
+# credit_theory=0, credit_practical=0, status="active"). Programme is NOT
+# defaulted: it is required (a UG course follows the year-wise UG workflow).
 # Course Number/Course Title/Department must always be supplied — Department
 # is mandatory for bulk upload (unlike Super Admin's optional department on
 # the individual form) since every bulk-created course must resolve to a
@@ -767,10 +773,13 @@ async def _validate_course_bulk_rows(
 
         title = v.get("Course Title", "").strip()
 
-        program_level = "UG"
+        program_level = "PG"      # placeholder only; the row is rejected below when Programme is blank or invalid
         level_valid = True
         raw_level = v.get("Programme", "")
-        if raw_level:
+        if not raw_level:
+            level_valid = False
+            add("Programme", "", f"Programme is required. Allowed values: {', '.join(_PROGRAM_LEVEL_VALUES)}.")
+        else:
             resolved_level = _resolve_program_level(raw_level)
             if resolved_level is None:
                 level_valid = False
@@ -1165,7 +1174,8 @@ def _offering_dict(o: CourseOffering, enrolled: int) -> dict:
         "category": o.course.category if o.course else None,
         "credit_type": o.course.credit_type if o.course else None,
         "is_research": bool(o.course and o.course.category == "research"),
-        "semester_name": o.semester.name if o.semester else None,
+        "semester_name": None if o.professional_year is not None else (o.semester.name if o.semester else None),
+        "professional_year": o.professional_year, "ug_program_id": str(o.ug_program_id) if o.ug_program_id else None,
         "academic_year": o.calendar.academic_year if o.calendar else None,
         "max_enrollment": o.max_enrollment, "section": o.section,
         "practical_group": o.practical_group, "status": o.status,
@@ -1363,6 +1373,29 @@ async def _replace_offering_faculty(offering: CourseOffering, faculty_ids: list[
         db.add(OfferingFaculty(offering_id=offering.id, faculty_id=fid, role="primary" if fid == leader_id else "secondary"))
 
 
+async def _resolve_ug_offering_target(body: "OfferingIn", course: Course, db: AsyncSession) -> UUID:
+    """UG offering target: a UG programme + professional year 1-4; the semester is the calendar's UG session container (created on first use, never a PG/PhD semester)."""
+    if body.professional_year is None or body.ug_program_id is None:
+        raise HTTPException(400, "A UG course is offered for a UG programme and a professional year (1st-4th Professional).")
+    if body.professional_year not in (1, 2, 3, 4):
+        raise HTTPException(400, "Professional year must be 1, 2, 3 or 4.")
+    program = await db.get(Program, body.ug_program_id)
+    if not program or program.level != "UG" or not program.is_active:
+        raise HTTPException(400, "The selected programme is not an active UG programme.")
+    calendar = await db.get(AcademicCalendar, body.calendar_id)
+    if not calendar:
+        raise HTTPException(400, "The academic year was not found.")
+    session = (await db.execute(select(Semester).where(Semester.calendar_id == calendar.id, Semester.sem_type == ug_core.UG_SESSION_TYPE))).scalars().first()
+    if session is None:
+        session = Semester(calendar_id=calendar.id, name=f"UG Academic Session {calendar.academic_year}", sem_type=ug_core.UG_SESSION_TYPE,
+                           start_date=calendar.start_date, end_date=calendar.end_date, status="active")
+        db.add(session)
+        await db.flush()
+    if body.semester_id is not None and body.semester_id != session.id:
+        raise HTTPException(400, "A UG offering belongs to the UG session of the academic year, not to a semester.")
+    return session.id
+
+
 @router.post("/offerings", status_code=201)
 async def create_offering(
     body: OfferingIn, db: AsyncSession = Depends(get_db),
@@ -1373,6 +1406,15 @@ async def create_offering(
     course = await db.get(Course, body.course_id)
     if not course:
         raise HTTPException(404, "Course not found.")
+    semester_id = body.semester_id
+    if course.program_level == "UG":
+        semester_id = await _resolve_ug_offering_target(body, course, db)
+    else:
+        if body.professional_year is not None or body.ug_program_id is not None:
+            raise HTTPException(400, "Professional year and UG programme apply only to a UG course.")
+        sem = await db.get(Semester, body.semester_id) if body.semester_id else None
+        if sem is None or sem.sem_type == ug_core.UG_SESSION_TYPE:
+            raise HTTPException(400, "A valid semester is required.")
     _validate_offering_faculty_shape(course, body.faculty_ids, body.leader_id)
     _validate_research_assignment_type(course, body.research_assignment_type, creating=True)
 
@@ -1384,7 +1426,9 @@ async def create_offering(
     # can never be misreported as "offering already exists" — each failure mode
     # gets its own, accurate error.
     offering = CourseOffering(
-        calendar_id=body.calendar_id, semester_id=body.semester_id,
+        calendar_id=body.calendar_id, semester_id=semester_id,
+        professional_year=body.professional_year if course.program_level == "UG" else None,
+        ug_program_id=body.ug_program_id if course.program_level == "UG" else None,
         course_id=body.course_id, department_id=body.department_id,
         max_enrollment=body.max_enrollment,
         section=body.section, practical_group=body.practical_group,
@@ -1410,6 +1454,10 @@ async def create_offering(
         raise HTTPException(400, "One or more selected faculty members could not be assigned. Please verify the faculty selection and try again.")
 
     await db.refresh(offering)
+    if offering.professional_year is not None:
+        ug_core.audit(db, user, "ug.offering.create", "course_offering", offering.id, {"programme_id": str(offering.ug_program_id), "professional_year": offering.professional_year,
+                                                                                         "course_id": str(offering.course_id), "faculty_ids": [str(f) for f in body.faculty_ids]})
+        await db.commit()
     return {"id": str(offering.id), "message": "Offering created."}
 
 
@@ -1493,8 +1541,13 @@ async def update_offering_status(
     o = await db.get(CourseOffering, offering_id)
     if not o: raise HTTPException(404, "Offering not found.")
     _authorize_department_manage(o.department_id, user)
-    o.status = status; await db.commit()
-    return {"message": f"Offering status set to {status}."}
+    o.status = status
+    sync = None
+    if o.professional_year is not None and status == "published":
+        sync = await ug_core.sync_offering(db, o, user.id)          # UG: eligible students are enrolled automatically (idempotent)
+        ug_core.audit(db, user, "ug.offering.publish_enrol", "course_offering", o.id, sync)
+    await db.commit()
+    return {"message": f"Offering status set to {status}.", **({"enrolment": sync} if sync else {})}
 
 
 @router.patch("/offerings/{offering_id}")
@@ -1553,6 +1606,8 @@ async def update_offering(
         semester = await db.get(Semester, semester_id)
         if not semester:
             raise HTTPException(400, "The specified semester does not exist.")
+        if o.professional_year is not None or semester.sem_type == ug_core.UG_SESSION_TYPE:
+            raise HTTPException(400, "A UG offering is not tied to a semester, and no other offering can move into the UG session.")
         o.semester_id = semester.id
         o.calendar_id = semester.calendar_id  # authoritative — never a client-supplied calendar_id
 

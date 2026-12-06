@@ -130,6 +130,7 @@ async def lookup_calendars(db: AsyncSession = Depends(get_db), user: User = Depe
 async def lookup_ams_semesters(calendar_id: Optional[UUID] = None, db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
     """AMS calendar semesters (read-only), for choosing the AMS semester of a window or of a student's position."""
     q = select(Semester, AcademicCalendar).join(AcademicCalendar, AcademicCalendar.id == Semester.calendar_id).order_by(AcademicCalendar.start_date.desc(), Semester.start_date)
+    q = q.where(Semester.sem_type != "ug")                    # the UG session container is never a SAP / PG semester
     if calendar_id:
         q = q.where(Semester.calendar_id == calendar_id)
     return [{"id": str(s.id), "name": s.name, "sem_type": s.sem_type, "calendar_id": str(c.id), "academic_year": c.academic_year} for s, c in (await db.execute(q)).all()]

@@ -4,7 +4,7 @@ from app.api.v1.endpoints import (
     research, notifications, departments, admit_card, admission,
     credit_details, orientation, ppw, students, synopsis, external_examiner, thesis, migration, progress_report,
     comprehensive_exam, faculty_deletion, faculty_membership, requests, results, revisions, sap_auth, sap_portal,
-    sap_admin_foundations, sap_admin_admissions, sap_admin_payments, sap_admin_integration, sap_finance, sap_student, sap_payments_public,
+    sap_admin_foundations, sap_admin_admissions, sap_admin_payments, sap_admin_integration, sap_finance, sap_student, sap_payments_public, ug,
 )
 from app.core.sap.gateways import simulator_allowed
 
@@ -35,6 +35,7 @@ api_router.include_router(faculty_membership.router)
 api_router.include_router(requests.router)
 api_router.include_router(revisions.router)
 api_router.include_router(results.router)
+api_router.include_router(ug.router)
 api_router.include_router(sap_auth.router)
 api_router.include_router(sap_portal.router)
 api_router.include_router(sap_admin_foundations.router)

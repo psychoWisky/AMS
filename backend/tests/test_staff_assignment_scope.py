@@ -154,7 +154,7 @@ async def _setup() -> None:
         await _session(n)
     # Two temporary courses (one per department) for the offering tests.
     for tag, dept in (("A", A), ("B", B)):
-        r = await _call("POST", "/courses", S["super"], json={"course_number": f"{_COURSE_PREFIX}{tag}_{_TAG}".upper(), "title": f"Scope test {tag}", "department_id": str(dept)})
+        r = await _call("POST", "/courses", S["super"], json={"course_number": f"{_COURSE_PREFIX}{tag}_{_TAG}".upper(), "title": f"Scope test {tag}", "department_id": str(dept), "program_level": "PG"})
         assert r.status_code == 201, r.text
         S[f"course_{tag}"] = r.json()["id"]
 

@@ -8,6 +8,8 @@ import { api } from "@/services/api";
 import { useRole } from "@/stores/auth.store";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { GradesheetStructureModal } from "@/components/ui/gradesheet-modal";
+import { UgCreateModal, UgMarksGrid } from "@/components/ui/ug-gradesheet";
+import { UG_YEAR_LABELS } from "@/lib/ug";
 import { PastGradesheetsButton } from "@/components/ui/past-gradesheets";
 import {
   ApprovalHistory, AttendanceBadge, GRADESHEET_TYPE_LABELS, GradesheetStatusBadge, PdfPreviewModal, SignatoryPanel,
@@ -190,7 +192,7 @@ function ManageOffering({ offeringId, onBack }: { offeringId: string; onBack: ()
           <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
             <div>
               <h1 className="text-3xl font-bold text-gray-900">{data.offering.course_number} <span className="text-gray-700 font-semibold">({data.offering.course_title})</span></h1>
-              <p className="text-gray-700 mt-1">{data.offering.semester} · {data.offering.session} · Credit {data.offering.credit}</p>
+              <p className="text-gray-700 mt-1">{data.offering.professional_year ? UG_YEAR_LABELS[data.offering.professional_year] : data.offering.semester} · {data.offering.session} · Credit {data.offering.credit}</p>
             </div>
             {data.can_create && (
               <button onClick={() => setShowCreate(true)} className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0D6E6E] text-white rounded-xl font-semibold hover:bg-[#0a5858]"><Plus size={16} /> Generate Gradesheet</button>
@@ -227,7 +229,11 @@ function ManageOffering({ offeringId, onBack }: { offeringId: string; onBack: ()
               </table>
             )}
           </div>
-          {showCreate && (
+          {/* UG: a full navigation — router.push after this modal's mutation left the page on the offering in the production build (browser run) */}
+          {showCreate && data.offering.professional_year && (
+            <UgCreateModal offeringId={data.offering.id} onClose={() => setShowCreate(false)} onSaved={(id) => { window.location.assign(`/grading?sheet=${id}`); }} />
+          )}
+          {showCreate && !data.offering.professional_year && (
             <GradesheetStructureModal key={data.offering.id} mode="create" offering={data.offering} students={data.students} sheets={data.sheets}
               onClose={() => setShowCreate(false)} onSaved={(id) => { setShowCreate(false); router.push(`/grading?sheet=${id}`); }} />
           )}
@@ -297,6 +303,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
 
   const comps = d?.structure.components ?? [];
   const su = d?.grading_mode === "su";
+  const isUg = d?.scheme === "ug";
   const theory = comps.filter((c) => c.component_type === "theory");
   const practical = comps.filter((c) => c.component_type === "practical");
 
@@ -378,18 +385,18 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button onClick={() => setShowPdf(true)} className="inline-flex items-center gap-2 px-4 py-2.5 border border-[#0D6E6E] text-[#0D6E6E] rounded-xl font-semibold hover:bg-[#E6F4F4]"><FileText size={16} /> View / Print PDF</button>
+          {!isUg && <button onClick={() => setShowPdf(true)} className="inline-flex items-center gap-2 px-4 py-2.5 border border-[#0D6E6E] text-[#0D6E6E] rounded-xl font-semibold hover:bg-[#E6F4F4]"><FileText size={16} /> View / Print PDF</button>}
           {p.can_edit_structure && <button onClick={() => setShowStructure(true)} className="inline-flex items-center gap-2 px-4 py-2.5 border border-gray-200 rounded-xl font-semibold text-gray-700 hover:bg-gray-50"><Pencil size={16} /> Edit Structure</button>}
-          {editable && <button onClick={() => save.mutate()} disabled={save.isPending || !dirty} className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0D6E6E] text-white rounded-xl font-semibold hover:bg-[#0a5858] disabled:opacity-50">{save.isPending ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />} Save Gradesheet</button>}
+          {editable && !isUg && <button onClick={() => save.mutate()} disabled={save.isPending || !dirty} className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0D6E6E] text-white rounded-xl font-semibold hover:bg-[#0a5858] disabled:opacity-50">{save.isPending ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />} Save Gradesheet</button>}
           {p.can_submit && <button onClick={() => (dirty ? toast.error("Save your changes before submitting.") : setConfirm("submit"))} className="inline-flex items-center gap-2 px-4 py-2.5 bg-indigo-600 text-white rounded-xl font-semibold hover:bg-indigo-700"><Send size={16} /> Submit for Approval</button>}
           {p.can_delete && <button onClick={() => setConfirm("delete")} className="inline-flex items-center gap-2 px-4 py-2.5 border border-red-300 text-red-700 rounded-xl font-semibold hover:bg-red-50"><Trash2 size={16} /> Delete Draft</button>}
-          {p.can_approve && <button onClick={() => setConfirm("approve")} className="inline-flex items-center gap-2 px-4 py-2.5 bg-green-600 text-white rounded-xl font-semibold hover:bg-green-700"><CheckCircle2 size={16} /> Approve</button>}
+          {p.can_approve && <button onClick={() => setConfirm("approve")} className="inline-flex items-center gap-2 px-4 py-2.5 bg-green-600 text-white rounded-xl font-semibold hover:bg-green-700"><CheckCircle2 size={16} /> {isUg && p.can_enter_theory ? "Finalise" : "Approve"}</button>}
           {p.can_revert && <button onClick={() => setRevertOpen(true)} className="inline-flex items-center gap-2 px-4 py-2.5 bg-red-600 text-white rounded-xl font-semibold hover:bg-red-700"><RotateCcw size={16} /> Revert</button>}
         </div>
       </div>
 
       {p.awaiting && d.status !== "approved" && <div className="mb-4 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-4 py-2.5 text-sm font-semibold">Currently awaiting: {p.awaiting}.{p.acting_as ? ` You are acting as ${p.acting_as}; approving records your signature.` : ""}</div>}
-      {d.instructor_deadline_at && d.status === "instructor_pending" && <div className="mb-4 bg-blue-50 border border-blue-200 text-blue-800 rounded-xl px-4 py-2.5 text-sm">Other course instructors can approve until {formatDateTime(d.instructor_deadline_at)}. If they have not by then, the gradesheet moves to the HOD automatically.</div>}
+      {d.instructor_deadline_at && d.status === "instructor_pending" && <div className="mb-4 bg-blue-50 border border-blue-200 text-blue-800 rounded-xl px-4 py-2.5 text-sm">{isUg ? "The peer teacher can approve until" : "Other course instructors can approve until"} {formatDateTime(d.instructor_deadline_at)}. If {isUg ? "they have not" : "they have not"} by then, the gradesheet moves to the HOD automatically.</div>}
       {d.status === "reverted" && <div className="mb-4 bg-red-50 border border-red-200 text-red-800 rounded-xl px-4 py-2.5 text-sm">This gradesheet was reverted. Correct it and submit it again to start a new approval cycle.</div>}
 
       <div className="grid grid-cols-3 gap-3 mb-5 max-w-xl">
@@ -402,7 +409,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
         <h2 className="text-base font-bold text-gray-900 mb-3">Course Information</h2>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-3 text-sm">
           {([["College", d.course.college], ["Course Number", d.course.course_number], ["Course Title", d.course.course_title], ["Credit", d.course.credit],
-            ["Credit Type", d.course.credit_type], ["Department", d.course.department], ["Semester", d.course.semester], ["Session", d.course.session]] as [string, string | null][]).map(([l, v]) => (
+            ["Credit Type", d.course.credit_type], ["Department", d.course.department], isUg ? ["Professional Year", d.ug?.professional_year ? UG_YEAR_LABELS[d.ug.professional_year] : null] : ["Semester", d.course.semester], ["Session", d.course.session]] as [string, string | null][]).map(([l, v]) => (
             <div key={l}><p className="text-gray-600">{l}</p><p className="font-semibold">{v ?? "—"}</p></div>
           ))}
         </div>
@@ -416,7 +423,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
           <h2 className="text-base font-bold text-gray-900">Student Grades</h2>
           {editable && dirty && <span className="text-sm text-amber-700 font-semibold">Unsaved changes — save to recalculate grades</span>}
         </div>
-        {su ? (
+        {isUg ? <UgMarksGrid d={d} sheetId={sheetId} onSaved={refresh} onDirty={setDirty} /> : su ? (
           <div className="overflow-auto max-h-[70vh]">
             <table className="w-full text-sm border-collapse">
               <thead className="bg-gray-50 sticky top-0 z-10"><tr>
@@ -507,14 +514,14 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
           </table>
         </div>
         )}
-        <p className="text-xs text-gray-500 mt-2">Attendance: below 75% red · 75%–85% yellow · above 85% green. AB = authorised absent (Make up gradesheet); F = failed or unauthorised absent (Repeat gradesheet). Grades are calculated by the server when you save.</p>
+        {!isUg && <p className="text-xs text-gray-500 mt-2">Attendance: below 75% red · 75%–85% yellow · above 85% green. AB = authorised absent (Make up gradesheet); F = failed or unauthorised absent (Repeat gradesheet). Grades are calculated by the server when you save.</p>}
       </div>
 
       <div className="bg-white rounded-2xl border border-gray-200 p-5 mb-5">
         <h2 className="text-base font-bold text-gray-900 mb-3">Signatories</h2>
-        <SignatoryPanel signatories={d.signatories} />
+        <SignatoryPanel signatories={d.signatories} ug={isUg} />
         <button onClick={() => setShowHistory((v) => !v)} className="mt-4 text-sm font-semibold text-[#0D6E6E] hover:underline">{showHistory ? "Hide" : "Show"} approval history</button>
-        {showHistory && <div className="mt-3">{history ? <ApprovalHistory cycles={history.cycles} /> : <Loading />}</div>}
+        {showHistory && <div className="mt-3">{history ? <ApprovalHistory cycles={history.cycles} ug={isUg} /> : <Loading />}</div>}
       </div>
 
       {showPdf && <PdfPreviewModal title={`Gradesheet — ${d.course.course_number}`} path={`/grading/sheets/${sheetId}/document`} filename={`Gradesheet-${d.course.course_number}.pdf`} onClose={() => setShowPdf(false)} />}

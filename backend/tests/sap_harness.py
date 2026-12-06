@@ -495,6 +495,13 @@ async def teardown() -> None:
             "delete from ams_sap_batches where programme_id = ANY(:p)",
             "delete from ams_sap_programme_terms where structure_id in (select id from ams_sap_programme_structures where programme_id = ANY(:p))",
             "delete from ams_sap_programme_structures where programme_id = ANY(:p)",
+            # UG workflow rows (tests/test_ug_workflow.py): results, outcomes, assignments, gradesheets (entries, marks, cycles, stages, components) of the test students / calendars
+            "delete from ams_ug_year_result_courses where result_id in (select id from ams_ug_year_results where student_id = ANY(:u))",
+            "delete from ams_ug_year_results where student_id = ANY(:u)",
+            "delete from ams_ug_year_assignments where student_id = ANY(:u)",
+            "delete from ams_grade_sheets where offering_id in (select id from ams_course_offerings where calendar_id = ANY(:cal))",   # cascades: components, entries (+marks, outcomes), cycles, stages
+            "delete from ams_notifications where user_id = ANY(:u)",
+            "delete from ams_audit_logs where action like 'ug.%' and created_at >= :t0",
             # AMS objects the integration tests create (dummy courses / offerings / registrations of the test students and calendars)
             "delete from ams_withdrawal_requests where enrollment_id in (select id from ams_student_enrollments where student_id = ANY(:u))",
             "delete from ams_student_enrollments where student_id = ANY(:u) or offering_id in (select id from ams_course_offerings where calendar_id = ANY(:cal))",
@@ -509,6 +516,7 @@ async def teardown() -> None:
             "delete from ams_refresh_tokens where user_id = ANY(:u)",
             "delete from ams_user_role_assignments where user_id = ANY(:u)",
             "delete from ams_users where id = ANY(:u)",
+            "delete from ams_departments where name like 'ZZTEST UG%'",
             "delete from ams_college_programs where program_id = ANY(:p)",
             "delete from ams_programs where id = ANY(:p)",
             "delete from ams_colleges where id = ANY(:col)",

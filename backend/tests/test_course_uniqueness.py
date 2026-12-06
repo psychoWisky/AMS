@@ -371,8 +371,8 @@ async def test_bulk_within_file_same_title_hard_reject():
         async with AsyncSessionLocal() as db:
             code_a = await _dept_code(db, _DEPT_A)
             rows = [
-                {"row": 12, "values": {"Course Number": number, "Course Title": "Research (Semester II)", "Department": code_a}},
-                {"row": 18, "values": {"Course Number": number, "Course Title": "Research (Semester II)", "Department": code_a}},
+                {"row": 12, "values": {"Course Number": number, "Course Title": "Research (Semester II)", "Programme": "UG", "Department": code_a}},
+                {"row": 18, "values": {"Course Number": number, "Course Title": "Research (Semester II)", "Programme": "UG", "Department": code_a}},
             ]
             findings, warnings, valid = await courses_module._validate_course_bulk_rows(rows, db, force_department_id=None)
         assert valid == [], "an exact within-file duplicate must produce zero valid rows"
@@ -392,8 +392,8 @@ async def test_bulk_within_file_different_title_warning():
         async with AsyncSessionLocal() as db:
             code_a = await _dept_code(db, _DEPT_A)
             rows = [
-                {"row": 12, "values": {"Course Number": number, "Course Title": "Research (Semester II)", "Department": code_a}},
-                {"row": 18, "values": {"Course Number": number, "Course Title": "Research (Semester IV)", "Department": code_a}},
+                {"row": 12, "values": {"Course Number": number, "Course Title": "Research (Semester II)", "Programme": "UG", "Department": code_a}},
+                {"row": 18, "values": {"Course Number": number, "Course Title": "Research (Semester IV)", "Programme": "UG", "Department": code_a}},
             ]
             findings, warnings, valid = await courses_module._validate_course_bulk_rows(rows, db, force_department_id=None)
         assert findings == [], f"expected no hard findings, got {findings}"
@@ -415,8 +415,8 @@ async def test_bulk_different_departments_same_code_no_warning():
             code_a = await _dept_code(db, _DEPT_A)
             code_b = await _dept_code(db, _DEPT_B)
             rows = [
-                {"row": 12, "values": {"Course Number": number, "Course Title": "Research", "Department": code_a}},
-                {"row": 18, "values": {"Course Number": number, "Course Title": "Research", "Department": code_b}},
+                {"row": 12, "values": {"Course Number": number, "Course Title": "Research", "Programme": "UG", "Department": code_a}},
+                {"row": 18, "values": {"Course Number": number, "Course Title": "Research", "Programme": "UG", "Department": code_b}},
             ]
             findings, warnings, valid = await courses_module._validate_course_bulk_rows(rows, db, force_department_id=None)
         assert findings == [], f"expected no findings, got {findings}"
@@ -439,10 +439,10 @@ async def test_bulk_existing_db_same_title_hard_reject_diff_title_warning():
 
         async with AsyncSessionLocal() as db:
             code_a = await _dept_code(db, _DEPT_A)
-            rows_same_title = [{"row": 2, "values": {"Course Number": number, "Course Title": "Research (Semester II)", "Department": code_a}}]
+            rows_same_title = [{"row": 2, "values": {"Course Number": number, "Course Title": "Research (Semester II)", "Programme": "UG", "Department": code_a}}]
             findings_same, warnings_same, valid_same = await courses_module._validate_course_bulk_rows(rows_same_title, db, force_department_id=None)
 
-            rows_diff_title = [{"row": 2, "values": {"Course Number": number, "Course Title": "Research (Semester IV)", "Department": code_a}}]
+            rows_diff_title = [{"row": 2, "values": {"Course Number": number, "Course Title": "Research (Semester IV)", "Programme": "UG", "Department": code_a}}]
             findings_diff, warnings_diff, valid_diff = await courses_module._validate_course_bulk_rows(rows_diff_title, db, force_department_id=None)
 
         assert any("Duplicate course" in f["error"] for f in findings_same), f"expected a hard-duplicate finding, got {findings_same}"
@@ -494,7 +494,7 @@ async def test_rbac_department_resolution_not_overridable_in_bulk():
     try:
         async with AsyncSessionLocal() as db:
             code_b = await _dept_code(db, _DEPT_B)
-            rows = [{"row": 2, "values": {"Course Number": number, "Course Title": "Research", "Department": code_b}}]
+            rows = [{"row": 2, "values": {"Course Number": number, "Course Title": "Research", "Programme": "UG", "Department": code_b}}]
             findings, warnings, valid = await courses_module._validate_course_bulk_rows(rows, db, force_department_id=_DEPT_A)
         assert valid == [], "a row whose Department doesn't match the HOD's forced department must never be accepted"
         assert any("does not match the authenticated HOD" in f["error"] for f in findings), f"expected a department-mismatch finding, got {findings}"

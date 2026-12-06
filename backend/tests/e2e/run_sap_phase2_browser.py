@@ -5,6 +5,8 @@
     ./.venv/Scripts/python.exe -m tests.e2e.run_sap_phase2_browser --finance   # the Phase 4 Finance & Accounts journeys (dedicated ZZTEST identities)
     ./.venv/Scripts/python.exe -m tests.e2e.run_sap_phase2_browser --admin     # the Phase 5B SAP Administrator queues + student refunded-cycle page
     ./.venv/Scripts/python.exe -m tests.e2e.run_sap_phase2_browser --integration   # AMS-SAP integration: semester mapping, repeat placement, AMS registration gate
+    ./.venv/Scripts/python.exe -m tests.e2e.run_sap_phase2_browser --ug-sheet      # UG gradesheet screens: teacher, peer, HOD, Incharge, CoE, 24-hour peer timeout
+    ./.venv/Scripts/python.exe -m tests.e2e.run_sap_phase2_browser --ug            # UG professional-year workflow: year assignment, CoE compile/publish, student view
 
 What it does (and refuses to do):
   * creates a DISPOSABLE database (tests/sap_harness.py: loopback only, cloned from the local development schema, dropped at the end) and
@@ -113,8 +115,43 @@ async def _seed_integration() -> dict:
             "b": {"email": H.email("e6b"), "id": str(b["uid"]), "roll": f"ZZ{H.TAG}e6b"[:30], "batch": b["batch"]}, "later_batch_name": f"ZZT-{H.TAG}-e6-later", "tag": H.TAG}
 
 
+async def _seed_ug() -> dict:
+    """UG professional-year journey (`--ug`): the world, offering, auto-enrolment and the whole gradesheet chain (API) up to the CoE-finalised sheet are seeded; the browser then
+    assigns the year to the unassigned student, and the CoE compiles / publishes, and the students look at their results. s1 passes, s2 misses the practical threshold, s3 is unassigned."""
+    from tests import test_ug_workflow as T
+    await T.t_a_world()
+    for k in ("s1", "s2"):
+        assert (await T.api("PUT", f"/ug/students/{T.uid(k)}/professional-year", "adm", json={"professional_year": 1})).status_code == 200
+    assert (await T.offer("c1", "c1")).status_code == 201
+    assert (await T.api("PATCH", f"/courses/offerings/{T.W['off']['c1']}/status?status=published", "hod1")).status_code == 200
+    r = await T.api("POST", "/grading/sheets", "fac1", json={"offering_id": T.W["off"]["c1"]})
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
+    assert (await T.fill(sid, {"s1": ((30, 30, 30), (20, 20)), "s2": ((30, 30, 30), (5, 5))})).status_code == 200
+    assert (await T.api("POST", f"/grading/sheets/{sid}/submit", "fac1")).status_code == 200
+    await T.finish_chain(sid, {"s1": (100, 100), "s2": (100, 100)}, peer="fac2")
+    await H.sql("update ams_users set date_of_birth = '2003-01-01', gender = 'Male', father_name = 'ZZTEST', address = 'ZZTEST address' where id in (:a, :b, :c)", a=T.W["u"]["s1"], b=T.W["u"]["s2"], c=T.W["u"]["s3"])
+    return {"pw": H.PW, "adm": H.email("adm"), "coe": H.email("coe"), "s1": H.email("s1"), "s2": H.email("s2"), "s3": H.email("s3"), "s3_name": "ZZTEST UGs3", "s1_name": "ZZTEST UGs1",
+            "s2_name": "ZZTEST UGs2", "offering": T.W["off"]["c1"]}
+
+
+async def _seed_ug_sheet() -> dict:
+    """UG gradesheet UI journeys (`--ug-sheet`): the world, two published UG offerings (c1 = the full approval chain, c2 = the 24-hour peer timeout) and two year-1 students; NO gradesheet
+    exists - the browser creates them."""
+    from tests import test_ug_workflow as T
+    await T.t_a_world()
+    for k in ("s1", "s2"):
+        assert (await T.api("PUT", f"/ug/students/{T.uid(k)}/professional-year", "adm", json={"professional_year": 1})).status_code == 200
+    for c in ("c1", "c2"):
+        assert (await T.offer(c, c)).status_code == 201
+        assert (await T.api("PATCH", f"/courses/offerings/{T.W['off'][c]}/status?status=published", "hod1")).status_code == 200
+    return {"pw": H.PW, "off1": T.W["off"]["c1"], "off2": T.W["off"]["c2"], "db": os.environ["DATABASE_URL"],
+            **{k: H.email(k) for k in ("fac1", "fac2", "fac3", "hod1", "hod2", "incv", "incf", "coe", "dpgs", "adm", "s1", "s2")}, "s1_name": "ZZTEST UGs1", "s2_name": "ZZTEST UGs2"}
+
+
 async def main() -> int:
-    finance, admin_ui, integration = "--finance" in sys.argv, "--admin" in sys.argv, "--integration" in sys.argv
+    finance, admin_ui, integration, ug = "--finance" in sys.argv, "--admin" in sys.argv, "--integration" in sys.argv, "--ug" in sys.argv
+    ug_sheet = "--ug-sheet" in sys.argv
     print(f"SAP {'AMS-SAP integration' if integration else 'Phase 5B administrator UI' if admin_ui else 'Phase 4 Finance' if finance else 'Phase 2'} browser run — disposable database {H.TEST_DB}")
     await H.verify_connection()
     procs: list[subprocess.Popen] = []
@@ -125,7 +162,7 @@ async def main() -> int:
                 raise SystemExit(f"Port {port} is already in use: refusing to start (and never to drive an already-running stack).")
         if not (FRONTEND_DIR / ".next").exists():
             raise SystemExit("The frontend is not built. Run: cd frontend && NEXT_PUBLIC_API_URL=http://localhost:8001/api/v1 npm run build")
-        cfg = await (_seed_integration() if integration else _seed_admin_ui() if admin_ui else _seed_finance() if finance else _seed())
+        cfg = await (_seed_ug_sheet() if ug_sheet else _seed_ug() if ug else _seed_integration() if integration else _seed_admin_ui() if admin_ui else _seed_finance() if finance else _seed())
         cfg_path = Path(tempfile.mkdtemp(prefix="sap_e2e_")) / "config.json"
         cfg_path.write_text(json.dumps(cfg))
         env = {**os.environ, "DATABASE_URL": os.environ["DATABASE_URL"], "ENVIRONMENT": "development", "SAP_PAYMENT_GATEWAY": "simulator",
@@ -138,7 +175,7 @@ async def main() -> int:
         procs.append(subprocess.Popen([npx, "next", "start", "-p", str(WEB_PORT)], cwd=FRONTEND_DIR, env={**os.environ},
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         _wait(f"http://localhost:{WEB_PORT}/sap/login")
-        r = subprocess.run([sys.executable, "-m", "tests.e2e.sap_integration_browser" if integration else "tests.e2e.sap_phase5_admin_browser" if admin_ui else "tests.e2e.sap_phase4_finance_browser" if finance else "tests.e2e.sap_phase2_browser"], cwd=BACKEND_DIR, env={**env, "SAP_E2E_CONFIG": str(cfg_path)})
+        r = subprocess.run([sys.executable, "-m", "tests.e2e.ug_gradesheet_browser" if ug_sheet else "tests.e2e.ug_browser" if ug else "tests.e2e.sap_integration_browser" if integration else "tests.e2e.sap_phase5_admin_browser" if admin_ui else "tests.e2e.sap_phase4_finance_browser" if finance else "tests.e2e.sap_phase2_browser"], cwd=BACKEND_DIR, env={**env, "SAP_E2E_CONFIG": str(cfg_path)})
         rc = r.returncode
     finally:
         for p in procs:

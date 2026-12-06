@@ -321,8 +321,8 @@ async def coe_semesters(db: AsyncSession = Depends(get_db), user: User = Depends
     rows = (await db.execute(
         select(Semester).options(selectinload(Semester.calendar)).where(Semester.id.in_(
             select(CourseOffering.semester_id).join(StudentEnrollment, StudentEnrollment.offering_id == CourseOffering.id)
-            .where(StudentEnrollment.status == "approved")
-        )).order_by(Semester.start_date.desc())
+            .where(StudentEnrollment.status == "approved", CourseOffering.professional_year.is_(None))     # UG offerings never enter semester result compilation
+        ), Semester.sem_type != "ug").order_by(Semester.start_date.desc())
     )).scalars().all()
     return [{"semester_id": str(s.id), "name": s.name, "calendar_id": str(s.calendar_id), "academic_year": s.calendar.academic_year if s.calendar else None} for s in rows]
 
@@ -332,7 +332,7 @@ async def coe_semester_students(semester_id: UUID, db: AsyncSession = Depends(ge
     """Every student with an approved registration in the semester, how many of their
     courses have a finalized gradesheet entry, and their compiled result (if any)."""
     semester = (await db.execute(select(Semester).options(selectinload(Semester.calendar)).where(Semester.id == semester_id))).scalar_one_or_none()
-    if not semester:
+    if not semester or semester.sem_type == "ug":
         raise HTTPException(404, "Semester not found.")
     ay = semester.calendar.academic_year if semester.calendar else None
     start_year = int(ay[:4]) if ay and ay[:4].isdigit() else None
@@ -341,7 +341,7 @@ async def coe_semester_students(semester_id: UUID, db: AsyncSession = Depends(ge
             selectinload(StudentEnrollment.student).selectinload(User.program), selectinload(StudentEnrollment.student).selectinload(User.department),
             selectinload(StudentEnrollment.student).selectinload(User.college), selectinload(StudentEnrollment.offering).selectinload(CourseOffering.course),
         ).join(CourseOffering, CourseOffering.id == StudentEnrollment.offering_id)
-        .where(CourseOffering.semester_id == semester_id, StudentEnrollment.status == "approved")
+        .where(CourseOffering.semester_id == semester_id, StudentEnrollment.status == "approved", CourseOffering.professional_year.is_(None))
     )).scalars().all()
     finalized = await _finalized_entries(db, list({e.offering_id for e in enrollments}))
     standings = await standings_for_semester(db, list({e.student_id for e in enrollments}), semester_id)       # SAP-mapped, in-scope students only
@@ -386,7 +386,7 @@ async def _compile_one(db: AsyncSession, coe_id: UUID, semester: Semester, stude
             selectinload(StudentEnrollment.offering).selectinload(CourseOffering.course),
             selectinload(StudentEnrollment.offering).selectinload(CourseOffering.department),
         ).join(CourseOffering, CourseOffering.id == StudentEnrollment.offering_id)
-        .where(StudentEnrollment.student_id == student_id, StudentEnrollment.status == "approved", CourseOffering.semester_id == semester.id)
+        .where(StudentEnrollment.student_id == student_id, StudentEnrollment.status == "approved", CourseOffering.semester_id == semester.id, CourseOffering.professional_year.is_(None))
     )).scalars().all()
     if not enrollments:
         raise HTTPException(400, "The student has no approved course registration in this semester.")
@@ -460,7 +460,8 @@ async def coe_compile(body: CompileIn, db: AsyncSession = Depends(get_db), user:
         return (await db.execute(
             select(Semester).options(selectinload(Semester.calendar)).where(Semester.id == body.semester_id).execution_options(populate_existing=True)
         )).scalar_one_or_none()
-    if not await _semester():
+    _sem0 = await _semester()
+    if not _sem0 or _sem0.sem_type == "ug":
         raise HTTPException(404, "Semester not found.")
     compiled, errors = [], []
     for item in body.items:
