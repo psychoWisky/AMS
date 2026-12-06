@@ -14,7 +14,7 @@ from app.core.sap import batches, progression, structures
 from app.core.sap.common import sap_txn
 from app.core.sap.sap_audit import audit
 from app.db.base import get_db
-from app.models.academic import AcademicCalendar
+from app.models.academic import AcademicCalendar, Semester
 from app.models.sap import (
     Batch, BatchCorrection, ProgrammeStructure, ProgrammeTerm, SemesterAdmission, StudentProfile, StudentProgression,
 )
@@ -66,6 +66,7 @@ class AssignBody(_In):
     structure_id: UUID
     term_id: UUID
     reason: Optional[str] = None
+    ams_semester_id: Optional[UUID] = None       # Master's / PhD: the AMS semester the initial placement covers (validated, never guessed)
 
 
 class CorrectProgression(_In):
@@ -123,6 +124,15 @@ async def lookup_colleges(db: AsyncSession = Depends(get_db), user: User = Depen
 async def lookup_calendars(db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
     rows = (await db.execute(select(AcademicCalendar).order_by(AcademicCalendar.start_date.desc()))).scalars().all()
     return [{"id": str(c.id), "name": c.name, "academic_year": c.academic_year, "status": c.status} for c in rows]
+
+
+@router.get("/lookups/ams-semesters")
+async def lookup_ams_semesters(calendar_id: Optional[UUID] = None, db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
+    """AMS calendar semesters (read-only), for choosing the AMS semester of a window or of a student's position."""
+    q = select(Semester, AcademicCalendar).join(AcademicCalendar, AcademicCalendar.id == Semester.calendar_id).order_by(AcademicCalendar.start_date.desc(), Semester.start_date)
+    if calendar_id:
+        q = q.where(Semester.calendar_id == calendar_id)
+    return [{"id": str(s.id), "name": s.name, "sem_type": s.sem_type, "calendar_id": str(c.id), "academic_year": c.academic_year} for s, c in (await db.execute(q)).all()]
 
 
 # ── programme structures ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -275,7 +285,7 @@ async def student_detail(student_id: UUID, db: AsyncSession = Depends(get_db), u
 async def _preview_rows(db: AsyncSession, body: AssignBody) -> list[dict]:
     out = []
     for it in body.items:
-        errs, objs = await batches.validate_assignment(db, it.student_id, body.batch_id, body.structure_id, body.term_id)
+        errs, objs = await batches.validate_assignment(db, it.student_id, body.batch_id, body.structure_id, body.term_id, body.ams_semester_id)
         s = objs.get("student")
         out.append({"student_id": str(it.student_id), "name": s.full_name if s else None, "roll": s.student_roll if s else None, "ok": not errs, "errors": errs})
     return out
@@ -296,7 +306,7 @@ async def confirm_assignment(body: AssignBody, db: AsyncSession = Depends(get_db
         try:
             async with sap_txn(db):
                 async with db.begin_nested():
-                    await batches.assign_student(db, user, it.student_id, body.batch_id, body.structure_id, body.term_id, body.reason)
+                    await batches.assign_student(db, user, it.student_id, body.batch_id, body.structure_id, body.term_id, body.reason, body.ams_semester_id)
                 await db.commit()
             results.append({"student_id": str(it.student_id), "ok": True})
         except HTTPException as exc:

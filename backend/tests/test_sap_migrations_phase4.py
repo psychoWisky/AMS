@@ -59,7 +59,7 @@ async def t_disposable_loopback_database_at_the_head():
     assert u.path.lstrip("/") == H.TEST_DB and H.TEST_DB.startswith("ams_sap_test_") and u.path.lstrip("/") != "ams_db"
     assert all(a[4][0] in ("127.0.0.1", "::1") for a in socket.getaddrinfo(u.hostname, u.port)), "not a loopback database"
     assert os.environ["DATABASE_URL"] == settings.DATABASE_URL, "alembic subprocesses must inherit the disposable URL"
-    assert await rev() == HEAD and await n_tables() == 36
+    assert await rev() == HEAD and await n_tables() == 38
 
 
 async def t_schema_matches_the_models():
@@ -105,7 +105,7 @@ async def t_every_downgrade_is_refused_over_protected_data_and_the_override_is_t
     r = alembic("downgrade", STEPS["0064"])
     text = r.stdout + r.stderr
     assert r.returncode != 0 and "Refusing to downgrade" in text and "ams_sap_finance_requests" in text and "SAP_ALLOW_DESTRUCTIVE_DOWNGRADE" in text, text[-500:]
-    assert await rev() == HEAD and await n_tables() == 36, "the refused downgrade changed nothing (whole transaction rolled back)"
+    assert await rev() == HEAD and await n_tables() == 38, "the refused downgrade changed nothing (whole transaction rolled back)"
     assert await H.scalar("select count(*) from ams_sap_finance_requests") == 1 and await H.scalar("select count(*) from ams_sap_refunds") == 1
     # without the request, 0063 protects refunds
     r = alembic("downgrade", STEPS["0064"], SAP_ALLOW_DESTRUCTIVE_DOWNGRADE="1")        # (STEPS maps the migration being undone to the revision it returns to)
@@ -122,7 +122,7 @@ async def t_every_downgrade_is_refused_over_protected_data_and_the_override_is_t
     assert await H.scalar("select count(*) from ams_sap_fee_obligations") >= 1, "obligations are never deleted"
     await fresh_engine()
     r = alembic("upgrade", "head")
-    assert r.returncode == 0 and await rev() == HEAD and await n_tables() == 36, (r.stdout + r.stderr)[-500:]
+    assert r.returncode == 0 and await rev() == HEAD and await n_tables() == 38, (r.stdout + r.stderr)[-500:]
 
 
 async def t_the_finance_role_downgrade_refuses_while_a_holder_exists_and_has_no_override():
@@ -132,7 +132,7 @@ async def t_the_finance_role_downgrade_refuses_while_a_holder_exists_and_has_no_
     r = alembic("downgrade", PREV, SAP_ALLOW_DESTRUCTIVE_DOWNGRADE="1")
     text = r.stdout + r.stderr
     assert r.returncode != 0 and "Refusing to downgrade" in text and "SAP_FINANCE" in text, text[-500:]
-    assert await rev() == HEAD and await n_tables() == 36, (await rev(), await n_tables(), text[-300:])
+    assert await rev() == HEAD and await n_tables() == 38, (await rev(), await n_tables(), text[-300:])
     assert await H.scalar("select count(*) from ams_user_role_assignments where role::text = 'SAP_FINANCE'") == 1
     # a clean downgrade over empty Phase 4 data (and no holder) works and the schema returns to 0060
     uid = await H.scalar("select user_id::text from ams_user_role_assignments where role::text = 'SAP_FINANCE'")
@@ -145,7 +145,7 @@ async def t_the_finance_role_downgrade_refuses_while_a_holder_exists_and_has_no_
     assert await H.scalar("select count(*) from ams_roles where code = 'SAP_FINANCE'") == 0
     await fresh_engine()
     r = alembic("upgrade", "head")
-    assert r.returncode == 0 and await rev() == HEAD and await n_tables() == 36, (r.stdout + r.stderr)[-500:]
+    assert r.returncode == 0 and await rev() == HEAD and await n_tables() == 38, (r.stdout + r.stderr)[-500:]
     assert await H.scalar("select count(*) from ams_roles where code = 'SAP_FINANCE'") == 1
     assert os.environ.get("SAP_ALLOW_DESTRUCTIVE_DOWNGRADE") != "1", "the override was never set globally"
 
@@ -157,7 +157,7 @@ async def t_downgrade_of_the_close_guard_refuses_while_a_cancellation_confirmati
     r = alembic("downgrade", "0064_sap_finance_requests", SAP_ALLOW_DESTRUCTIVE_DOWNGRADE="1")
     text = r.stdout + r.stderr
     assert r.returncode != 0 and "Refusing to downgrade" in text and "cancellation confirmation" in text, text[-500:]
-    assert await rev() == HEAD and await n_tables() == 36, "no override exists: the recorded history depends on these confirmations"
+    assert await rev() == HEAD and await n_tables() == 38, "no override exists: the recorded history depends on these confirmations"
     # the Phase 4 refund rule is in the database function: a payment under review is not refundable
     d = await H.scalar("select prosrc from pg_proc where proname = 'sap_refund_payment_problem'")
     assert "needs_review" not in d and "under review" in d, d

@@ -24,6 +24,7 @@ const DESC: Record<string, string> = {
   "/sap/admin/admissions": "Confirm, reject, cancel or reopen semester admissions",
   "/sap/admin/finance-requests": "Requests sent to Finance & Accounts and their decisions",
   "/sap/admin/refunds": "Refund eligibility decisions and their progress",
+  "/sap/admin/repeat-students": "Students who must repeat a semester and where they are placed",
   "/sap/admin/audit": "Who did what, and when",
   "/sap/admission": "Your semester admission and its steps",
   "/sap/payments": "Your payments and receipts",
@@ -83,7 +84,7 @@ export function SapLanding({ portal }: { portal: SapPortal }) {
   const user = store((s) => s.user);
   const { data, isError, isLoading } = useQuery({
     queryKey: ["sap", portal, "overview"],
-    queryFn: async () => (await api.get(`/sap/${portal}/overview`)).data as { full_name: string },
+    queryFn: async () => (await api.get(`/sap/${portal}/overview`)).data as { full_name: string; repeat_placement?: { status: string; repeat_term: string | null; target_batch: string | null; window: { id: string; status: string; name: string } | null } | null },
   });
   const tiles = SAP_NAV[portal].filter((n) => n.href !== SAP_PATHS[portal].home);
   const name = data?.full_name ?? user?.full_name;
@@ -94,6 +95,14 @@ export function SapLanding({ portal }: { portal: SapPortal }) {
         <p className="text-gray-700 mt-1">{title} · AVFU Semester Admission &amp; Payment</p>
       </div>
       {isError && <p className="mb-4 text-red-700">Your session could not be verified.</p>}
+      {portal === "student" && data?.repeat_placement && (
+        <div data-testid="repeat-banner" className="mb-6 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+          <p className="font-semibold">You have been placed to repeat a semester{data.repeat_placement.repeat_term ? ` (${data.repeat_placement.repeat_term})` : ""}{data.repeat_placement.target_batch ? ` with batch ${data.repeat_placement.target_batch}` : ""}.</p>
+          {data.repeat_placement.window?.status === "open"
+            ? <p className="mt-1">Admission is open. <Link href="/sap/admission" className="underline font-semibold">Go to Admission</Link> to apply.</p>
+            : <p className="mt-1">Admission is not open for you yet. Please wait for the university to open the admission window.</p>}
+        </div>
+      )}
       <div className="mb-6 bg-white rounded-2xl border border-gray-200 p-5">
         <h2 className="font-bold text-gray-800 mb-3">Your Profile</h2>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">

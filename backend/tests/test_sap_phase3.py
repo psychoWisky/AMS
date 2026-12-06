@@ -687,11 +687,12 @@ async def t_reopening_requires_a_sap_admin_a_remark_and_a_rejected_admission():
     assert await H.scalar("select status from ams_sap_semester_admissions where id = :a", a=sc["admission"]) == "rejected"
     assert await H.scalar("select count(*) from ams_sap_admission_reopenings where admission_id = :a", a=sc["admission"]) == 0
     assert (await H.call("POST", f"/sap/admin/admissions/{uuid.uuid4()}/reopen", sc["admin"], json={"remark": "x"})).status_code == 404
-    # cancelled stays terminal
+    # a cancelled admission CAN now be reopened by a SAP admin with a recorded remark (AMS-SAP integration)
     sc2 = await payable("ro3b")
     r = await H.call("POST", f"/sap/admin/admissions/{sc2['admission']}/cancel", sc2["admin"], json={"remark": "withdrawn"})
     assert r.status_code == 200, r.text
-    assert (await reopen(sc2)).status_code == 409
+    assert (await reopen(sc2)).status_code == 200
+    assert await H.scalar("select status from ams_sap_semester_admissions where id = :a", a=sc2["admission"]) != "cancelled"
 
 
 async def t_reopening_is_revalidated_even_after_the_window_closed():

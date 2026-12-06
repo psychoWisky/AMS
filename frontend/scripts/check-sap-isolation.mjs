@@ -264,4 +264,15 @@ const sapFiles = [
   ok("Finance portal: own storage key, store, client and guard; wrong-portal sessions rejected; full refunds only; attested manual resolution; role by conversion only");
 }
 
+{ // AMS-SAP academic progression screens
+  const students = read("app", "sap", "admin", "(portal)", "students", "page.tsx");
+  assert.ok(students.includes("AMS semester mapping") && students.includes("/sap/admin/integration/mapping"), "the students page has the AMS semester mapping section");
+  const rep = read("app", "sap", "admin", "(portal)", "repeat-students", "page.tsx");
+  assert.ok(/SAP_PORTALS\.admin/.test(rep) && !/SAP_PORTALS\.(student|finance)/.test(rep), "the repeat-students page uses only the admin client");
+  assert.ok(/\/sap\/admin\/repeat-students/.test(rep) && !/["'`]\/(?!sap\/admin)[a-z]/.test(rep.replace(/import .*\n/g, "")), "the repeat-students page calls only /sap/admin/**");
+  assert.ok(!/@\/(services\/api|stores\/auth)/.test(rep + students), "no AMS client or store in the new SAP screens");
+  assert.ok(logic.SAP_NAV.admin.some((i) => i.href === "/sap/admin/repeat-students" && i.label === "Repeat students"), "admin nav lists Repeat students");
+  ok("AMS-SAP integration screens: mapping section and repeat-students page stay in the admin portal");
+}
+
 console.log(`OK: SAP portal isolation (${n} groups of checks)`);

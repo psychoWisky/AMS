@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import require_sap_admin
 from app.core.sap import views, admission as adm_svc, expiry
 from app.core.sap import clearance, documents, obligations, windows
+from app.models.sap import AdmissionStandingCheck, RepeatPlacement
 from app.core.sap.common import sap_txn
 from app.core.sap.sap_audit import audit
 from app.db.base import get_db
@@ -36,6 +37,11 @@ class WindowCreate(_In):
     calendar_id: UUID
     batch_id: UUID
     target_term_id: UUID
+    ams_semester_id: Optional[UUID] = None       # required for Master's / PhD windows: the AMS semester this window admits to
+
+
+class WindowSemester(_In):
+    ams_semester_id: UUID
 
 
 class EligibilityItem(_In):
@@ -58,7 +64,7 @@ def _iso(dt):
 
 def _window_dict(w: AdmissionWindow) -> dict:
     return {"id": str(w.id), "name": w.name, "college_id": str(w.college_id), "programme_id": str(w.programme_id), "calendar_id": str(w.calendar_id),
-            "batch_id": str(w.batch_id), "target_term_id": str(w.target_term_id), "status": w.status, "opened_at": _iso(w.opened_at), "closed_at": _iso(w.closed_at)}
+            "batch_id": str(w.batch_id), "target_term_id": str(w.target_term_id), "ams_semester_id": str(w.ams_semester_id) if w.ams_semester_id else None, "status": w.status, "opened_at": _iso(w.opened_at), "closed_at": _iso(w.closed_at)}
 
 
 # ── windows and eligibility ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -89,6 +95,15 @@ async def create_window(body: WindowCreate, db: AsyncSession = Depends(get_db), 
 @router.get("/windows/{window_id}")
 async def get_window(window_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
     return _window_dict(await windows.get(db, window_id))
+
+
+@router.put("/windows/{window_id}/ams-semester")
+async def set_window_semester(window_id: UUID, body: WindowSemester, db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_admin)):
+    """Fill in the AMS semester of a window created before the AMS-SAP integration (or correct it while no admission exists)."""
+    async with sap_txn(db):
+        w = await windows.set_window_semester(db, user, window_id, body.ams_semester_id)
+        await db.commit()
+    return _window_dict(w)
 
 
 @router.post("/windows/{window_id}/open")
@@ -129,7 +144,14 @@ async def _admission_row(db: AsyncSession, a: SemesterAdmission) -> dict:
     t = await db.get(ProgrammeTerm, a.target_term_id)
     case = (await db.execute(select(ClearanceCase).where(ClearanceCase.admission_id == a.id))).scalar_one_or_none()
     ob = await obligations.current_for_admission(db, a.id)
+    # AMS-SAP integration: a repeat student is highlighted, and the latest academic-standing snapshot the admission relied on is shown
+    rp = (await db.execute(select(RepeatPlacement).where(RepeatPlacement.student_id == a.student_id, RepeatPlacement.window_id == a.window_id,
+                                                         RepeatPlacement.status.in_(("placed", "readmitted"))).limit(1))).scalar_one_or_none()
+    sc = (await db.execute(select(AdmissionStandingCheck).where(AdmissionStandingCheck.admission_id == a.id).order_by(AdmissionStandingCheck.checked_at.desc()).limit(1))).scalar_one_or_none()
     return {
+        "repeat_student": rp is not None, "repeat_placement_status": rp.status if rp else None,
+        "standing": {"stage": sc.stage, "state": sc.state, "f_count": sc.f_count, "f_limit": sc.f_limit, "result_version": sc.result_version, "allowed": sc.allowed,
+                     "checked_at": _iso(sc.checked_at)} if sc else None,
         "id": str(a.id), "status": a.status, "student": {"id": str(s.id), "name": s.full_name, "roll": s.student_roll, "email": s.email} if s else None,
         "window": {"id": str(w.id), "name": w.name} if w else None, "target_term": t.label if t else None,
         "clearance_status": case.status if case else None, "clearance_case_id": str(case.id) if case else None,

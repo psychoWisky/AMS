@@ -28,6 +28,7 @@ from sqlalchemy.orm import selectinload
 from app.core.dependencies import get_current_user, require_roles, student_user_clause
 from app.core.document_render import pdf_response, render_template
 from app.core.grading_calc import compute_gpa, format_gpa
+from app.core.academic_standing import count_f, standings_for_semester
 from app.core.result_service import OUTSTANDING_GRADES, cgpa_for, cgpa_text, gpa_text, is_withheld, ordered_results
 from app.core.student_scope import (
     resolve_student_department_id, INCHARGE_SCOPE_ROLES, incharge_scopes_held,
@@ -38,8 +39,9 @@ from app.models.academic import Semester
 from app.models.course import Course, CourseOffering
 from app.models.enrollment import StudentEnrollment
 from app.models.grading import (
-    RESULT_STATUSES, GradeEntry, GradeSheet, StudentSemesterResult, StudentSemesterResultCourse,
+    RESULT_STATUSES, GradeEntry, GradeSheet, StudentSemesterResult, StudentSemesterResultCourse, StudentSemesterResultVersion,
 )
+from app.models.audit import AuditLog
 from app.models.research import AdvisoryCommittee, CommitteeMember
 from app.models.user import User, UserRole
 
@@ -202,6 +204,7 @@ async def _result_detail(db: AsyncSession, r: StudentSemesterResult) -> dict:
         "courses": [_course_dict(c) for c in courses],
         "totals": {"credits": _f(r.total_credits), "grade_points": _f(r.total_grade_points), "credit_points": _f(r.total_credit_points)},
         "gpa": gpa_text(r), "cgpa": cgpa_text(ordered, r.id), "cgpa_applicable": cgpa is not None or is_withheld(r), "withheld": is_withheld(r),
+        "superseded_by_repeat": any(o.id == r.id and getattr(o, "superseded_by_repeat", False) for o in ordered),
         "compiled_at": _iso(r.compiled_at), "published_at": _iso(r.published_at),
     }
 
@@ -341,6 +344,7 @@ async def coe_semester_students(semester_id: UUID, db: AsyncSession = Depends(ge
         .where(CourseOffering.semester_id == semester_id, StudentEnrollment.status == "approved")
     )).scalars().all()
     finalized = await _finalized_entries(db, list({e.offering_id for e in enrollments}))
+    standings = await standings_for_semester(db, list({e.student_id for e in enrollments}), semester_id)       # SAP-mapped, in-scope students only
     results = {r.student_id: r for r in (await db.execute(select(StudentSemesterResult).where(StudentSemesterResult.semester_id == semester_id))).scalars().all()}
 
     by_student: dict = {}
@@ -363,6 +367,7 @@ async def coe_semester_students(semester_id: UUID, db: AsyncSession = Depends(ge
             "year": (start_year - s["student"].admission_year + 1) if start_year and s["student"].admission_year else None,
             "courses_total": s["total"], "courses_finalized": s["done"], "pending_courses": sorted(s["pending"]),
             "ready": s["total"] > 0 and s["done"] == s["total"],
+            "standing": standings[sid].as_dict() if sid in standings else None,
             "result": {"id": str(r.id), "status": r.status, "result_status": r.result_status, "gpa": gpa_text(r)} if r else None,
         })
     out.sort(key=lambda x: (x["roll_no"] or "", x["name"] or ""))
@@ -461,12 +466,25 @@ async def coe_compile(body: CompileIn, db: AsyncSession = Depends(get_db), user:
     for item in body.items:
         try:
             r = await _compile_one(db, coe_id, await _semester(), item.student_id, item.result_status)
+            db.add(AuditLog(user_id=coe_id, action="results.compile", entity_type="student_semester_result", entity_id=str(r.id), role_context="CONTROLLER_OF_EXAMINATION",
+                            new_value={"version": r.version, "result_status": r.result_status, "student_id": str(item.student_id), "semester_id": str(body.semester_id)}))
             await db.commit()
             compiled.append({"student_id": str(item.student_id), "result_id": str(r.id), "result_status": r.result_status, "gpa": gpa_text(r), "version": r.version})
         except HTTPException as exc:
             await db.rollback()
             errors.append({"student_id": str(item.student_id), "detail": exc.detail})
     return {"compiled": compiled, "errors": errors}
+
+
+def _version_line(c: StudentSemesterResultCourse) -> dict:
+    """One course line as stored in a published version (JSON-safe: ids as text, numbers as text so no precision is lost)."""
+    def s(v):
+        return None if v is None else str(v)
+    return {
+        "course_id": s(c.course_id), "offering_id": s(c.offering_id), "gradesheet_id": s(c.gradesheet_id), "entry_id": s(c.entry_id),
+        "course_number": c.course_number, "course_title": c.course_title, "department_name": c.department_name, "credit_structure": c.credit_structure,
+        "credits": s(c.credits), "grade_letter": c.grade_letter, "grade_points": s(c.grade_points), "credit_points": s(c.credit_points), "marks_percent": s(c.marks_percent),
+    }
 
 
 @router.post("/coe/publish")
@@ -485,6 +503,13 @@ async def coe_publish(body: PublishIn, db: AsyncSession = Depends(get_db), user:
             r.status = "published"
             r.published_by = coe_id
             r.published_at = datetime.now(timezone.utc)
+            lines = [_version_line(c) for c in sorted(r.courses, key=lambda c: c.sort_order)]
+            db.add(StudentSemesterResultVersion(
+                result_id=r.id, student_id=r.student_id, semester_id=r.semester_id, version=r.version or 1, result_status=r.result_status, gpa=r.gpa,
+                total_credits=r.total_credits, total_grade_points=r.total_grade_points, total_credit_points=r.total_credit_points, withheld=is_withheld(r),
+                f_count=count_f(lines), lines=lines, compiled_by=r.compiled_by, compiled_at=r.compiled_at, published_by=coe_id, published_at=r.published_at, source="publish"))
+            db.add(AuditLog(user_id=coe_id, action="results.publish", entity_type="student_semester_result", entity_id=str(r.id), role_context="CONTROLLER_OF_EXAMINATION",
+                            new_value={"version": r.version, "student_id": str(r.student_id), "semester_id": str(r.semester_id), "f_count": count_f(lines), "withheld": is_withheld(r)}))
             published.append(str(rid))
     await db.commit()
     return {"published": published, "errors": errors}
@@ -511,3 +536,24 @@ async def grade_card(result_id: UUID, db: AsyncSession = Depends(get_db), user: 
     html = render_template("grade_card.html", detail)
     safe = re.sub(r"[^A-Za-z0-9_-]", "-", r.student_roll or str(r.student_id))
     return await pdf_response(html, f"GradeCard-{safe}-{re.sub(r'[^A-Za-z0-9_-]', '-', r.semester_name or 'semester')}.pdf", "Grade Card")
+
+
+@router.get("/{result_id}/versions")
+async def result_versions(result_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(_COE, UserRole.SUPER_ADMIN))):
+    """Every PUBLISHED version of a student's semester result, newest first (Controller of Examination / Super Admin). Earlier published figures stay traceable here even
+    after a revised result has been recompiled and republished."""
+    r = await db.get(StudentSemesterResult, result_id)
+    if r is None:
+        raise HTTPException(404, "Result not found.")
+    rows = (await db.execute(select(StudentSemesterResultVersion).where(StudentSemesterResultVersion.result_id == result_id)
+                             .order_by(StudentSemesterResultVersion.published_at.desc(), StudentSemesterResultVersion.version.desc()))).scalars().all()
+    baseline = any(v.source == "baseline" for v in rows)
+    return {"result_id": str(result_id), "current_version": r.version, "current_status": r.status,
+            "note": ("A 'baseline' entry is a snapshot of the published result as it stood when version history began; versions published before that were not recorded and cannot be recovered."
+                     if baseline else None), "versions": [
+        {"id": str(v.id), "version": v.version, "source": v.source, "result_status": v.result_status, "gpa": gpa_text_for(v), "withheld": v.withheld, "f_count": v.f_count,
+         "published_at": _iso(v.published_at), "lines": v.lines} for v in rows]}
+
+def gpa_text_for(v: StudentSemesterResultVersion) -> Optional[str]:
+    return "WH" if v.withheld else format_gpa(v.gpa)
+

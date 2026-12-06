@@ -8,6 +8,7 @@ import { CourseLevelTabs, hasLevelTabs } from "@/components/ui/course-level-tabs
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ClipboardCheck, Loader2, CheckSquare, Square, X, Download } from "lucide-react";
 import { CREDIT_TYPE_LABELS, levelLabel } from "@/lib/utils";
+import { SapGateBanner } from "@/components/ui/sap-gate-banner";
 
 interface Calendar { id: string; name: string; academic_year: string; }
 interface Semester { id: string; calendar_id: string; name: string; }
@@ -521,6 +522,7 @@ export default function CourseRegistrationPage() {
     <div className="p-6 w-full">
       <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2 mb-2"><ClipboardCheck size={24} className="text-[#0D6E6E]" />Course Registration</h1>
       <p className="text-gray-700 text-sm mb-6">Select and submit your courses for approval by your Course Teacher, Major Advisor, and HOD.</p>
+      <SapGateBanner />
 
       <div className="flex flex-wrap gap-3 mb-5">
         <select value={calendarId} onChange={(e) => { setCalendarId(e.target.value); setSemesterId(""); setSelected(new Set()); }}

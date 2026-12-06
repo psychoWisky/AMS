@@ -6,6 +6,7 @@ import { useUser, useRole } from "@/stores/auth.store";
 import { ROLES } from "@/lib/utils";
 import { DASHBOARD_ROUTE, STUDENT_PROFILE_GATE_ALLOWLIST, visibleNav, type NavItem } from "@/lib/navigation";
 import { Pencil } from "lucide-react";
+import { SapGateBanner } from "@/components/ui/sap-gate-banner";
 import Link from "next/link";
 
 interface StudentCreditDetails {
@@ -179,6 +180,8 @@ function StudentDashboard({ user }: { user: NonNullable<ReturnType<typeof useUse
           </Link>
         </div>
       </div>
+
+      <SapGateBanner />
 
       {/* Mandatory profile completion (Section 28.14/28.15) — backend is authoritative
           via require_complete_profile; this banner is UX only. */}

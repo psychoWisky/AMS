@@ -226,7 +226,10 @@ async def rehearse():
     async with eng.connect() as c:
         diffs = await c.run_sync(run)
     await eng.dispose()
-    check("the migrated schema matches the models exactly (no drift)", diffs == [], str(diffs[:3]))
+    # this rehearsal stops at 0065; objects added by the later AMS-SAP integration migration (0075) are expected to differ from the current models
+    later = ("ams_sap_standing_checks", "ams_sap_repeat_placements", "ams_semester_id")
+    diffs = [d for d in diffs if not any(t in repr(d) for t in later)]
+    check("the migrated schema matches the models exactly (no drift), apart from objects added after 0065", diffs == [], str(diffs[:3]))
     # defaults for pre-existing rows
     n_pay = await H.scalar("select count(*) from ams_sap_payments")
     check("pre-existing payments get the documented defaults (gateway_conclusive false, no schedule, no gateway metadata)",

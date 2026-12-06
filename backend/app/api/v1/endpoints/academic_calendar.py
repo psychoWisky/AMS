@@ -184,6 +184,15 @@ async def delete_calendar(
         if (await db.execute(select(model.id).where(col == cal_id).limit(1))).first():
             raise HTTPException(409, f"This academic year is referenced by SAP {label} and cannot be deleted. Remove or retire those records first.")
 
+    # AMS-SAP integration: a SAP progression row, window or repeat placement that points at one of this calendar's semesters would make the delete fail in the database.
+    if semester_ids:
+        from sqlalchemy import text as _text
+        refs = (await db.execute(_text(
+            "SELECT (SELECT count(*) FROM ams_sap_student_progression WHERE ams_semester_id = ANY(:s)) + (SELECT count(*) FROM ams_sap_admission_windows WHERE ams_semester_id = ANY(:s)) "
+            "+ (SELECT count(*) FROM ams_sap_repeat_placements WHERE failed_ams_semester_id = ANY(:s) OR readmission_ams_semester_id = ANY(:s))"), {"s": list(semester_ids)})).scalar_one()
+        if refs:
+            raise HTTPException(409, "This academic year's semesters are referenced by SAP student positions, windows or repeat placements and cannot be deleted. Remove or re-map those first.")
+
     await db.delete(cal)
     await db.commit()
 

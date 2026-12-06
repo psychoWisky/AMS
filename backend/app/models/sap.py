@@ -130,7 +130,7 @@ class StudentProfile(Base):
     created_at: Mapped[datetime] = _ts()
 
 
-PROGRESSION_CAUSES = ("import", "admin_assign", "admission", "manual_promote", "manual_demote", "correction")
+PROGRESSION_CAUSES = ("import", "admin_assign", "admission", "manual_promote", "manual_demote", "correction", "repeat_admission")
 
 
 class StudentProgression(Base):
@@ -148,11 +148,14 @@ class StudentProgression(Base):
     admission_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_sap_semester_admissions.id", ondelete="RESTRICT", use_alter=True, name="fk_sap_progression_admission"), nullable=True)
     changed_by: Mapped[uuid.UUID | None] = _fk("ams_users.id", nullable=True)
     reason: Mapped[str | None] = mapped_column(Text)
+    # The AMS semester (calendar semester) this progression row covers - the explicit AMS-semester <-> SAP-term mapping used by academic standing and the registration
+    # gate. NULL = not mapped yet (legacy rows; an administrator maps it, which appends a correction row). Never guessed.
+    ams_semester_id: Mapped[uuid.UUID | None] = _fk("ams_semesters.id", nullable=True, index=True)
     created_at: Mapped[datetime] = _ts()
 
     __table_args__ = (
         CheckConstraint("state IN ('active','programme_completed')", name="ck_sap_progression_state"),
-        CheckConstraint("cause IN ('import','admin_assign','admission','manual_promote','manual_demote','correction')", name="ck_sap_progression_cause"),
+        CheckConstraint("cause IN ('import','admin_assign','admission','manual_promote','manual_demote','correction','repeat_admission')", name="ck_sap_progression_cause"),
         CheckConstraint("is_current = (effective_to IS NULL)", name="ck_sap_progression_current"),
         Index("uq_sap_progression_one_current", "student_id", unique=True, postgresql_where=text("is_current")),
     )
@@ -199,6 +202,9 @@ class AdmissionWindow(Base):
     calendar_id: Mapped[uuid.UUID] = _fk("ams_academic_calendars.id", index=True)
     batch_id: Mapped[uuid.UUID] = _fk("ams_sap_batches.id", index=True)
     target_term_id: Mapped[uuid.UUID] = _fk("ams_sap_programme_terms.id")
+    # The AMS semester this window admits students to (must belong to `calendar_id`). Required for Master's / PhD windows; copied onto the student's progression row
+    # when an admission is confirmed. NULL only on windows created before the AMS-SAP integration.
+    ams_semester_id: Mapped[uuid.UUID | None] = _fk("ams_semesters.id", nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
     opened_by: Mapped[uuid.UUID | None] = _fk("ams_users.id", nullable=True)
     opened_at: Mapped[datetime | None] = _ts(nullable=True)
@@ -770,7 +776,7 @@ class AdmissionReopening(Base):
     __table_args__ = (
         UniqueConstraint("admission_id", "seq", name="uq_sap_reopening_seq"),
         CheckConstraint("btrim(remark) <> ''", name="ck_sap_reopening_remark"),
-        CheckConstraint("previous_status = 'rejected' AND new_status IN ('applied','clearance_approved','awaiting_confirmation')", name="ck_sap_reopening_status"),
+        CheckConstraint("previous_status IN ('rejected','cancelled') AND new_status IN ('applied','clearance_approved','awaiting_confirmation')", name="ck_sap_reopening_status"),
     )
 
 
@@ -904,3 +910,69 @@ class RefundHistory(Base):
     at: Mapped[datetime] = _ts()
 
     __table_args__ = (CheckConstraint("actor_type IN ('admin','finance','system','reconciler','gateway')", name="ck_sap_refund_history_actor"),)
+
+
+class AdmissionStandingCheck(Base):
+    """APPEND-ONLY audit snapshot of the academic standing (AMS) that a SAP decision relied on: one row per eligibility decision, application, confirmation and repeat
+    placement. It records WHICH published result version was used, so a later revised result never changes what was decided on at the time. `result_id` /
+    `result_version_id` are plain ids (no foreign keys) on purpose: this is a historical record that must outlive result housekeeping."""
+    __tablename__ = "ams_sap_standing_checks"
+    id: Mapped[uuid.UUID] = _pk()
+    student_id: Mapped[uuid.UUID] = _fk("ams_users.id", index=True)
+    window_id: Mapped[uuid.UUID | None] = _fk("ams_sap_admission_windows.id", nullable=True, index=True)     # NULL for a placement made before the target window exists
+    admission_id: Mapped[uuid.UUID | None] = _fk("ams_sap_semester_admissions.id", nullable=True, index=True)
+    stage: Mapped[str] = mapped_column(String(20), nullable=False)
+    basis: Mapped[str] = mapped_column(String(30), nullable=False)              # standing / repeat_placement
+    state: Mapped[str] = mapped_column(String(20), nullable=False)              # proceed / repeat / unavailable / not_applicable
+    allowed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    enforced: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    f_count: Mapped[int | None] = mapped_column(Integer)
+    f_limit: Mapped[int | None] = mapped_column(Integer)
+    term_sequence_no: Mapped[int | None] = mapped_column(Integer)
+    ams_semester_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    result_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    result_version_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    result_version: Mapped[int | None] = mapped_column(Integer)
+    withheld: Mapped[bool | None] = mapped_column(Boolean)
+    checked_by: Mapped[uuid.UUID | None] = _fk("ams_users.id", nullable=True)
+    checked_at: Mapped[datetime] = _ts()
+
+    __table_args__ = (
+        CheckConstraint("stage IN ('eligibility','apply','confirm','placement')", name="ck_sap_standing_stage"),
+        CheckConstraint("basis IN ('standing','repeat_placement')", name="ck_sap_standing_basis"),
+        CheckConstraint("state IN ('proceed','repeat','unavailable','not_applicable')", name="ck_sap_standing_state"),
+        Index("ix_sap_standing_student_window", "student_id", "window_id", "checked_at"),
+    )
+
+
+class RepeatPlacement(Base):
+    """A Master's / PhD student who exceeded the F-grade limit and is PLACED by a SAP administrator to repeat the same semester with a later batch. The student's own
+    batch (`StudentProfile.batch_id`) is never changed: the placement is a separate record that lets the student take part in the target batch's window for the repeated
+    term, and links the readmission admission when it completes. Not to be confused with the Repeat GRADESHEET type (a re-examination)."""
+    __tablename__ = "ams_sap_repeat_placements"
+    id: Mapped[uuid.UUID] = _pk()
+    student_id: Mapped[uuid.UUID] = _fk("ams_users.id", index=True)
+    original_batch_id: Mapped[uuid.UUID] = _fk("ams_sap_batches.id")
+    repeat_term_id: Mapped[uuid.UUID] = _fk("ams_sap_programme_terms.id")
+    failed_ams_semester_id: Mapped[uuid.UUID] = _fk("ams_semesters.id")
+    standing_check_id: Mapped[uuid.UUID | None] = _fk("ams_sap_standing_checks.id", nullable=True)
+    target_batch_id: Mapped[uuid.UUID] = _fk("ams_sap_batches.id", index=True)
+    window_id: Mapped[uuid.UUID | None] = _fk("ams_sap_admission_windows.id", nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="placed")
+    remark: Mapped[str] = mapped_column(Text, nullable=False)
+    placed_by: Mapped[uuid.UUID] = _fk("ams_users.id")
+    placed_at: Mapped[datetime] = _ts()
+    admission_id: Mapped[uuid.UUID | None] = _fk("ams_sap_semester_admissions.id", nullable=True)
+    readmission_ams_semester_id: Mapped[uuid.UUID | None] = _fk("ams_semesters.id", nullable=True)
+    readmitted_at: Mapped[datetime | None] = _ts(nullable=True)
+    cancelled_by: Mapped[uuid.UUID | None] = _fk("ams_users.id", nullable=True)
+    cancelled_at: Mapped[datetime | None] = _ts(nullable=True)
+    cancel_remark: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (
+        CheckConstraint("status IN ('placed','readmitted','cancelled')", name="ck_sap_repeat_status"),
+        CheckConstraint("btrim(remark) <> ''", name="ck_sap_repeat_remark"),
+        CheckConstraint("target_batch_id <> original_batch_id", name="ck_sap_repeat_batches_differ"),
+        Index("uq_sap_repeat_one_active", "student_id", unique=True, postgresql_where=text("status = 'placed'")),
+    )

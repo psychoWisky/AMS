@@ -378,23 +378,20 @@ async def t_confirmation_refuses_a_backward_or_same_target():
         adm = await adm_svc.get(db, a)
         cur = SimpleNamespace(id=adm.from_progression_id, term_id=H.W["terms"][2])            # the student is (hypothetically) at term 3; target is term 2
         reason = await adm_svc.stale_state_reason(db, adm, cur)
-        assert reason and "not after" in reason, reason
+        assert reason and "immediately after" in reason, reason
         same = SimpleNamespace(id=adm.from_progression_id, term_id=adm.target_term_id)
-        assert "not after" in (await adm_svc.stale_state_reason(db, adm, same) or "")
+        assert "immediately after" in (await adm_svc.stale_state_reason(db, adm, same) or "")
         ok = SimpleNamespace(id=adm.from_progression_id, term_id=H.W["terms"][0])
         assert await adm_svc.stale_state_reason(db, adm, ok) is None
     # end to end: a window whose target is NOT after the student's current term is flagged to the administrator, and confirmation refuses it
-    back = await H.scenario("bk2", target=0)
+    back = await H.scenario("bk2", target=0, eligible=False)
     cand = (await H.call("GET", f"/sap/admin/windows/{back['window']}/candidates", back["admin"])).json()
-    assert any("target_term_not_after_current_term" in c["warnings"] for c in cand)
-    await H.to_payable(back)
-    p = await online(back)
-    H.simulator().set_outcome(p["ref"], "success")
-    assert (await H.deliver(p["ref"])).json()["outcome"] == "verified"
-    assert (await H.call("POST", f"/sap/admin/payments/{p['id']}/confirm", back["admin"], json={})).status_code == 200
-    r = await _confirm(back)
-    assert r.status_code == 409 and "not after" in r.text, r.text
-    assert await H.scalar("select status from ams_sap_semester_admissions where id = :a", a=back["admission"]) == "needs_review"
+    assert any("target_term_not_next_term" in c["blocks"] for c in cand)
+    # a student can not even APPLY to a window that is not for the next term (the confirmation-stage guard above is the second line of defence)
+    await H.sql("insert into ams_sap_admission_eligibility (window_id, student_id, state, decided_by) values (:w, :u, 'eligible', :u)", w=back["window"], u=back["uid"])
+    r = await H.call("POST", "/sap/student/admissions", back["token"], json={"window_id": back["window"]})
+    assert r.status_code == 409 and "immediately after" in r.text, r.text
+    assert await H.scalar("select count(*) from ams_sap_semester_admissions where window_id = :w", w=back["window"]) == 0
     assert await H.scalar("select count(*) from ams_sap_student_progression where student_id = :u and is_current and term_id = :t", u=str(back["uid"]), t=H.W["terms"][0]) == 1, "no demotion/promotion"
 
 

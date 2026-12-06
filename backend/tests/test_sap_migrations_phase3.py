@@ -58,7 +58,7 @@ async def t_disposable_loopback_database():
     if await rev() == PREV:
         r = alembic("upgrade", HEAD)
         assert r.returncode == 0, (r.stdout + r.stderr)[-600:]
-    assert await rev() == HEAD and await n_tables() == 36
+    assert await rev() == HEAD and await n_tables() == 38
 
 
 async def t_downgrade_then_upgrade_again():
@@ -71,7 +71,7 @@ async def t_downgrade_then_upgrade_again():
     assert await H.scalar("select count(*) from ams_sap_environment") == 1, "0059 objects untouched"
     r = alembic("upgrade", HEAD)
     assert r.returncode == 0, (r.stdout + r.stderr)[-600:]
-    assert await rev() == HEAD and await n_tables() == 36
+    assert await rev() == HEAD and await n_tables() == 38
     assert "reopen_count" in await H.scalar("select prosrc from pg_proc where proname = 'sap_admission_guard'")
 
 
@@ -132,13 +132,13 @@ async def t_admission_guard_allows_only_a_recorded_reopening():
     assert r.status_code == 200, r.text
     assert await H.scalar("select status from ams_sap_semester_admissions where id = :a", a=adm) == "rejected"
     # direct writes, bypassing the application: rejected stays terminal without the recorded reopening
-    await db_error("update ams_sap_semester_admissions set status = 'applied' where id = :a", "rejected is a terminal admission status", a=adm)
-    await db_error("update ams_sap_semester_admissions set status = 'applied', reopen_count = 1 where id = :a", "rejected is a terminal admission status", a=adm)
+    await db_error("update ams_sap_semester_admissions set status = 'applied' where id = :a", "terminal admission status", a=adm)
+    await db_error("update ams_sap_semester_admissions set status = 'applied', reopen_count = 1 where id = :a", "terminal admission status", a=adm)
     # a reopening record alone is not enough (the count must rise with it), and a record for another status does not match
     await H.sql("""insert into ams_sap_admission_reopenings (admission_id, seq, reopened_by, remark, previous_status, new_status)
                    values (:a, 1, :u, 'direct', 'rejected', 'clearance_approved')""", a=adm, u=sc["uid"])
-    await db_error("update ams_sap_semester_admissions set status = 'clearance_approved' where id = :a", "rejected is a terminal admission status", a=adm)
-    await db_error("update ams_sap_semester_admissions set status = 'applied', reopen_count = 1 where id = :a", "rejected is a terminal admission status", a=adm)
+    await db_error("update ams_sap_semester_admissions set status = 'clearance_approved' where id = :a", "terminal admission status", a=adm)
+    await db_error("update ams_sap_semester_admissions set status = 'applied', reopen_count = 1 where id = :a", "terminal admission status", a=adm)
     await db_error("update ams_sap_semester_admissions set status = 'completed', reopen_count = 1 where id = :a", "terminal", a=adm)
     await db_error("update ams_sap_semester_admissions set reopen_count = 5 where id = :a", "reopen", a=adm)
     # the matching record + count + status is accepted - exactly once
@@ -161,7 +161,7 @@ async def t_downgrade_is_refused_over_recorded_reopenings():
     assert await H.scalar("select count(*) from ams_sap_admission_reopenings") >= 1
     r = alembic("downgrade", PREV)
     assert r.returncode != 0 and "Refusing to downgrade" in (r.stdout + r.stderr), (r.stdout + r.stderr)[-500:]      # (it names the first populated protected table; each type is checked on its own below)
-    assert await rev() == HEAD and await n_tables() == 36, "the failed downgrade changed nothing"
+    assert await rev() == HEAD and await n_tables() == 38, "the failed downgrade changed nothing"
 
 
 async def _purge(sql: str, **params):
@@ -200,7 +200,7 @@ async def t_downgrade_is_refused_for_every_protected_record_type_and_deletes_not
         text = r.stdout + r.stderr
         assert r.returncode != 0 and "Refusing to downgrade" in text and name in text, (label, text[-400:])
         assert "SAP_ALLOW_DESTRUCTIVE_DOWNGRADE" in text, "the refusal names the documented override"
-        assert await rev() == HEAD and await n_tables() == 36, f"{label}: the refused downgrade changed nothing"
+        assert await rev() == HEAD and await n_tables() == 38, f"{label}: the refused downgrade changed nothing"
         assert await H.scalar(count) == before, f"{label}: nothing was deleted"
     await _clear_protected()
 
@@ -214,7 +214,7 @@ async def t_the_documented_override_is_the_only_way_to_discard_protected_records
     assert r.returncode == 0, (r.stdout + r.stderr)[-500:]
     assert await rev() == PREV and await n_tables() == 27, "with explicit authorization the tables are dropped together with their contents (policy of 0053-0057)"
     r = alembic("upgrade", HEAD)
-    assert r.returncode == 0 and await rev() == HEAD and await n_tables() == 36
+    assert r.returncode == 0 and await rev() == HEAD and await n_tables() == 38
     assert await H.scalar("select count(*) from ams_sap_gateway_attempts") == 0, "(and nothing is invented back)"
     # with every protected table empty the plain downgrade works and the chain is restored
     assert alembic("downgrade", PREV).returncode == 0 and await rev() == PREV

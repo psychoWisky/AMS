@@ -4,6 +4,7 @@
     ./.venv/Scripts/python.exe -m tests.e2e.run_sap_phase2_browser             # the Phase 2 workflow
     ./.venv/Scripts/python.exe -m tests.e2e.run_sap_phase2_browser --finance   # the Phase 4 Finance & Accounts journeys (dedicated ZZTEST identities)
     ./.venv/Scripts/python.exe -m tests.e2e.run_sap_phase2_browser --admin     # the Phase 5B SAP Administrator queues + student refunded-cycle page
+    ./.venv/Scripts/python.exe -m tests.e2e.run_sap_phase2_browser --integration   # AMS-SAP integration: semester mapping, repeat placement, AMS registration gate
 
 What it does (and refuses to do):
   * creates a DISPOSABLE database (tests/sap_harness.py: loopback only, cloned from the local development schema, dropped at the end) and
@@ -96,9 +97,25 @@ async def _seed_admin_ui() -> dict:
     return {"admin": H.email("adm1"), "finance": H.email("fin1"), "pw": H.PW, "students": students, "tag": H.TAG}
 
 
+async def _seed_integration() -> dict:
+    """AMS-SAP academic-integration journeys (`--integration`): a Master's (PG) world with an UNMAPPED student (mapped by the administrator in the browser), a student who
+    failed their first semester (4 F, published result; placed as a Repeat student in the browser, then blocked by the AMS registration gate) and a later batch to place into."""
+    from tests.test_academic_standing import make_result
+    await H.setup_world("PG")
+    a = await H.scenario("e6a", with_fee=False, eligible=False)                                  # unmapped, nothing else
+    b = await H.scenario("e6b", with_fee=False, eligible=False, map_student=True)               # mapped to its first AMS semester
+    await make_result(b["uid"], b["sems"]["odd"], ["F", "F", "F", "F", "A"], cal=b["cal"])      # 4 F in the first semester (limit 3): must repeat
+    later = await H.new_calendar("e6_later", 2100)
+    r = await H.call("POST", "/sap/admin/batches", b["admin"], json={"programme_id": str(H.W["prog"]), "admission_calendar_id": str(later), "name": f"ZZT-{H.TAG}-e6-later"})
+    assert r.status_code == 201, r.text
+    await H.sql("update ams_users set date_of_birth = '1998-01-01', gender = 'Female', father_name = 'ZZTEST', address = 'ZZTEST address' where id in (:a, :b)", a=a["uid"], b=b["uid"])      # a complete profile, so the AMS app does not redirect to it
+    return {"admin": H.email("adm1"), "pw": H.PW, "a": {"email": H.email("e6a"), "id": str(a["uid"]), "roll": f"ZZ{H.TAG}e6a"[:30]},
+            "b": {"email": H.email("e6b"), "id": str(b["uid"]), "roll": f"ZZ{H.TAG}e6b"[:30], "batch": b["batch"]}, "later_batch_name": f"ZZT-{H.TAG}-e6-later", "tag": H.TAG}
+
+
 async def main() -> int:
-    finance, admin_ui = "--finance" in sys.argv, "--admin" in sys.argv
-    print(f"SAP {'Phase 5B administrator UI' if admin_ui else 'Phase 4 Finance' if finance else 'Phase 2'} browser run — disposable database {H.TEST_DB}")
+    finance, admin_ui, integration = "--finance" in sys.argv, "--admin" in sys.argv, "--integration" in sys.argv
+    print(f"SAP {'AMS-SAP integration' if integration else 'Phase 5B administrator UI' if admin_ui else 'Phase 4 Finance' if finance else 'Phase 2'} browser run — disposable database {H.TEST_DB}")
     await H.verify_connection()
     procs: list[subprocess.Popen] = []
     rc = 1
@@ -108,11 +125,12 @@ async def main() -> int:
                 raise SystemExit(f"Port {port} is already in use: refusing to start (and never to drive an already-running stack).")
         if not (FRONTEND_DIR / ".next").exists():
             raise SystemExit("The frontend is not built. Run: cd frontend && NEXT_PUBLIC_API_URL=http://localhost:8001/api/v1 npm run build")
-        cfg = await (_seed_admin_ui() if admin_ui else _seed_finance() if finance else _seed())
+        cfg = await (_seed_integration() if integration else _seed_admin_ui() if admin_ui else _seed_finance() if finance else _seed())
         cfg_path = Path(tempfile.mkdtemp(prefix="sap_e2e_")) / "config.json"
         cfg_path.write_text(json.dumps(cfg))
         env = {**os.environ, "DATABASE_URL": os.environ["DATABASE_URL"], "ENVIRONMENT": "development", "SAP_PAYMENT_GATEWAY": "simulator",
-               "SAP_FRONTEND_URL": f"http://localhost:{WEB_PORT}", "SAP_PUBLIC_API_URL": f"http://localhost:{API_PORT}"}
+               "SAP_FRONTEND_URL": f"http://localhost:{WEB_PORT}", "SAP_PUBLIC_API_URL": f"http://localhost:{API_PORT}",
+               **({"SAP_STANDING_ENFORCED": "true", "SAP_REGISTRATION_GATE_ENABLED": "true"} if integration else {})}      # this process only; no environment file is touched
         procs.append(subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(API_PORT)], cwd=BACKEND_DIR, env=env,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         _wait(f"http://127.0.0.1:{API_PORT}/docs")
@@ -120,7 +138,7 @@ async def main() -> int:
         procs.append(subprocess.Popen([npx, "next", "start", "-p", str(WEB_PORT)], cwd=FRONTEND_DIR, env={**os.environ},
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         _wait(f"http://localhost:{WEB_PORT}/sap/login")
-        r = subprocess.run([sys.executable, "-m", "tests.e2e.sap_phase5_admin_browser" if admin_ui else "tests.e2e.sap_phase4_finance_browser" if finance else "tests.e2e.sap_phase2_browser"], cwd=BACKEND_DIR, env={**env, "SAP_E2E_CONFIG": str(cfg_path)})
+        r = subprocess.run([sys.executable, "-m", "tests.e2e.sap_integration_browser" if integration else "tests.e2e.sap_phase5_admin_browser" if admin_ui else "tests.e2e.sap_phase4_finance_browser" if finance else "tests.e2e.sap_phase2_browser"], cwd=BACKEND_DIR, env={**env, "SAP_E2E_CONFIG": str(cfg_path)})
         rc = r.returncode
     finally:
         for p in procs:

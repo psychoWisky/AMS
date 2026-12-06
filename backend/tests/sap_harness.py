@@ -145,7 +145,7 @@ from app.core.config import settings  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.db.base import AsyncSessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models.academic import AcademicCalendar  # noqa: E402
+from app.models.academic import AcademicCalendar, Semester  # noqa: E402
 from app.models.user import College, CollegeProgram, Program, User, UserRole, UserRoleAssignment  # noqa: E402
 
 assert settings.DATABASE_URL == os.environ["DATABASE_URL"], "the application is not using the dedicated test database"
@@ -280,27 +280,38 @@ async def scalar(stmt: str, **params):
         return (await db.execute(text(stmt), params)).scalar_one_or_none()
 
 
-async def new_calendar(label="cal") -> uuid.UUID:
+async def new_calendar(label="cal", year: int = 2099) -> uuid.UUID:
+    """A calendar starting on 1 January of `year` (batches admitted in a later year need a calendar with a later year)."""
     _CAL_N[0] += 1
     async with AsyncSessionLocal() as db:
-        c = AcademicCalendar(name=f"ZZTEST SP2 {TAG}-{_CAL_N[0]} {label}", academic_year=f"2099-{_CAL_N[0]:02d}", start_date=date(2099, 1, 1), end_date=date(2099, 12, 31), status="active")
+        c = AcademicCalendar(name=f"ZZTEST SP2 {TAG}-{_CAL_N[0]} {label}", academic_year=f"{year}-{_CAL_N[0]:02d}", start_date=date(year, 1, 1), end_date=date(year, 12, 31), status="active")
         db.add(c)
         await db.commit()
         return c.id
 
 
-async def setup_world() -> None:
+async def new_semesters(cal_id, year: int = 2099) -> dict:
+    """An odd (first term of a year) and an even (second term) AMS semester inside calendar `cal_id`."""
+    async with AsyncSessionLocal() as db:
+        odd = Semester(calendar_id=cal_id, name="Semester I", sem_type="odd", start_date=date(year, 1, 1), end_date=date(year, 6, 30))
+        even = Semester(calendar_id=cal_id, name="Semester II", sem_type="even", start_date=date(year, 7, 1), end_date=date(year, 12, 31))
+        db.add_all([odd, even])
+        await db.commit()
+        return {"odd": odd.id, "even": even.id}
+
+
+async def setup_world(level: str = "UG") -> None:
     """Programmes A (offered by the college) and B, a college, two administrators, the shared fee component and an ACTIVE 4-term
     structure for programme A (Year 1: terms 1-2, Year 2: terms 3-4, the last final)."""
     async with AsyncSessionLocal() as db:
         col = College(name=f"ZZTEST College {TAG}", code=f"ZZTC{TAG}"[:20])
-        pa = Program(name=f"ZZTEST Programme A {TAG}", code=f"ZZTA{TAG}"[:20], level="UG", duration_years=2, is_active=True)
+        pa = Program(name=f"ZZTEST Programme A {TAG}", code=f"ZZTA{TAG}"[:20], level=level, duration_years=2, is_active=True)
         pb = Program(name=f"ZZTEST Programme B {TAG}", code=f"ZZTB{TAG}"[:20], level="UG", duration_years=2, is_active=True)
         db.add_all([col, pa, pb])
         await db.flush()
         db.add(CollegeProgram(college_id=col.id, program_id=pa.id))
         await db.commit()
-        W.update(college=col.id, prog=pa.id, prog_b=pb.id)
+        W.update(college=col.id, prog=pa.id, prog_b=pb.id, level=level)
     await mk_user("adm1", UserRole.SAP_ADMIN)
     await mk_user("adm2", UserRole.SAP_ADMIN)
     a = await admin_token("adm1")
@@ -320,21 +331,24 @@ async def setup_world() -> None:
     W["component"] = r.json()["id"]
 
 
-async def scenario(key: str, *, open_window=True, eligible=True, fee="12000.00", target=1, with_fee=True) -> dict:
+async def scenario(key: str, *, open_window=True, eligible=True, fee="12000.00", target=1, with_fee=True, map_student=False, cal_year: int = 2099) -> dict:
     """An independent scenario: its own admission calendar, batch, student (assigned to term 1), window (target = terms[`target`]),
     eligibility and active fee structure — so scenarios never interfere with each other and can run concurrently."""
     a = await admin_token("adm1")
-    cal = await new_calendar(key)
+    cal = await new_calendar(key, cal_year)
+    sems = await new_semesters(cal, cal_year) if W.get("level") in ("PG", "PhD") else {}
+    win_sem = sems.get("odd" if target % 2 == 0 else "even")               # terms alternate odd / even in the harness structure (Y1 S1, Y1 S2, Y2 S1, Y2 S2)
     uid = await mk_user(key, UserRole.STUDENT, program_id=W["prog"], college_id=W["college"])
     r = await call("POST", "/sap/admin/batches", a, json={"programme_id": str(W["prog"]), "admission_calendar_id": str(cal), "name": f"ZZT-{TAG}-{key}"})
     assert r.status_code == 201, r.text
     batch = r.json()["id"]
     r = await call("POST", "/sap/admin/students/assignments/confirm", a, json={
-        "items": [{"student_id": str(uid)}], "batch_id": batch, "structure_id": W["structure"], "term_id": W["terms"][0]})
+        "items": [{"student_id": str(uid)}], "batch_id": batch, "structure_id": W["structure"], "term_id": W["terms"][0],
+        **({"ams_semester_id": str(sems["odd"])} if map_student and sems else {})})
     assert r.status_code == 200 and r.json()["ok_count"] == 1, r.text
     r = await call("POST", "/sap/admin/windows", a, json={
         "name": f"ZZTEST window {key}", "college_id": str(W["college"]), "programme_id": str(W["prog"]), "calendar_id": str(cal),
-        "batch_id": batch, "target_term_id": W["terms"][target]})
+        "batch_id": batch, "target_term_id": W["terms"][target], **({"ams_semester_id": str(win_sem)} if win_sem else {})})
     assert r.status_code == 201, r.text
     win = r.json()["id"]
     if open_window:
@@ -347,7 +361,7 @@ async def scenario(key: str, *, open_window=True, eligible=True, fee="12000.00",
             "programme_id": str(W["prog"]), "calendar_id": str(cal), "term_id": W["terms"][target], "lines": [{"component_id": W["component"], "amount": fee}]})
         assert r.status_code == 201, r.text
         assert (await call("POST", f"/sap/admin/fee-structures/{r.json()['id']}/activate", a)).status_code == 200
-    return {"key": key, "uid": uid, "cal": cal, "batch": batch, "window": win, "token": await student_token(key), "admin": a}
+    return {"key": key, "uid": uid, "cal": cal, "batch": batch, "window": win, "token": await student_token(key), "admin": a, "sems": sems, "win_sem": win_sem}
 
 
 async def add_student(sc, key: str, *, eligible: bool = True) -> dict:
@@ -444,6 +458,11 @@ async def teardown() -> None:
             "delete from ams_sap_reconciliation_runs",
             "delete from ams_sap_worker_heartbeat where worker like 'zztest%' or last_run_at >= :t0 or started_at >= :t0",
             f"delete from ams_sap_gateway_attempts where payment_id in ({pays}) or (payment_id is null and attempted_at >= :t0)",
+            "delete from ams_sap_repeat_placements where student_id = ANY(:u)",
+            "delete from ams_sap_standing_checks where student_id = ANY(:u)",
+            "delete from ams_student_semester_result_versions where student_id = ANY(:u)",
+            "delete from ams_student_semester_result_courses where result_id in (select id from ams_student_semester_results where student_id = ANY(:u))",
+            "delete from ams_student_semester_results where student_id = ANY(:u)",
             "delete from ams_sap_admission_reopenings where admission_id in (select id from ams_sap_semester_admissions where student_id = ANY(:u))",
             f"delete from ams_sap_payment_confirmations where payment_id in ({pays})",
             f"delete from ams_sap_payment_evidence_reviews where evidence_id in (select id from ams_sap_payment_evidence where payment_id in ({pays}))",
@@ -476,6 +495,15 @@ async def teardown() -> None:
             "delete from ams_sap_batches where programme_id = ANY(:p)",
             "delete from ams_sap_programme_terms where structure_id in (select id from ams_sap_programme_structures where programme_id = ANY(:p))",
             "delete from ams_sap_programme_structures where programme_id = ANY(:p)",
+            # AMS objects the integration tests create (dummy courses / offerings / registrations of the test students and calendars)
+            "delete from ams_withdrawal_requests where enrollment_id in (select id from ams_student_enrollments where student_id = ANY(:u))",
+            "delete from ams_student_enrollments where student_id = ANY(:u) or offering_id in (select id from ams_course_offerings where calendar_id = ANY(:cal))",
+            "delete from ams_course_registrations where student_id = ANY(:u) or calendar_id = ANY(:cal)",
+            "delete from ams_offering_faculty where offering_id in (select id from ams_course_offerings where calendar_id = ANY(:cal))",
+            "delete from ams_course_offerings where calendar_id = ANY(:cal)",
+            "delete from ams_courses where title like 'ZZTEST%'",
+            "delete from ams_committee_members where committee_id in (select id from ams_advisory_committees where student_id = ANY(:u))",
+            "delete from ams_advisory_committees where student_id = ANY(:u)",
             "delete from ams_audit_logs where user_id = ANY(:u) or (action like 'sap.%' and created_at >= :t0)",
             "delete from ams_email_outbox where recipient like :pfx",
             "delete from ams_refresh_tokens where user_id = ANY(:u)",
@@ -512,12 +540,12 @@ async def residue() -> dict:
         return out
 
 
-async def main(title: str, tests: list, *, world: bool = True) -> int:
+async def main(title: str, tests: list, *, world: bool = True, level: str = "UG") -> int:
     print(f"{title} — tag {TAG} — disposable database {TEST_DB}")
     await verify_connection()
     try:
         if world:
-            await setup_world()
+            await setup_world(level)
         for name, fn in tests:
             await run(name, fn)
     finally:
@@ -532,5 +560,5 @@ async def main(title: str, tests: list, *, world: bool = True) -> int:
     return 1 if RESULTS.failed else 0
 
 
-def entry(title: str, tests: list, *, world: bool = True):
-    sys.exit(asyncio.run(main(title, tests, world=world)))
+def entry(title: str, tests: list, *, world: bool = True, level: str = "UG"):
+    sys.exit(asyncio.run(main(title, tests, world=world, level=level)))

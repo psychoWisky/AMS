@@ -13,7 +13,7 @@ from decimal import Decimal
 from typing import Optional
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.grading_calc import compute_cgpa, format_gpa
@@ -31,7 +31,30 @@ async def ordered_results(db: AsyncSession, student_id: UUID, *, include_result_
         .where(StudentSemesterResult.student_id == student_id, cond)
         .order_by(Semester.start_date, Semester.created_at, StudentSemesterResult.created_at)
     )
-    return list(rows.scalars().all())
+    results = list(rows.scalars().all())
+    # A semester the student REPEATED (a SAP repeat placement that has been readmitted) is superseded by the repeated attempt once that attempt has a PUBLISHED result:
+    # the earlier failed result stays in the history list, but its grades no longer take part in CGPA (the grades of the repeated semester do).
+    superseded = await _superseded_semester_ids(db, student_id)
+    for r in results:
+        r.superseded_by_repeat = r.semester_id in superseded
+    return results
+
+
+async def _superseded_semester_ids(db: AsyncSession, student_id: UUID) -> set:
+    """Read-only look at SAP's repeat placements. A savepoint makes this safe even if the SAP tables are not migrated yet (then nothing is superseded)."""
+    try:
+        async with db.begin_nested():
+            rows = await db.execute(text(
+                "SELECT p.failed_ams_semester_id FROM ams_sap_repeat_placements p WHERE p.student_id = :s AND p.status = 'readmitted' AND p.failed_ams_semester_id IS NOT NULL "
+                "AND EXISTS (SELECT 1 FROM ams_student_semester_results r WHERE r.student_id = p.student_id AND r.semester_id = p.readmission_ams_semester_id AND r.status = 'published')"),
+                {"s": student_id})
+            return {row[0] for row in rows}
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _is_superseded(r) -> bool:
+    return bool(getattr(r, "superseded_by_repeat", False))
 
 
 def cgpa_for(results: list[StudentSemesterResult], result_id: UUID) -> Optional[Decimal]:
@@ -39,7 +62,9 @@ def cgpa_for(results: list[StudentSemesterResult], result_id: UUID) -> Optional[
     ids = [r.id for r in results]
     if result_id not in ids:
         return None
-    upto = results[: ids.index(result_id) + 1]
+    if _is_superseded(results[ids.index(result_id)]):
+        return None                       # the failed attempt of a repeated semester has no CGPA of its own
+    upto = [r for r in results[: ids.index(result_id) + 1] if not _is_superseded(r)]
     return compute_cgpa([r.gpa for r in upto])
 
 
@@ -59,6 +84,6 @@ def gpa_text(r: StudentSemesterResult) -> Optional[str]:
 
 def cgpa_text(results: list[StudentSemesterResult], result_id: UUID) -> Optional[str]:
     ids = [r.id for r in results]
-    if result_id in ids and any(is_withheld(r) for r in results[: ids.index(result_id) + 1]):
+    if result_id in ids and any(is_withheld(r) for r in results[: ids.index(result_id) + 1] if not _is_superseded(r)):
         return WITHHELD
     return format_gpa(cgpa_for(results, result_id))

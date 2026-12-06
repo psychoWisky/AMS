@@ -11,10 +11,12 @@ import { Badge, Btn, Card, Empty, errToast, inputCls, Modal, RemarkDialog, Table
 // advances progression in one server transaction that re-checks clearance and the confirmed payment; payment confirmation never does.
 const { api } = SAP_PORTALS.admin;
 
-interface Row { id: string; status: string; student: { name: string; roll: string | null } | null; window: { name: string } | null; target_term: string | null; clearance_status: string | null; obligation: { total: string; currency: string; status: string } | null; applied_at: string; decision_remark: string | null }
+interface Row { id: string; status: string; student: { name: string; roll: string | null } | null; window: { name: string } | null; target_term: string | null; clearance_status: string | null; obligation: { total: string; currency: string; status: string } | null; applied_at: string; decision_remark: string | null; repeat_student?: boolean; repeat_placement_status?: string | null; standing?: { stage: string; state: string; f_count: number | null; f_limit: number | null; allowed: boolean } | null }
 interface Detail extends Row { obligation_lines: { code: string; name: string; amount: string }[]; payments: { id: string; method: string; status: string; amount: string; ref: string }[]; reopen_count?: number; reopenings?: { seq: number; reopened_at: string; remark: string; rejected_at: string | null; rejection_remark: string | null }[] }
 
 const FILTERS = ["awaiting_confirmation", "applied", "clearance_approved", "needs_review", "completed", "rejected", "cancelled", ""] as const;
+
+function RepeatBadge() { return <span data-testid="repeat-badge" className="inline-block rounded-full bg-red-100 text-red-800 text-xs font-semibold px-2 py-0.5">Repeat Student</span>; }
 
 export default function AdmissionsPage() {
   const [status, setStatus] = useState<string>("awaiting_confirmation");
@@ -28,7 +30,7 @@ export default function AdmissionsPage() {
           <Table head={["Student", "Window / term", "Clearance", "Fee", "Status", "Applied", ""]}>
             {list.data.items.map((r) => (
               <tr key={r.id} className="border-b border-gray-100">
-                <td className={td}>{r.student?.name}<div className="text-xs text-gray-500">{r.student?.roll}</div></td><td className={td}>{r.window?.name}<div className="text-xs text-gray-500">→ {r.target_term}</div></td>
+                <td className={td}>{r.student?.name}{r.repeat_student && <span className="ml-1"><RepeatBadge /></span>}<div className="text-xs text-gray-500">{r.student?.roll}</div></td><td className={td}>{r.window?.name}<div className="text-xs text-gray-500">→ {r.target_term}</div></td>
                 <td className={td}><Badge status={r.clearance_status} map={CLEARANCE_STATUS_LABEL} /></td><td className={td}>{r.obligation ? <>{fmtMoney(r.obligation.total, r.obligation.currency)} <Badge status={r.obligation.status} /></> : "—"}</td>
                 <td className={td}><Badge status={r.status} map={ADMISSION_STATUS_LABEL} /></td><td className={td}>{fmtDate(r.applied_at)}</td><td className={td}><Btn onClick={() => setOpen(r.id)}>Open</Btn></td>
               </tr>
@@ -66,6 +68,8 @@ function AdmissionModal({ id, onClose }: { id: string; onClose: () => void }) {
         <>
           <p className="text-sm mb-3"><Badge status={a.status} map={ADMISSION_STATUS_LABEL} /> · {a.window?.name} → {a.target_term}</p>
           {a.decision_remark && <p className="text-sm text-gray-700 mb-3">Remark: {a.decision_remark}</p>}
+          {a.repeat_student && <p className="text-sm mb-2"><RepeatBadge /> <span className="text-gray-600">This is a repeat-semester placement{a.repeat_placement_status ? ` (${a.repeat_placement_status.replace(/_/g, " ")})` : ""}. It is not a repeat gradesheet.</span></p>}
+          {a.standing && <p data-testid="standing-snapshot" className="text-sm mb-2 text-gray-700">Standing at {a.standing.stage === "confirm" ? "confirm" : a.standing.stage.replace(/_/g, " ")}: <b>{({ proceed: "Proceed", repeat: "Repeat", unavailable: "Unavailable", not_applicable: "Not applicable" } as Record<string, string>)[a.standing.state] ?? a.standing.state}</b>{a.standing.f_count != null && a.standing.f_limit != null ? `, ${a.standing.f_count} F of ${a.standing.f_limit}` : ""}</p>}
           <h4 className="font-semibold mb-1">Checks</h4>
           <ul className="text-sm mb-3 list-disc pl-5">
             <li>Clearance: <Badge status={a.clearance_status} map={CLEARANCE_STATUS_LABEL} /></li>
@@ -80,9 +84,9 @@ function AdmissionModal({ id, onClose }: { id: string; onClose: () => void }) {
               <Btn tone="secondary" onClick={() => setDlg("cancel")}>Cancel admission</Btn>
             </div>
           )}
-          {a.status === "rejected" && (
+          {(a.status === "rejected" || a.status === "cancelled") && (
             <div className="mt-4 border border-amber-300 bg-amber-50 rounded-xl p-3 text-sm">
-              <p className="mb-2">This admission was rejected. A SAP Administrator may <b>reopen</b> it with a remark: the same admission continues (nothing is recreated, the fee and any payments are kept), the student is re-checked. The window does not need to be open. If a payment was confirmed, <b>Finance &amp; Accounts must clear every reopening first</b> (a fresh clearance each time); if that payment was refunded the student pays a new fee.</p>
+              <p className="mb-2">This admission was {a.status}. A SAP Administrator may <b>reopen</b> it with a remark: the same admission continues (nothing is recreated, the fee and any payments are kept), the student is re-checked. The window does not need to be open. If a payment was confirmed, <b>Finance &amp; Accounts must clear every reopening first</b> (a fresh clearance each time); if that payment was refunded the student pays a new fee.</p>
               {a.payments.some((p) => p.status === "confirmed") && (
                 <p className="mb-2">Finance clearance: {latestClearance ? <><Badge status={latestClearance.status} />{latestClearance.decision_remark ? ` — “${latestClearance.decision_remark}”` : ""}</> : "not requested"}
                   {(!latestClearance || ["consumed", "rejected", "withdrawn"].includes(latestClearance.status)) && <> <Btn tone="secondary" onClick={() => setDlg("clearance")}>Request Finance clearance</Btn></>}</p>
@@ -98,7 +102,7 @@ function AdmissionModal({ id, onClose }: { id: string; onClose: () => void }) {
         </>
       )}
       {dlg === "clearance" && <RemarkDialog title="Ask Finance & Accounts to clear this reopening" prompt="Why should this paid, rejected admission be reopened? (Finance & Accounts decides; the clearance can be used once.)" confirmLabel="Send to Finance" onClose={() => setDlg(null)} onSubmit={(t) => clearance.mutateAsync(t)} />}
-      {dlg && dlg !== "clearance" && <RemarkDialog title={dlg === "reject" ? "Reject admission" : dlg === "reopen" ? "Reopen rejected admission" : "Cancel admission"} prompt={dlg === "reopen" ? "Why is this rejected admission being reopened? (The window must be open and the student is re-validated; nothing is recreated.)" : "Remark"} confirmLabel={dlg === "reject" ? "Reject" : dlg === "reopen" ? "Reopen" : "Cancel admission"} onClose={() => setDlg(null)} onSubmit={(remark) => close.mutateAsync({ verb: dlg as "reject" | "cancel" | "reopen", remark })} />}
+      {dlg && dlg !== "clearance" && <RemarkDialog title={dlg === "reject" ? "Reject admission" : dlg === "reopen" ? "Reopen admission" : "Cancel admission"} prompt={dlg === "reopen" ? "Why is this admission being reopened? (The window must be open and the student is re-validated; nothing is recreated.)" : "Remark"} confirmLabel={dlg === "reject" ? "Reject" : dlg === "reopen" ? "Reopen" : "Cancel admission"} onClose={() => setDlg(null)} onSubmit={(remark) => close.mutateAsync({ verb: dlg as "reject" | "cancel" | "reopen", remark })} />}
     </Modal>
   );
 }

@@ -8,6 +8,7 @@ import { api } from "@/services/api";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { apiErrorMessage } from "@/components/ui/gradesheet-parts";
 import { ResultDetailModal } from "@/components/ui/result-parts";
+import { ResultVersionsModal } from "@/components/ui/result-versions-modal";
 
 // Controller of Examination — Result Compilation. Course-wise gradesheets are finalized
 // separately (Gradesheet Approvals); here the CoE compiles each student's semester result from
@@ -21,6 +22,7 @@ interface StudentRow {
   programme: string | null; college: string | null; department: string | null; year: number | null;
   courses_total: number; courses_finalized: number; pending_courses: string[]; ready: boolean;
   result: { id: string; status: "compiled" | "published"; result_status: string; gpa: string | null } | null;
+  standing?: { state: string; f_count: number | null; limit: number | null } | null;
 }
 type Choice = "" | "pass" | "pass_with_backlogs";
 
@@ -38,6 +40,7 @@ export default function ResultCompilationPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [choice, setChoice] = useState<Record<string, Choice>>({});
   const [viewId, setViewId] = useState<string | null>(null);
+  const [versionsId, setVersionsId] = useState<string | null>(null);
   const [confirmPublish, setConfirmPublish] = useState(false);
   const [problems, setProblems] = useState<{ student_id: string; detail: string }[]>([]);
 
@@ -144,7 +147,7 @@ export default function ResultCompilationPage() {
               : (
                 <table className="w-full text-sm">
                   <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10"><tr>
-                    {["", "SL NO", "Roll No", "Name", "Finalized courses", "Result", "Status", "GPA", "Action"].map((h, i) => <th key={i} className={th}>{h}</th>)}
+                    {["", "SL NO", "Roll No", "Name", "Finalized courses", "Result", "Status", "GPA", "Standing", "Action"].map((h, i) => <th key={i} className={th}>{h}</th>)}
                   </tr></thead>
                   <tbody>
                     {students.map((s, i) => {
@@ -166,7 +169,11 @@ export default function ResultCompilationPage() {
                           </td>
                           <td className="px-4 py-3">{s.result ? <span className={`px-2.5 py-1 rounded-full text-sm font-semibold ${locked ? "bg-green-100 text-green-700" : "bg-blue-100 text-blue-700"}`}>{locked ? "Published" : "Compiled"}</span> : <span className="text-gray-500">Not compiled</span>}</td>
                           <td className="px-4 py-3 font-mono">{s.result?.gpa ?? "—"}</td>
-                          <td className="px-4 py-3">{s.result && <button onClick={() => setViewId(s.result!.id)} className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-semibold text-[#0D6E6E] border border-[#0D6E6E] rounded-lg hover:bg-[#E6F4F4]"><Eye size={13} /> View</button>}</td>
+                          <td className="px-4 py-3">
+                            {s.standing?.state === "repeat" && <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-700">Repeat ({s.standing.f_count} F of {s.standing.limit})</span>}
+                            {s.standing?.state === "proceed" && <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-green-100 text-green-700">Within limit ({s.standing.f_count} F of {s.standing.limit})</span>}
+                          </td>
+                          <td className="px-4 py-3 flex gap-2">{s.result && <button onClick={() => setVersionsId(s.result!.id)} className="px-3 py-1.5 text-sm font-semibold text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50">Versions</button>}{s.result && <button onClick={() => setViewId(s.result!.id)} className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-semibold text-[#0D6E6E] border border-[#0D6E6E] rounded-lg hover:bg-[#E6F4F4]"><Eye size={13} /> View</button>}</td>
                         </tr>
                       );
                     })}
@@ -177,6 +184,7 @@ export default function ResultCompilationPage() {
         </>
       )}
       {viewId && <ResultDetailModal resultId={viewId} onClose={() => setViewId(null)} />}
+      {versionsId && <ResultVersionsModal resultId={versionsId} onClose={() => setVersionsId(null)} />}
       {confirmPublish && <ConfirmDialog title="Publish results?" message={`${publishIds.length} compiled result(s) will become visible to the students. A published result cannot be recompiled.`} confirmLabel="Publish" confirmClassName="bg-indigo-600 hover:bg-indigo-700 text-white" onConfirm={() => publish.mutate()} onCancel={() => setConfirmPublish(false)} />}
     </div>
   );

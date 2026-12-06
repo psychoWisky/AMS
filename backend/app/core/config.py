@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     SAP_PUBLIC_RATE_LIMIT_PER_MINUTE: int = 120  # per client IP, for the public gateway callback/return endpoints (in-process limiter)
     SAP_OFFLINE_PAYMENT_INSTRUCTIONS: str = "" # shown to students verbatim; AVFU has not yet supplied the approved offline methods
     SAP_CALLBACK_MAX_BYTES: int = 65536        # hard cap on an incoming gateway callback body
+    # AMS-SAP academic progression integration. BOTH default to OFF so deploying the code changes no behaviour; switch them on only after the readiness report
+    # (SAP admin -> Integration readiness) shows no unresolved semester mappings.
+    SAP_STANDING_ENFORCED: bool = False        # SAP eligibility / apply / confirm REFUSE a Master's / PhD student whose F-grade standing is repeat or unavailable
+    SAP_REGISTRATION_GATE_ENABLED: bool = False  # AMS course registration requires a confirmed SAP admission for subsequent semesters (Master's / PhD only)
 
     @field_validator("ENVIRONMENT", mode="before")
     @classmethod

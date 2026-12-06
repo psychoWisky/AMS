@@ -1,9 +1,9 @@
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
-from sqlalchemy import String, Boolean, DateTime, ForeignKey, Text, Integer, Float, Numeric, UniqueConstraint
+from sqlalchemy import String, Boolean, DateTime, ForeignKey, Text, Integer, Float, Numeric, UniqueConstraint, Index, CheckConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from app.db.base import Base
 
 # 10-point grading scale. Bands are defined by their LOWER bound (`low`); the
@@ -323,6 +323,40 @@ class StudentSemesterResultCourse(Base):
     __table_args__ = (UniqueConstraint("result_id", "offering_id", name="uq_result_course_offering"),)
 
     result: Mapped["StudentSemesterResult"] = relationship("StudentSemesterResult", back_populates="courses")
+
+
+class StudentSemesterResultVersion(Base):
+    """An IMMUTABLE snapshot of one PUBLISHED version of a student's semester result (AMS-SAP integration). `ams_student_semester_results` holds only the CURRENT
+    compile (a recompile replaces its course lines and bumps `version`, and turns a published result back into `compiled`); this table keeps every version that was
+    ever published, so the earlier published figures stay traceable and "the latest PUBLISHED result" is always available. Written only by `coe_publish` (and by the
+    migration's one-off `baseline` snapshot of the results that were published at that moment - current state only; earlier versions cannot be reconstructed); never updated. Academic standing reads ONLY this table, so an unpublished result can never
+    decide admission eligibility."""
+    __tablename__ = "ams_student_semester_result_versions"
+    id: Mapped[uuid.UUID]          = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    result_id: Mapped[uuid.UUID]   = mapped_column(UUID(as_uuid=True), ForeignKey("ams_student_semester_results.id", ondelete="CASCADE"), index=True)
+    student_id: Mapped[uuid.UUID]  = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id"))
+    semester_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_semesters.id"))
+    version: Mapped[int]           = mapped_column(Integer, nullable=False)
+    result_status: Mapped[str]     = mapped_column(String(30), nullable=False)
+    gpa: Mapped[Decimal | None]    = mapped_column(Numeric(12, 6))
+    total_credits: Mapped[Decimal] = mapped_column(Numeric(8, 2), default=Decimal("0"))
+    total_grade_points: Mapped[Decimal] = mapped_column(Numeric(10, 3), default=Decimal("0"))
+    total_credit_points: Mapped[Decimal] = mapped_column(Numeric(12, 4), default=Decimal("0"))
+    withheld: Mapped[bool]         = mapped_column(Boolean, nullable=False, default=False)   # any AB / F / I / US line (the existing "WH" rule), at the time of publication
+    f_count: Mapped[int]           = mapped_column(Integer, nullable=False, default=0)       # course lines graded exactly "F" (marks failure and unauthorised absence alike)
+    lines: Mapped[list]            = mapped_column(JSONB, nullable=False, default=list)      # the course lines as published (grade, points, credits, gradesheet and entry ids)
+    compiled_by: Mapped[uuid.UUID | None]  = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id"))
+    compiled_at: Mapped[datetime | None]   = mapped_column(DateTime(timezone=True))
+    published_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id"))
+    published_at: Mapped[datetime]         = mapped_column(DateTime(timezone=True), nullable=False)
+    source: Mapped[str]            = mapped_column(String(20), nullable=False, default="publish")   # publish (written by the application on every publish) / baseline (one-off snapshot of the current published state at migration 0074; NOT historical)
+    created_at: Mapped[datetime]   = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        UniqueConstraint("result_id", "version", name="uq_result_version"),
+        CheckConstraint("source IN ('publish','baseline')", name="ck_result_version_source"),
+        Index("ix_result_version_student_semester", "student_id", "semester_id", "published_at"),
+    )
 
 
 from app.models.user import User  # noqa: E402

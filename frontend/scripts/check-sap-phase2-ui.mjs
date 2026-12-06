@@ -220,4 +220,16 @@ const src = Object.fromEntries(files.map((f) => [f.split(path.sep).join("/"), re
   ok("Phase 5B: admin Finance-request and refund queues (existing APIs, remark dialogs, no amount, no Finance-only actions); student refunded-cycle explanation");
 }
 
+{ // AMS-SAP academic progression screens
+  const rep = read("app", "sap", "admin", "(portal)", "repeat-students", "page.tsx");
+  assert.ok(/target_batch_id: batch, remark/.test(rep) && /disabled=\{!batch \|\| !remark\.trim\(\)/.test(rep), "placing a repeat student needs a batch and a remark");
+  assert.ok(/<RemarkDialog[^>]*Cancel placement/.test(rep), "cancelling a placement uses the remark dialog");
+  const adm = read("app", "sap", "admin", "(portal)", "admissions", "page.tsx");
+  assert.ok(/a\.status === "cancelled"/.test(adm), "a cancelled admission can be reopened");
+  assert.ok(/Repeat Student/.test(adm) && /Standing at/.test(adm), "admissions show the Repeat Student badge and the standing snapshot");
+  const win = read("app", "sap", "admin", "(portal)", "windows", "page.tsx");
+  assert.ok(/\/ams-semester/.test(win) && /Exceeds F limit/.test(win), "windows page sets the AMS semester and filters over-limit students");
+  ok("AMS-SAP integration screens: remarks enforced, reopen for cancelled, standing and window semester shown");
+}
+
 console.log(`\nOK: SAP Phase 2 UI (${n} groups of checks)`);

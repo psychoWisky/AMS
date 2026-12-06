@@ -4,7 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import Image from "next/image";
 import Link from "next/link";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { CreditCard, GraduationCap, Inbox, KeyRound, Layers, LayoutDashboard, LogOut, Network, PanelLeftClose, PanelLeftOpen, Receipt, ScrollText, ShieldCheck, Undo2, UserCircle2, Users, CalendarClock, type LucideIcon } from "lucide-react";
+import { Repeat2, CreditCard, GraduationCap, Inbox, KeyRound, Layers, LayoutDashboard, LogOut, Network, PanelLeftClose, PanelLeftOpen, Receipt, ScrollText, ShieldCheck, Undo2, UserCircle2, Users, CalendarClock, type LucideIcon } from "lucide-react";
 import { guardDecision, SAP_NAV, SAP_PATHS, type SapPortal } from "@/lib/sap/session-logic";
 import { SAP_PORTALS } from "@/lib/sap/portals";
 
@@ -21,7 +21,7 @@ const isSmallNow = () => window.matchMedia(SMALL_SCREEN).matches;
 
 export const SAP_NAV_ICON: Record<string, LucideIcon> = {
   Home: LayoutDashboard, Structures: Network, Batches: Layers, Students: Users, Windows: CalendarClock, Clearance: ShieldCheck, Fees: Receipt,
-  Payments: CreditCard, "My payments": CreditCard, Admissions: GraduationCap, Admission: GraduationCap, "Finance requests": Inbox, Requests: Inbox, Refunds: Undo2, Audit: ScrollText,
+  Payments: CreditCard, "My payments": CreditCard, Admissions: GraduationCap, Admission: GraduationCap, "Finance requests": Inbox, Requests: Inbox, Refunds: Undo2, "Repeat students": Repeat2, Audit: ScrollText,
 };
 
 export function SapPortalShell({ portal, children }: { portal: SapPortal; children: React.ReactNode }) {

@@ -15,7 +15,7 @@ from app.core.sap.sap_audit import audit
 from app.models.sap import PROGRESSION_CAUSES, ProgrammeTerm, StudentProfile, StudentProgression
 
 _INITIAL_CAUSES = ("import", "admin_assign")
-_LATER_CAUSES = ("admission", "manual_promote", "manual_demote", "correction")
+_LATER_CAUSES = ("admission", "manual_promote", "manual_demote", "correction", "repeat_admission")
 
 
 async def get_current(db: AsyncSession, student_id, *, lock: bool = False) -> Optional[StudentProgression]:
@@ -33,7 +33,7 @@ async def history(db: AsyncSession, student_id) -> list[StudentProgression]:
 
 async def change_progression(
     db: AsyncSession, *, student_id, term_id, cause: str, actor_id, reason: Optional[str] = None,
-    admission_id=None, state: str = "active",
+    admission_id=None, state: str = "active", ams_semester_id=None,
 ) -> StudentProgression:
     if cause not in PROGRESSION_CAUSES:
         raise HTTPException(422, "Unknown progression cause.")
@@ -51,10 +51,14 @@ async def change_progression(
         if cause not in _LATER_CAUSES:
             raise HTTPException(409, "The student already has a current position; use a later progression cause.")
         if current.term_id == term_id and state == current.state:
-            raise HTTPException(409, "The student is already at that term.")
+            # The same term again is legitimate in exactly two cases: a repeat student's readmission to the term they are repeating, and a correction that only records
+            # which AMS semester the current term covers (the AMS-semester mapping).
+            mapping_only = cause == "correction" and ams_semester_id is not None and ams_semester_id != current.ams_semester_id
+            if cause != "repeat_admission" and not mapping_only:
+                raise HTTPException(409, "The student is already at that term.")
     if cause == "correction":
         reason = need_remark(reason, "A reason")
-    if cause == "admission" and admission_id is None:
+    if cause in ("admission", "repeat_admission") and admission_id is None:
         raise HTTPException(500, "An admission progression must reference its admission.")
     t = now()
     if current is not None:
@@ -62,11 +66,11 @@ async def change_progression(
         await db.flush()
     row = StudentProgression(
         student_id=student_id, term_id=term_id, state=state, is_current=True, effective_from=t, effective_to=None, cause=cause,
-        admission_id=admission_id, changed_by=actor_id, reason=(reason or None),
+        admission_id=admission_id, changed_by=actor_id, reason=(reason or None), ams_semester_id=ams_semester_id,
     )
     db.add(row)
     await db.flush()
     audit(db, actor_id, "progression.change", "student_progression", row.id, actor_kind="SAP_ADMIN",
           old={"term_id": current.term_id if current else None}, new={"term_id": term_id, "cause": cause},
-          meta={"student_id": student_id, "reason": reason, "admission_id": admission_id})
+          meta={"student_id": student_id, "reason": reason, "admission_id": admission_id, "ams_semester_id": ams_semester_id})
     return row

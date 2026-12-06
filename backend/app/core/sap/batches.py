@@ -11,10 +11,10 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import student_user_clause
-from app.core.sap import progression
+from app.core.sap import mapping, progression, repeat
 from app.core.sap.common import need_remark, now
 from app.core.sap.sap_audit import audit
-from app.models.academic import AcademicCalendar
+from app.models.academic import AcademicCalendar, Semester
 from app.models.sap import (
     ADMISSION_TERMINAL, Batch, BatchCorrection, ProgrammeStructure, ProgrammeTerm, SemesterAdmission, StudentProfile,
 )
@@ -37,7 +37,7 @@ async def create_batch(db: AsyncSession, actor, programme_id, calendar_id, name:
     return b
 
 
-async def validate_assignment(db: AsyncSession, student_id, batch_id, structure_id, term_id) -> tuple[list[str], dict]:
+async def validate_assignment(db: AsyncSession, student_id, batch_id, structure_id, term_id, ams_semester_id=None) -> tuple[list[str], dict]:
     """Every reason an assignment would be refused (empty = OK) plus the loaded objects. Used by preview AND confirm: the server
     never trusts an earlier preview."""
     errs: list[str] = []
@@ -72,18 +72,23 @@ async def validate_assignment(db: AsyncSession, student_id, batch_id, structure_
             errs.append("The structure belongs to a different programme than the batch.")
     if student and (await db.get(StudentProfile, student_id)):
         errs.append("The student already has a SAP profile (use a correction to change the batch).")
+    if ams_semester_id is not None and student and batch and term:
+        # Optional: the AMS semester the initial placement covers (Master's / PhD only). Validated, never guessed.
+        from app.core.academic_standing import programme_level
+        level = await programme_level(db, student_id)
+        errs.extend(await mapping.semester_problems(db, level=level, batch=batch, term=term, semester=await db.get(Semester, ams_semester_id)))
     objs.update(student=student, batch=batch, structure=structure, term=term)
     return errs, objs
 
 
-async def assign_student(db: AsyncSession, actor, student_id, batch_id, structure_id, term_id, reason: Optional[str] = None) -> StudentProfile:
-    errs, objs = await validate_assignment(db, student_id, batch_id, structure_id, term_id)
+async def assign_student(db: AsyncSession, actor, student_id, batch_id, structure_id, term_id, reason: Optional[str] = None, ams_semester_id=None) -> StudentProfile:
+    errs, objs = await validate_assignment(db, student_id, batch_id, structure_id, term_id, ams_semester_id)
     if errs:
         raise HTTPException(422, " ".join(errs))
     profile = StudentProfile(student_id=student_id, programme_id=objs["batch"].programme_id, batch_id=batch_id, structure_id=structure_id, created_by=actor.id)
     db.add(profile)
     await db.flush()
-    await progression.change_progression(db, student_id=student_id, term_id=term_id, cause="admin_assign", actor_id=actor.id, reason=reason)
+    await progression.change_progression(db, student_id=student_id, term_id=term_id, cause="admin_assign", actor_id=actor.id, reason=reason, ams_semester_id=ams_semester_id)
     audit(db, actor, "student.assign", "student_profile", student_id, new={"batch_id": batch_id, "structure_id": structure_id, "term_id": term_id})
     return profile
 
@@ -100,6 +105,8 @@ async def request_correction(db: AsyncSession, actor, student_id, to_batch_id, r
         raise HTTPException(422, "The target batch belongs to a different programme.")
     if to_batch.id == profile.batch_id:
         raise HTTPException(422, "The student is already in that batch.")
+    if await repeat.active_for_student(db, student_id):
+        raise HTTPException(409, "The student has an active repeat placement; cancel it before correcting the batch (a repeat student keeps their original batch).")
     c = BatchCorrection(student_id=student_id, from_batch_id=profile.batch_id, to_batch_id=to_batch_id, reason=reason, status="pending", requested_by=actor.id)
     db.add(c)
     await db.flush()

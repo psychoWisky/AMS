@@ -47,7 +47,7 @@ async def t_loopback_database_and_clean_precondition():
     assert all(a[4][0] in ("127.0.0.1", "::1") for a in socket.getaddrinfo(u.hostname, u.port)), "not a loopback database"
     assert await rev() == HEAD
     inv = await inventory()
-    assert inv["tables"] == 36 and inv["functions"] == 28 and inv["triggers"] >= 50, inv
+    assert inv["tables"] == 38 and inv["functions"] == 28 and inv["triggers"] >= 50, inv
     assert await H.scalar("select sum(c) from (select count(*) c from ams_sap_payments union all select count(*) from ams_sap_semester_admissions union all select count(*) from ams_sap_student_profiles) x") == 0, "SAP tables must be empty for the empty-schema downgrade"
 
 
@@ -62,7 +62,7 @@ async def t_downgrade_to_0052_then_upgrade_again():
     assert r.returncode == 0, r.stderr[-500:]
     assert await rev() == HEAD
     inv = await inventory()
-    assert inv["tables"] == 36 and inv["functions"] == 28 and inv["triggers"] >= 50, inv
+    assert inv["tables"] == 38 and inv["functions"] == 28 and inv["triggers"] >= 50, inv
 
 
 async def t_0059_downgrade_and_upgrade_roundtrip():
@@ -127,7 +127,7 @@ async def t_downgrade_is_refused_over_populated_financial_data():
     assert r.returncode != 0 and "Refusing to downgrade: ams_sap_payment" in (r.stdout + r.stderr), (r.stdout + r.stderr)[-600:]
     assert await rev() == HEAD, "the failed downgrade was rolled back as a whole"
     inv = await inventory()
-    assert inv["tables"] == 36 and inv["triggers"] >= 49, "tables and the integrity triggers are still in place"
+    assert inv["tables"] == 38 and inv["triggers"] >= 49, "tables and the integrity triggers are still in place"
     r = alembic("downgrade", "0053_sap_academic_foundations")
     assert r.returncode != 0 and await rev() == HEAD
     r = alembic("downgrade", BASE)

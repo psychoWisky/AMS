@@ -5,14 +5,16 @@ The candidate list is a REVIEW AID: it shows each batch student's current term, 
 decide eligibility, and it applies no academic rule (which students may be admitted to a term is AVFU's open decision D-1/D-13) —
 the administrator confirms each student explicitly."""
 from fastapi import HTTPException
-from sqlalchemy import and_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.academic_standing import in_scope
+from app.core.sap import academic, mapping, repeat
 from app.core.sap.common import need_remark, now
 from app.core.sap.sap_audit import audit
-from app.models.academic import AcademicCalendar
+from app.models.academic import AcademicCalendar, Semester
 from app.models.sap import (
-    AdmissionEligibility, AdmissionWindow, Batch, ProgrammeStructure, ProgrammeTerm, SemesterAdmission, StudentProfile, StudentProgression,
+    AdmissionEligibility, AdmissionWindow, Batch, ProgrammeStructure, ProgrammeTerm, RepeatPlacement, SemesterAdmission, StudentProfile, StudentProgression,
 )
 from app.models.user import College, CollegeProgram, Program, User
 
@@ -27,7 +29,7 @@ async def get(db: AsyncSession, window_id, *, lock: bool = False) -> AdmissionWi
     return w
 
 
-async def create_window(db: AsyncSession, actor, *, name: str, college_id, programme_id, calendar_id, batch_id, target_term_id) -> AdmissionWindow:
+async def create_window(db: AsyncSession, actor, *, name: str, college_id, programme_id, calendar_id, batch_id, target_term_id, ams_semester_id=None) -> AdmissionWindow:
     name = (name or "").strip()
     if not name:
         raise HTTPException(422, "A window name is required.")
@@ -47,11 +49,44 @@ async def create_window(db: AsyncSession, actor, *, name: str, college_id, progr
     structure = await db.get(ProgrammeStructure, term.structure_id) if term else None
     if not structure or structure.programme_id != programme_id or structure.status != "active":
         raise HTTPException(422, "The target term must belong to an active structure of that programme.")
+    await _check_window_semester(db, prog.level, batch, term, calendar_id, ams_semester_id, required=True)
     w = AdmissionWindow(name=name, college_id=college_id, programme_id=programme_id, calendar_id=calendar_id, batch_id=batch_id,
-                        target_term_id=target_term_id, status="draft", created_by=actor.id)
+                        target_term_id=target_term_id, ams_semester_id=ams_semester_id, status="draft", created_by=actor.id)
     db.add(w)
     await db.flush()
-    audit(db, actor, "window.create", "admission_window", w.id, new={"name": name, "programme_id": programme_id, "batch_id": batch_id, "target_term_id": target_term_id})
+    await repeat.link_window(db, w)            # repeat students already placed for this batch + term are attached to the new window
+    audit(db, actor, "window.create", "admission_window", w.id, new={"name": name, "programme_id": programme_id, "batch_id": batch_id, "target_term_id": target_term_id,
+                                                                      "ams_semester_id": ams_semester_id})
+    return w
+
+
+async def _check_window_semester(db: AsyncSession, level, batch, term, calendar_id, ams_semester_id, *, required: bool) -> None:
+    """A Master's / PhD window must name the AMS semester it admits to, and it must be one of the window's own academic year and compatible with the target term."""
+    if ams_semester_id is None:
+        if required and in_scope(level):
+            raise HTTPException(422, "An AMS semester is required for a Master's / PhD admission window.")
+        return
+    semester = await db.get(Semester, ams_semester_id)
+    if semester is None:
+        raise HTTPException(404, "AMS semester not found.")
+    if semester.calendar_id != calendar_id:
+        raise HTTPException(422, "The AMS semester must belong to the window's academic year.")
+    if in_scope(level):
+        problems = await mapping.semester_problems(db, level=level, batch=batch, term=term, semester=semester)
+        if problems:
+            raise HTTPException(422, " ".join(problems))
+
+
+async def set_window_semester(db: AsyncSession, actor, window_id, ams_semester_id) -> AdmissionWindow:
+    """Fill in (or correct) the AMS semester of a window created before the integration. Refused once admissions exist against an already-mapped window."""
+    w = await get(db, window_id, lock=True)
+    if w.ams_semester_id is not None and w.ams_semester_id != ams_semester_id and await db.scalar(select(SemesterAdmission.id).where(SemesterAdmission.window_id == w.id)):
+        raise HTTPException(409, "Admissions already exist against this window; its AMS semester can no longer be changed.")
+    prog, batch, term = await db.get(Program, w.programme_id), await db.get(Batch, w.batch_id), await db.get(ProgrammeTerm, w.target_term_id)
+    await _check_window_semester(db, prog.level if prog else None, batch, term, w.calendar_id, ams_semester_id, required=True)
+    old, w.ams_semester_id = w.ams_semester_id, ams_semester_id
+    await db.flush()
+    audit(db, actor, "window.ams_semester", "admission_window", w.id, old={"ams_semester_id": old}, new={"ams_semester_id": ams_semester_id})
     return w
 
 
@@ -79,12 +114,14 @@ async def close_window(db: AsyncSession, actor, window_id) -> AdmissionWindow:
 async def candidates(db: AsyncSession, window_id) -> list[dict]:
     w = await get(db, window_id)
     target = await db.get(ProgrammeTerm, w.target_term_id)
+    placed = select(RepeatPlacement.student_id).where(RepeatPlacement.window_id == w.id, RepeatPlacement.status == "placed")       # repeat students placed into this window
+    placed_ids = set((await db.execute(placed)).scalars().all())
     rows = (await db.execute(
         select(User, StudentProfile, StudentProgression, ProgrammeTerm)
         .join(StudentProfile, StudentProfile.student_id == User.id)
         .outerjoin(StudentProgression, and_(StudentProgression.student_id == User.id, StudentProgression.is_current.is_(True)))
         .outerjoin(ProgrammeTerm, ProgrammeTerm.id == StudentProgression.term_id)
-        .where(StudentProfile.batch_id == w.batch_id).order_by(User.student_roll)
+        .where(or_(StudentProfile.batch_id == w.batch_id, StudentProfile.student_id.in_(placed))).order_by(User.student_roll)
     )).all()
     adm = {a.student_id: a for a in (await db.execute(select(SemesterAdmission).where(SemesterAdmission.window_id == w.id))).scalars().all()}
     elig = {e.student_id: e for e in (await db.execute(select(AdmissionEligibility).where(AdmissionEligibility.window_id == w.id))).scalars().all()}
@@ -99,8 +136,13 @@ async def candidates(db: AsyncSession, window_id) -> list[dict]:
             blocks.append("structure_mismatch")          # the student follows another structure version than the target term belongs to
         if prog is None:
             blocks.append("no_current_position")
-        elif term is not None and target is not None and term.sequence_no >= target.sequence_no:
-            warns.append("target_term_not_after_current_term")
+        elif u.id not in placed_ids and not repeat.is_exact_next(term, target):
+            blocks.append("target_term_not_next_term")          # a student can not skip a term; a placed repeat student is readmitted to the SAME term instead
+        # Academic standing (AMS): shown always; it BLOCKS only while SAP_STANDING_ENFORCED is on (otherwise it is a warning). Master's / PhD windows only.
+        ev = await academic.evaluate(db, student_id=u.id, window=w, stage="eligibility", persist=False)
+        if ev.basis != "not_applicable" and not ev.would_allow:
+            (blocks if ev.enforced else warns).append(ev.code)
+        is_repeat = ev.basis == "repeat_placement" or bool(ev.standing is not None and ev.standing.state == "repeat")
         e, a = elig.get(u.id), adm.get(u.id)
         out.append({
             "student_id": str(u.id), "name": u.full_name, "roll": u.student_roll, "email": u.email,
@@ -109,6 +151,8 @@ async def candidates(db: AsyncSession, window_id) -> list[dict]:
             "blocks": blocks, "warnings": warns,
             "eligibility": {"state": e.state, "reason": e.reason} if e else None,
             "admission_status": a.status if a else None,
+            "standing": ev.standing.as_dict() if ev.standing else None, "standing_basis": ev.basis, "is_repeat_student": is_repeat, "standing_message": ev.message,
+            "repeat_placement_id": str(ev.placement.id) if ev.placement else None,
         })
     return out
 
@@ -129,7 +173,7 @@ async def set_eligibility(db: AsyncSession, actor, window_id, decisions: list[di
                 if state == "ineligible" and not reason:
                     raise HTTPException(422, "A reason is required to mark a student ineligible.")
                 profile = await db.get(StudentProfile, sid)
-                if not profile or profile.batch_id != w.batch_id:
+                if not profile or not await repeat.in_window_cohort(db, profile, w):
                     raise HTTPException(422, "The student is not in this window's batch.")
                 student = await db.get(User, sid)
                 if state == "eligible":
@@ -140,8 +184,14 @@ async def set_eligibility(db: AsyncSession, actor, window_id, decisions: list[di
                     target = await db.get(ProgrammeTerm, w.target_term_id)
                     if target is None or profile.structure_id != target.structure_id:
                         raise HTTPException(422, "The student follows a different programme-structure version than the window's target term belongs to.")
-                    if await db.scalar(select(StudentProgression.id).where(StudentProgression.student_id == sid, StudentProgression.is_current.is_(True))) is None:
+                    cur = await db.scalar(select(StudentProgression).where(StudentProgression.student_id == sid, StudentProgression.is_current.is_(True)))
+                    if cur is None:
                         raise HTTPException(422, "The student has no current SAP position.")
+                    if await repeat.active_for_window(db, sid, w.id) is None and not repeat.is_exact_next(await db.get(ProgrammeTerm, cur.term_id), target):
+                        raise HTTPException(422, repeat.NOT_NEXT_TERM)
+                    ev = await academic.evaluate(db, student_id=sid, window=w, stage="eligibility", actor=actor)          # AMS academic standing (Master's / PhD): snapshot + gate
+                    if not ev.allowed:
+                        raise HTTPException(422, ev.message)
                 if await db.scalar(select(SemesterAdmission.id).where(SemesterAdmission.window_id == w.id, SemesterAdmission.student_id == sid)):
                     raise HTTPException(409, "The student has already applied; their eligibility can no longer change.")
                 e = (await db.execute(select(AdmissionEligibility).where(AdmissionEligibility.window_id == w.id, AdmissionEligibility.student_id == sid).with_for_update())).scalar_one_or_none()

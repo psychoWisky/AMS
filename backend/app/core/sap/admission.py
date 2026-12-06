@@ -23,7 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.email import enqueue_email
-from app.core.sap import clearance, progression, windows
+from app.core.sap import academic, clearance, progression, repeat, windows
 from app.core.sap.common import need_remark, now
 from app.core.sap.sap_audit import audit
 from app.models.sap import (
@@ -84,9 +84,10 @@ async def stale_state_reason(db: AsyncSession, adm: SemesterAdmission, cur) -> O
     profile = await db.get(StudentProfile, adm.student_id)
     target = await db.get(ProgrammeTerm, adm.target_term_id)
     cur_term = await db.get(ProgrammeTerm, cur.term_id)
+    placement = await repeat.active_for_window(db, adm.student_id, adm.window_id) if w is not None else None       # a repeat student placed into this window
     if student is None or not student.is_active:
         return "The student account is no longer active; the admission needs manual review."
-    if profile is None or w is None or profile.programme_id != w.programme_id or profile.batch_id != w.batch_id:
+    if profile is None or w is None or profile.programme_id != w.programme_id or (profile.batch_id != w.batch_id and placement is None):
         return "The student's SAP profile no longer matches the admission window; the admission needs manual review."
     if student.program_id != w.programme_id:
         return "The student's AMS programme has changed since the application; the admission needs manual review."
@@ -94,9 +95,12 @@ async def stale_state_reason(db: AsyncSession, adm: SemesterAdmission, cur) -> O
         return "The target term does not belong to the student's programme structure; the admission needs manual review."
     if cur_term is None or cur_term.structure_id != profile.structure_id:
         return "The student's current term is not part of their programme structure; the admission needs manual review."
-    if target.sequence_no <= cur_term.sequence_no:
-        return ("The target term is not after the student's current term, so ordinary admission confirmation cannot apply "
-                "(it would move the student backwards or leave them in place); the admission needs manual review.")
+    if placement is not None:
+        if target.id != cur_term.id or placement.repeat_term_id != target.id:
+            return "The repeat placement is not for the term the student is repeating; the admission needs manual review."
+    elif not repeat.is_exact_next(cur_term, target):
+        return ("The target term is not the term immediately after the student's current term, so ordinary admission confirmation cannot apply "
+                "(it would skip a term, move the student backwards or leave them in place); the admission needs manual review.")
     return None
 
 
@@ -109,7 +113,7 @@ async def apply(db: AsyncSession, student: User, window_id) -> SemesterAdmission
     if not elig or elig.state != "eligible":
         raise HTTPException(403, "You have not been confirmed as eligible for this admission window.")
     profile = await db.get(StudentProfile, student.id)
-    if not profile or profile.batch_id != w.batch_id or profile.programme_id != w.programme_id or student.program_id != w.programme_id:
+    if not profile or not await repeat.in_window_cohort(db, profile, w) or profile.programme_id != w.programme_id or student.program_id != w.programme_id:
         raise HTTPException(409, "Your programme and batch do not match this admission window. Please contact the administrator.")
     target = await db.get(ProgrammeTerm, w.target_term_id)
     if target is None or target.structure_id != profile.structure_id:
@@ -117,8 +121,13 @@ async def apply(db: AsyncSession, student: User, window_id) -> SemesterAdmission
     cur = await progression.get_current(db, student.id)
     if cur is None:
         raise HTTPException(409, "You have no current academic position recorded yet.")
+    if await repeat.active_for_window(db, student.id, w.id) is None and not repeat.is_exact_next(await db.get(ProgrammeTerm, cur.term_id), target):
+        raise HTTPException(409, "This admission window is not for the semester immediately after your current one. Please contact the administrator.")
     if await db.scalar(select(SemesterAdmission.id).where(SemesterAdmission.student_id == student.id, SemesterAdmission.window_id == w.id)):
         raise HTTPException(409, "You have already applied in this admission window.")
+    ev = await academic.evaluate(db, student_id=student.id, window=w, stage="apply", actor=student)       # AMS academic standing (Master's / PhD): snapshot + gate
+    if not ev.allowed:
+        raise HTTPException(409, "Your academic standing does not allow you to apply for this admission. Please contact the Incharge Academic Cell.")
     adm = SemesterAdmission(student_id=student.id, window_id=w.id, target_term_id=w.target_term_id, calendar_id=w.calendar_id,
                             from_progression_id=cur.id, status="applied")
     db.add(adm)
@@ -159,10 +168,21 @@ async def confirm(db: AsyncSession, admin, admission_id) -> tuple[SemesterAdmiss
         await db.flush()
         audit(db, admin, "admission.needs_review", "admission", adm.id, new={"status": "needs_review"}, meta={"reason": reason})
         return adm, False, reason
+    w = await db.get(AdmissionWindow, adm.window_id)
+    ev = await academic.evaluate(db, student_id=adm.student_id, window=w, stage="confirm", actor=admin, admission=adm)       # the standing AS IT IS NOW (a result may have changed)
+    if not ev.allowed:
+        adm.status, adm.decision_remark = "needs_review", ev.message
+        await db.flush()
+        audit(db, admin, "admission.needs_review", "admission", adm.id, new={"status": "needs_review"}, meta={"reason": ev.message, "code": ev.code})
+        return adm, False, ev.message
+    placement = ev.placement if ev.basis == "repeat_placement" and ev.allowed and ev.placement is not None and ev.code is None else None
     new_prog = await progression.change_progression(
-        db, student_id=adm.student_id, term_id=adm.target_term_id, cause="admission", actor_id=admin.id, admission_id=adm.id)
+        db, student_id=adm.student_id, term_id=adm.target_term_id, cause="repeat_admission" if placement else "admission", actor_id=admin.id, admission_id=adm.id,
+        ams_semester_id=w.ams_semester_id)
     adm.completed_progression_id, adm.confirmed_by, adm.confirmed_at, adm.status, adm.decision_remark = new_prog.id, admin.id, now(), "completed", None
     await db.flush()
+    if placement is not None:
+        await repeat.mark_readmitted(db, placement, adm, w, admin)
     audit(db, admin, "admission.confirm", "admission", adm.id, new={"status": "completed", "progression_id": new_prog.id})
     student = await db.get(User, adm.student_id)
     if student and student.email:
@@ -219,8 +239,9 @@ async def reopen(db: AsyncSession, admin, admission_id, remark: Optional[str]) -
     first = await get(db, admission_id)
     await db.execute(select(FeeObligation.id).where(FeeObligation.admission_id == first.id).with_for_update())          # every obligation of the admission
     adm = await get(db, admission_id, lock=True)
-    if adm.status != "rejected":
-        raise HTTPException(409, f"Only a rejected admission can be reopened (status: {adm.status}).")
+    if adm.status not in ("rejected", "cancelled"):
+        raise HTTPException(409, f"Only a rejected or cancelled admission can be reopened (status: {adm.status}).")
+    previous_status = adm.status
     elig = (await db.execute(select(AdmissionEligibility).where(AdmissionEligibility.window_id == adm.window_id, AdmissionEligibility.student_id == adm.student_id))).scalar_one_or_none()
     if not elig or elig.state != "eligible":
         raise HTTPException(409, "The student is no longer confirmed as eligible for this window.")
@@ -249,12 +270,12 @@ async def reopen(db: AsyncSession, admin, admission_id, remark: Optional[str]) -
     if refunded_cycle:
         await obligations.issue_for_admission(db, admin, adm)                   # the FRESH obligation the student must pay
     new_status, _paid = await projected_status(db, adm)
-    db.add(AdmissionReopening(admission_id=adm.id, seq=seq, reopened_by=admin.id, remark=remark, previous_status="rejected", new_status=new_status,
+    db.add(AdmissionReopening(admission_id=adm.id, seq=seq, reopened_by=admin.id, remark=remark, previous_status=previous_status, new_status=new_status,
                               rejected_by=adm.rejected_by, rejected_at=adm.rejected_at, rejection_remark=adm.decision_remark))
     await db.flush()
     adm.status, adm.reopen_count = new_status, seq
     adm.rejected_by, adm.rejected_at, adm.decision_remark = None, None, None       # the rejection itself lives on in the reopening record + audit log
     await db.flush()
-    audit(db, admin, "admission.reopen", "admission", adm.id, old={"status": "rejected"}, new={"status": new_status, "reopen_count": seq, "new_payment_required": refunded_cycle},
+    audit(db, admin, "admission.reopen", "admission", adm.id, old={"status": previous_status}, new={"status": new_status, "reopen_count": seq, "new_payment_required": refunded_cycle},
           meta={"remark": remark, "finance_clearance_id": str(clearance.id) if clearance else None})
     return adm

@@ -92,6 +92,7 @@ from app.core.research_assignment import resolve_selected_external_examiner
 # Programme<->Department many-to-many redesign — single shared student-scope
 # resolvers (app/core/student_scope.py), re-exported under this file's
 # existing private names so every call site below is unchanged.
+from app.core.sap import ams_gate
 from app.core.student_scope import (
     resolve_student_scope as _resolve_student_scope,
     resolve_student_department_id as _student_department_id,
@@ -721,6 +722,8 @@ async def enroll(
     course = await db.get(Course, offering.course_id)
     if not course or not course_open_to_student_level(course.program_level, scope["level"]):
         raise HTTPException(403, "This course offering is not available to your program.")
+    # AMS-SAP integration: subsequent-semester registration needs a CONFIRMED SAP admission (Master's / PhD; fails closed; no-op while the gate is off).
+    await ams_gate.enforce(db, user, offering.semester_id)
 
     # Check capacity
     count_result = await db.execute(
@@ -859,6 +862,8 @@ async def register_courses(
         await db.execute(select(CourseRegistration.id).where(CourseRegistration.id == registration.id).with_for_update())
         registration = await db.get(CourseRegistration, registration.id)
         _ensure_registration_editable(registration)
+    # AMS-SAP integration: the same gate as POST /enrollment, checked for the whole request's semester before any per-course validation or write.
+    await ams_gate.enforce(db, user, body.semester_id)
 
     # Per-course eligibility, capacity, and duplicate-within-this-request
     # checks — validated before any row is written, mirroring the legacy
@@ -1054,6 +1059,13 @@ async def register_courses(
 
     await db.refresh(registration)
     return {"id": str(registration.id), "message": "Registration submitted.", "stage": registration.stage}
+
+
+@router.get("/sap-gate")
+async def sap_gate_status(db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.STUDENT))):
+    """What the student dashboard shows about SAP semester admission: `ok` (nothing to say), `info` (an admission is in progress) or `blocked` (registration for the next
+    semester is not possible; the message says why and, where applicable, to contact the Incharge Academic Cell). Read-only; the registration endpoints enforce the gate themselves."""
+    return await ams_gate.dashboard_status(db, user)
 
 
 @router.get("/my")
@@ -1365,6 +1377,7 @@ async def submit_registration_card(
         raise HTTPException(404, "Registration not found.")
     if r.stage not in _EDITABLE_STAGES:
         raise HTTPException(400, "This registration has already been submitted and cannot be modified.")
+    await ams_gate.enforce(db, user, r.semester_id)          # AMS-SAP integration (see POST /enrollment/register)
 
     items = (await db.execute(
         select(StudentEnrollment).where(

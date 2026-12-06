@@ -140,6 +140,14 @@ def run():
         check("the dashboard figures are for the SAP Administrator only (Finance 403, unauthenticated refused)",
               api("GET", "/sap/admin/dashboard", fin_tok).status_code == 403 and api("GET", "/sap/admin/dashboard").status_code in (401, 403))
         check("administrator navigation links the Finance requests and Refunds queues", all(admin.get_by_role("link", name=n, exact=True).count() >= 1 for n in ("Finance requests", "Refunds")))
+        # ── AMS-SAP academic progression screens (additive) ──
+        check("administrator navigation links Repeat students", admin.get_by_role("link", name="Repeat students", exact=True).count() >= 1)
+        n_err = len(errs)
+        admin.goto(f"{FE}/sap/admin/repeat-students"); admin.wait_for_selector("text=Identified students", timeout=20000)
+        check("the repeat-students page shows both cards with empty states and no page errors",
+              admin.get_by_text("Identified students", exact=False).count() >= 1 and admin.get_by_text("Placements", exact=True).count() >= 1 and len(errs) == n_err)
+        admin.goto(f"{FE}/sap/admin/students"); admin.get_by_role("tab", name="AMS semester mapping").click(); admin.wait_for_selector("[data-testid=mapping-readiness]", timeout=20000)
+        check("the students page shows the AMS semester mapping section with its readiness banner", admin.get_by_text("AMS semester mapping", exact=False).count() >= 1 and admin.locator("[data-testid=mapping-readiness]").count() == 1)
 
         # ── manual expiry with Finance confirmation ──────────────────────────────────────────────────────────────────
         admin.goto(f"{FE}/sap/admin/payments?open={pay_a}"); admin.wait_for_selector("text=Ask Finance to confirm expiry", timeout=20000)
