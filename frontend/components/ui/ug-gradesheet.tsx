@@ -33,9 +33,14 @@ export function UgMarksGrid({ d, sheetId, onSaved, onDirty }: { d: GradesheetDet
   const set = (sid: string, code: string, v: string) => { setMarks((p) => ({ ...p, [sid]: { ...p[sid], [code]: v } })); setDirty(true); onDirty(true); };
 
   const save = useMutation({
-    mutationFn: () => canCoe
-      ? api.put(`/ug/gradesheets/${sheetId}/theory-marks`, { entries: d.entries.map((e) => ({ student_id: e.student_id, th1: parseNum(marks[e.student_id].th1), th2: parseNum(marks[e.student_id].th2) })) })
-      : api.put(`/grading/sheets/${sheetId}/entries`, { entries: d.entries.map((e) => ({ student_id: e.student_id, component_marks: Object.fromEntries(T_CODES.map((c) => [c, parseNum(marks[e.student_id][c])])) })) }),
+    // one request, URL and body chosen first: two different api.put calls in a ternary give incompatible AxiosResponse types for useMutation
+    mutationFn: () => {
+      const url = canCoe ? `/ug/gradesheets/${sheetId}/theory-marks` : `/grading/sheets/${sheetId}/entries`;
+      const entries: Record<string, unknown>[] = d.entries.map((e) => canCoe
+        ? { student_id: e.student_id, th1: parseNum(marks[e.student_id].th1), th2: parseNum(marks[e.student_id].th2) }
+        : { student_id: e.student_id, component_marks: Object.fromEntries(T_CODES.map((c) => [c, parseNum(marks[e.student_id][c])])) });
+      return api.put(url, { entries });
+    },
     onSuccess: () => { toast.success(canCoe ? "Theory marks saved." : "Gradesheet saved."); setDirty(false); onDirty(false); onSaved(); },
     onError: (e) => toast.error(apiErrorMessage(e, "Could not save the marks.")),
   });
