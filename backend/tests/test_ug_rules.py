@@ -98,8 +98,22 @@ def t_whole_year_repeat_starts_a_fresh_chain_in_the_next_academic_year():
     assert again["outcome"] == "pass" and all(v["cal"] == 2 for v in again["chain"].values()), "every course comes from the repeated year; the failed year stays history"
     partial = R.evaluate_year(1, y1 + [a(2, "a", "pass")])
     assert partial["chain"].keys() == {"a"}, "a fresh chain: only what the repeat year has so far"
+    assert partial["outcome"] == "withheld" and not partial["progression_allowed"] and sorted(o["course_id"] for o in partial["obligations"]) == list("bcde"), "the other courses are still to be repeated"
+    assert R.enrolment_scope(partial) == set("bcde")
     assert R.enrolment_scope(R.evaluate_year(1, [])) == "all" and R.evaluate_year(1, [])["outcome"] == "none" and R.evaluate_year(1, [])["progression_allowed"]
     assert R.enrolment_scope(R.evaluate_year(1, [a(1, "x", "pass")])) == set(), "a student who passed the year owes nothing to the next batch"
+
+
+def t_mixed_p_f_passed_supplementaries_clear_only_the_f_courses():
+    first = [a(1, "p", "P"), a(1, "f1", "F"), a(1, "f2", "F"), a(1, "f3", "F")]
+    cleared = R.evaluate_year(1, first + [a(1, c, "pass", "revised") for c in ("f1", "f2", "f3")])
+    assert cleared["outcome"] == "withheld" and cleared["f_count"] == 0 and [(o["kind"], o["course_id"]) for o in cleared["obligations"]] == [("repeat_course", "p")] and not cleared["progression_allowed"]
+    assert {c: v["status"] for c, v in cleared["chain"].items()} == {"p": "P", "f1": "pass", "f2": "pass", "f3": "pass"}, "the F is gone from the current result"
+    failed = R.evaluate_year(1, first + [a(1, "f1", "pass", "revised"), a(1, "f2", "pass", "revised"), a(1, "f3", "F", "revised")])
+    assert failed["outcome"] == "repeat_year" and R.enrolment_scope(failed) == "all"
+    done = R.evaluate_year(1, first + [a(1, c, "pass", "revised") for c in ("f1", "f2", "f3")] + [a(2, "p", "pass")])
+    assert done["outcome"] == "pass" and done["progression_allowed"] and done["obligations"] == [], "repeating the P course clears it"
+    assert R.enrolment_scope(cleared) == {"p"}, "the next batch gets ONLY the P course"
 
 
 def t_the_latest_approved_result_controls_but_nothing_is_lost():
@@ -131,6 +145,7 @@ TESTS = [
     ("the confirmed mixed P / F case (1st year: P + 3 F)", t_the_confirmed_mixed_p_f_case),
     ("P repeat with the next batch clears only that course; history kept", t_p_repeat_with_the_next_batch_clears_only_that_course_and_keeps_history),
     ("whole-year repeat starts a fresh chain; passed year owes nothing", t_whole_year_repeat_starts_a_fresh_chain_in_the_next_academic_year),
+    ("mixed P + F: passed supplementaries clear only the F courses; a failed one repeats the year; repeating P clears P", t_mixed_p_f_passed_supplementaries_clear_only_the_f_courses),
     ("the latest approved result controls; nothing is lost", t_the_latest_approved_result_controls_but_nothing_is_lost),
     ("year GPA is credit-weighted; CGPA is the simple average (3 dp truncated display)", t_year_gpa_is_credit_weighted_and_cgpa_is_a_simple_average),
 ]

@@ -53,13 +53,23 @@ def evaluate_year(year: int, attempts: list) -> dict:
     of a later academic year (the P repeats) replace the earlier attempt of the same course."""
     if not attempts:
         return {"outcome": "none", "chain": {}, "f_count": 0, "f_limit": f_limit(year), "obligations": [], "progression_allowed": True}
-    chain, fresh, verdict = {}, True, None
+    chain, fresh, verdict, required = {}, True, None, set()
     for cal in sorted({a["cal"] for a in attempts}):
         latest = {}
         for a in sorted((a for a in attempts if a["cal"] == cal), key=lambda a: a["finalized"]):
             latest[a["course_id"]] = a
         chain = dict(latest) if fresh else {**chain, **latest}
         verdict = _judge(chain, year)
+        if required and not verdict["repeat_year"]:
+            # A whole-year repeat means EVERY course of the year is done again: a repeated course that passed must not make the year look cleared while the others are still to be repeated.
+            for c in sorted(required - set(chain), key=str):
+                verdict["obligations"].append({"kind": "repeat_course", "course_id": c, "reason": "repeated professional year: course not yet repeated"})
+            if verdict["obligations"]:
+                verdict["outcome"] = "withheld"
+        if verdict["repeat_year"]:
+            required = required | set(chain)
+        elif not required - set(chain):
+            required = set()
         fresh = verdict["repeat_year"]
     return {**verdict, "chain": chain, "progression_allowed": verdict["outcome"] == "pass"}
 
