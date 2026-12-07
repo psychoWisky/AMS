@@ -5,6 +5,7 @@ import { GraduationCap, Loader2, Search } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/services/api";
 import { UG_YEAR_LABELS } from "@/lib/ug";
+import { UgProgressModal } from "@/components/ui/ug-progress";
 
 // UG Professional Year: an administrator explicitly assigns each UG student's current professional year (1st–4th; the 4th includes the
 // additional six months). Assigning a year auto-enrols the student into the published UG offerings of that year (idempotent, never removes).
@@ -25,6 +26,7 @@ export default function UgStudentsPage() {
   const [bulkYear, setBulkYear] = useState("1");
   const [remark, setRemark] = useState("");
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
+  const [progressFor, setProgressFor] = useState<UgStudent | null>(null);
 
   const { data: programmes = [] } = useQuery<Programme[]>({ queryKey: ["ug-programmes"], queryFn: async () => (await api.get("/ug/programmes")).data });
   const { data: students = [], isLoading, isError } = useQuery<UgStudent[]>({
@@ -114,7 +116,7 @@ export default function UgStudentsPage() {
             <table className="w-full text-sm">
               <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10"><tr>
                 <th className={th}><input type="checkbox" checked={allSelected} onChange={toggleAll} aria-label="Select all" /></th>
-                {["Student", "Roll No", "Programme", "Professional year", "Change"].map((h) => <th key={h} className={th}>{h}</th>)}
+                {["Student", "Roll No", "Programme", "Professional year", "Change", "Progress"].map((h) => <th key={h} className={th}>{h}</th>)}
               </tr></thead>
               <tbody>
                 {rows.map((s, i) => (
@@ -130,12 +132,14 @@ export default function UgStudentsPage() {
                         {YEARS.map((y) => <option key={y} value={y}>{UG_YEAR_LABELS[y]}</option>)}
                       </select>
                     </td>
+                    <td className="px-4 py-3">{s.professional_year && <button onClick={() => setProgressFor(s)} className="px-3 py-1.5 text-sm font-semibold text-[#0D6E6E] border border-[#0D6E6E] rounded-lg hover:bg-[#E6F4F4]">View</button>}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           )}
       </div>
+      {progressFor && <UgProgressModal studentId={progressFor.id} name={progressFor.name} onClose={() => setProgressFor(null)} />}
     </div>
   );
 }

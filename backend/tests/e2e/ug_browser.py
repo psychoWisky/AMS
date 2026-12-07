@@ -76,7 +76,7 @@ def run():
         coe.wait_for_selector("text=UG professional-year result", timeout=20000)
         coe.wait_for_selector("[role=dialog] table", timeout=20000)
         modal = coe.locator("[role=dialog]").inner_text()
-        check("the detail shows /20 /40 /40 /60 /100 figures and the independent pass flags, no grade letters", all(x in modal for x in ("Internal /20", "Theory /60", "Practical ≥20")) and "Grade" not in modal, modal[:400])
+        check("the detail shows /20 /40 /40 /60 /100 figures and the independent pass flags, no grade letters", all(x in modal for x in ("Internal /20", "Theory /60", "Practical pass", "Grade point")) and "Grade point" in modal and "Grade " not in modal.replace("Grade point", ""), modal[:400])
         coe.get_by_label("Close").click()
         for n in ("s1_name", "s2_name"):
             coe.get_by_label(f"Select {D[n]}").check()

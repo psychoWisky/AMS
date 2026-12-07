@@ -10,10 +10,14 @@ Confirmed AVFU structure of ONE UG course (total 100):
 The two pass conditions are INDEPENDENT and both are mandatory: a high aggregate never compensates a missed threshold.
 
 Arithmetic is exact: every conversion is a rational number (`Fraction`), so a pass decision is never taken on a rounded value (e.g. 29.999999999 never becomes 30).
-Rounding is isolated here: stored figures are rounded to 6 decimal places and shown to 2 (`display2`) - AVFU has not confirmed any rounding policy.
-There is NO letter grade, grade point, GPA or F rule for UG.
+Stored figures are rounded to 6 decimal places and shown to 3 (`display3`, e.g. 40/60 practical -> 13.333 / 20); a pass decision never uses a rounded value.
+
+Numerical grading (confirmed by AVFU, same approach as PG/PhD): percentage = total / 100 x 100 rounded half-up to 2 dp; grade point = percentage / 10 truncated to 3 dp.
+A course that is F (failed, or absent without authorisation) has grade point 0 - never a positive one. P (attendance), F and AB are outcome STATUSES, not letter grades:
+UG never has an alphabetical grade (O, A+, A ...).
 """
-from decimal import ROUND_HALF_UP, Decimal
+import math
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from typing import Mapping, Optional
 
@@ -38,6 +42,12 @@ THEORY_MAX, PRACTICAL_MAX, COURSE_MAX = 60, 40, 100
 
 _6 = Decimal("0.000001")
 _2 = Decimal("0.01")
+_3 = Decimal("0.001")
+
+ATTENDANCE_P_MAX = Decimal("60")         # attendance of 60% or BELOW = P (more than 60% is fine)
+STATUSES = ("pass", "F", "P", "AB")
+# Prescribed converted maximum of ONE component (the CoE conversion facility never changes these; it only shows / previews the same conversion).
+CONVERTED_MAX = {"it1": Decimal(10), "it2": Decimal(10), "it3": Decimal(10), "pr1": Decimal(20), "pr2": Decimal(20), "th1": Decimal(20), "th2": Decimal(20)}
 
 
 def component_specs(practical_max: Decimal = DEFAULT_PRACTICAL_RAW_MAX) -> list[dict]:
@@ -65,8 +75,74 @@ def display2(v) -> Optional[str]:
     return None if v is None else str(Decimal(str(v)).quantize(_2, rounding=ROUND_HALF_UP))
 
 
-def compute_course(marks: Mapping[str, object], practical_max: Optional[Mapping[str, object]] = None) -> dict:
-    """`marks`: code -> raw mark (None / missing = not entered). `practical_max`: code -> raw maximum of pr1 / pr2 (default 20).
+def display3(v) -> Optional[str]:
+    """Three-decimal display of a converted figure (half up): 13.3333 -> 13.333. Display only - never used for a pass decision."""
+    return None if v is None else str(Decimal(str(v)).quantize(_3, rounding=ROUND_HALF_UP))
+
+
+def percent_of(total: Fraction) -> Decimal:
+    """Percentage of a course total out of 100, rounded half-up to 2 dp from the EXACT value."""
+    return (Decimal(math.floor(total * 100 + Fraction(1, 2))) / 100).quantize(_2)
+
+
+def grade_point_of(percent: Decimal) -> Decimal:
+    """Grade point = percentage / 10 truncated to 3 dp (86.67 -> 8.667)."""
+    return (percent / Decimal(10)).quantize(_3, rounding=ROUND_DOWN)
+
+
+def convert(raw, raw_max, code: str) -> Decimal:
+    """CoE conversion: a raw mark out of `raw_max` -> the PRESCRIBED converted maximum of this component (it1-3: 10, pr1/pr2: 20, th1/th2: 20), 3 dp half-up. 40/60 practical -> 13.333."""
+    r, m = _frac(raw), _frac(raw_max)
+    if code not in CONVERTED_MAX:
+        raise ValueError("Unknown UG component.")
+    if r is None or m is None or m <= 0 or r < 0 or r > m:
+        raise ValueError("The raw mark must be between 0 and the raw maximum, and the maximum must be above zero.")
+    return _q3(r * Fraction(CONVERTED_MAX[code]) / m)
+
+
+def _q3(x: Fraction) -> Decimal:
+    return (Decimal(x.numerator) / Decimal(x.denominator)).quantize(_3, rounding=ROUND_HALF_UP)
+
+
+# POLICY - PENDING AVFU CONFIRMATION. What happens when the attendance is 60% or below (P) AND the student was also absent from an examination (authorised = AB, unauthorised = F)
+# is NOT decided. This is the ONE place it is decided: None = unresolved (the entry has no outcome, cannot be submitted and cannot be saved in that combination; ordinary P, AB and
+# F entries are unaffected). When AVFU decides, set it to "P" (the attendance obligation wins) or "absence" (the absence outcome AB / F wins) - nothing else needs to change.
+P_ABSENCE_PRECEDENCE: Optional[str] = None
+
+
+def below_attendance_bar(attendance) -> bool:
+    a = _frac(attendance)
+    return a is not None and a <= Fraction(ATTENDANCE_P_MAX)
+
+
+def p_absence_conflict(attendance, is_absent: bool) -> bool:
+    """True while an entry is in the undecided overlap (attendance 60% or below AND absent) and no precedence has been confirmed."""
+    return P_ABSENCE_PRECEDENCE is None and bool(is_absent) and below_attendance_bar(attendance)
+
+
+def entry_status(attendance, is_absent: bool, absent_type: Optional[str], course_pass: Optional[bool]) -> str:
+    """The outcome of one student in one course attempt: 'P' (attendance 60% or below - a separate obligation, never F), 'AB' (authorised absence), 'F' (unauthorised
+    absence, or failed on the marks) or 'pass'; 'pending' while it can not be decided yet - including the P-and-absent overlap until AVFU confirms the precedence
+    (`P_ABSENCE_PRECEDENCE`)."""
+    low = below_attendance_bar(attendance)
+    if low and is_absent:
+        if P_ABSENCE_PRECEDENCE is None:
+            return "pending"
+        if P_ABSENCE_PRECEDENCE == "P":
+            return "P"
+    elif low:
+        return "P"
+    if is_absent:
+        return "AB" if absent_type == "authorized" else "F"
+    if course_pass is None:
+        return "pending"
+    return "pass" if course_pass else "F"
+
+
+def compute_course(marks: Mapping[str, object], practical_max: Optional[Mapping[str, object]] = None, practical_pass=None) -> dict:
+    """`marks`: code -> raw mark (None / missing = not entered). `practical_max`: code -> raw maximum of pr1 / pr2 (default 20). `practical_pass`: the raw pass mark of a practical
+    examination chosen by the gradesheet's teacher (same scale as its maximum); the practical passes when the converted total reaches the same proportion of 40
+    (default: half the maximum = 20 / 40).
     Returns the converted figures as Decimals plus the completeness / pass flags. A part that can not be computed yet is None; `course_pass` is None until every
     one of the seven marks is present."""
     pmax = {c: _frac((practical_max or {}).get(c)) or Fraction(DEFAULT_PRACTICAL_RAW_MAX) for c in PRACTICAL_CODES}
@@ -86,11 +162,14 @@ def compute_course(marks: Mapping[str, object], practical_max: Optional[Mapping[
 
     theory = internal + papers if internal is not None and papers is not None else None
     total = theory + practical if theory is not None and practical is not None else None
+    p_threshold = PRACTICAL_PASS if practical_pass is None else Fraction(PRACTICAL_MAX) * _frac(practical_pass) / pmax["pr1"]
     theory_pass = None if theory is None else theory >= THEORY_PASS
-    practical_pass = None if practical is None else practical >= PRACTICAL_PASS
+    practical_pass = None if practical is None else practical >= p_threshold
     course_pass = None if total is None else bool(theory_pass and practical_pass)
     d = lambda x: None if x is None else q6(x)   # noqa: E731
+    percent = None if total is None else percent_of(total)
     return {
+        "percent": percent, "grade_point": None if percent is None else grade_point_of(percent),
         "internal_20": d(internal), "practical_40": d(practical), "theory_papers_40": d(papers), "theory_60": d(theory), "total_100": d(total),
         "internal_complete": internal_ok, "practical_complete": practical_ok, "theory_papers_complete": theory_ok,
         "practical_pass": practical_pass, "theory_pass": theory_pass, "course_pass": course_pass,

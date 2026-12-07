@@ -5,19 +5,24 @@ import { ClipboardCheck, Eye, Loader2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/services/api";
 
-// UG Results (Controller of Examination): compile each student's professional-year result from the finalised UG gradesheets, then publish.
-// A student who fails ANY course is "Withheld". Theory ≥ 30/60 and practical ≥ 20/40 are both mandatory; there are no grades or grade points.
+// UG Results (Controller of Examination): compile each student's professional-year result from the LATEST approved UG gradesheet of each course (new, revised or make-up),
+// then publish. Numerical marks and grade points only (never an alphabetical grade). Outcomes: Pass (every course passed, with the year GPA), Withheld (a P / F / AB is still
+// to be cleared: a P course is repeated with the next batch, an F within the limit gets a supplementary examination, an AB a make-up) or Repeat the professional year
+// (F limit exceeded - 3 in the 1st year, 2 later - or a supplementary examination failed).
 
 interface Group { calendar_id: string; academic_year: string; program_id: string; program: string; professional_year: number; professional_year_label: string; offerings: number }
-interface StudentRow { student_id: string; name: string; roll_no: string | null; courses_total: number; courses_finalized: number; pending_courses: string[] | number; ready: boolean; failed_courses: number | string[] | null; result: { id: string; status: string; outcome: string; version: number } | null }
-interface CourseLine { course_number: string; course_title: string; internal_20: string | null; practical_40: string | null; theory_papers_40: string | null; theory_60: string | null; total_100: string | null; practical_pass: boolean; theory_pass: boolean; course_pass: boolean }
-interface Detail { id: string; student_name: string; student_roll: string | null; program: string | null; academic_year: string | null; professional_year_label: string; status: string; version: number; outcome: string; compiled_at: string | null; published_at: string | null; courses: CourseLine[] }
+interface StudentRow { student_id: string; name: string; roll_no: string | null; courses_total: number; courses_finalized: number; pending_courses: string[] | number; ready: boolean; failed_courses: number | string[] | null; p_courses: number | null; ab_courses: number | null; preview_outcome: string | null; result: { id: string; status: string; outcome: string; version: number; gpa: string | null } | null }
+interface CourseLine { course_number: string; course_title: string; status: string; internal_20: string | null; practical_40: string | null; theory_papers_40: string | null; theory_60: string | null; total_100: string | null; percent: string | null; grade_point: string | null; credits: number | null; practical_pass: boolean | null; theory_pass: boolean | null; course_pass: boolean | null; attempt_no: number; attempt_kind: string; academic_year: string | null }
+interface Detail { id: string; student_name: string; student_roll: string | null; program: string | null; academic_year: string | null; professional_year_label: string; status: string; version: number; outcome: string; gpa: string | null; cgpa: string | null; compiled_at: string | null; published_at: string | null; courses: CourseLine[]; owed: { label: string; course_number: string | null }[]; versions: { version: number; outcome: string; status: string; gpa: string | null; courses: { course_number: string; status: string }[] }[] }
 
 const errText = (e: unknown) => (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? "The request failed.";
 const count = (v: number | string[] | null) => (v == null ? 0 : Array.isArray(v) ? v.length : v);
 const key = (g: Group) => `${g.calendar_id}|${g.program_id}|${g.professional_year}`;
-const PF = ({ ok }: { ok: boolean }) => <span className={ok ? "text-green-700 font-semibold" : "text-red-600 font-semibold"}>{ok ? "Pass" : "Fail"}</span>;
-const outcomeLabel = (o: string) => (o === "withheld" ? "Withheld" : "Pass");
+const PF = ({ ok }: { ok: boolean | null }) => ok == null ? <span className="text-gray-400">—</span> : <span className={ok ? "text-green-700 font-semibold" : "text-red-600 font-semibold"}>{ok ? "Pass" : "Fail"}</span>;
+const OUTCOME_LABEL: Record<string, string> = { pass: "Pass", withheld: "Withheld", repeat_year: "Repeat the professional year" };
+const outcomeLabel = (o: string) => OUTCOME_LABEL[o] ?? o;
+const outcomeColour = (o: string) => (o === "pass" ? "text-green-700" : "text-red-600");
+const STATUS_TEXT: Record<string, string> = { pass: "Pass", F: "F", P: "P (attendance)", AB: "AB (absent, authorised)" };
 
 function DetailModal({ id, onClose }: { id: string; onClose: () => void }) {
   const { data: d, isLoading } = useQuery<Detail>({ queryKey: ["ug-result", id], queryFn: async () => (await api.get(`/ug/results/${id}`)).data });
@@ -32,22 +37,25 @@ function DetailModal({ id, onClose }: { id: string; onClose: () => void }) {
         {isLoading || !d ? <div className="py-10 text-center text-gray-600"><Loader2 className="animate-spin inline mr-2" />Loading…</div> : (
           <>
             <p className="text-gray-800">{d.student_name} · {d.student_roll ?? "—"} · {d.program ?? "—"} · {d.professional_year_label} · {d.academic_year ?? "—"}</p>
-            <p className="mt-1 mb-4 text-sm text-gray-700">Status: <b>{d.status}</b> (v{d.version}) · Overall: <b className={d.outcome === "withheld" ? "text-red-600" : "text-green-700"}>{outcomeLabel(d.outcome)}</b></p>
+            <p className="mt-1 mb-4 text-sm text-gray-700">Status: <b>{d.status}</b> (v{d.version}) · Overall: <b className={outcomeColour(d.outcome)}>{outcomeLabel(d.outcome)}</b>{d.gpa && <> · GPA <b>{d.gpa}</b></>}{d.cgpa && <> · CGPA <b>{d.cgpa}</b></>}</p>
+            {d.owed.length > 0 && <ul className="mb-3 text-sm text-amber-800 list-disc ml-5">{d.owed.map((o, i) => <li key={i}>{o.label}{o.course_number ? ` — ${o.course_number}` : ""}</li>)}</ul>}
             <table className="w-full text-sm border border-gray-200">
               <thead className="bg-gray-50"><tr>
-                {["Course", "Internal /20", "Practical /40", "Theory papers /40", "Theory /60", "Total /100", "Theory ≥30", "Practical ≥20", "Course"].map((h) => <th key={h} className={th}>{h}</th>)}
+                {["Course", "Internal /20", "Practical /40", "Theory papers /40", "Theory /60", "Total /100", "Percent", "Grade point", "Credits", "Theory ≥30", "Practical pass", "Outcome"].map((h) => <th key={h} className={th}>{h}</th>)}
               </tr></thead>
               <tbody>
                 {d.courses.map((c) => (
                   <tr key={c.course_number} className="border-t border-gray-100">
-                    <td className="px-3 py-2">{c.course_number}<span className="block text-xs text-gray-500">{c.course_title}</span></td>
+                    <td className="px-3 py-2">{c.course_number}<span className="block text-xs text-gray-500">{c.course_title} · {c.academic_year ?? "—"}{c.attempt_no > 1 ? ` · attempt ${c.attempt_no}` : ""}{c.attempt_kind !== "new" ? ` · ${c.attempt_kind === "revised" ? "supplementary" : "make-up"}` : ""}</span></td>
                     <td className="px-3 py-2">{c.internal_20 ?? "—"}</td><td className="px-3 py-2">{c.practical_40 ?? "—"}</td><td className="px-3 py-2">{c.theory_papers_40 ?? "—"}</td>
                     <td className="px-3 py-2">{c.theory_60 ?? "—"}</td><td className="px-3 py-2 font-semibold">{c.total_100 ?? "—"}</td>
-                    <td className="px-3 py-2"><PF ok={c.theory_pass} /></td><td className="px-3 py-2"><PF ok={c.practical_pass} /></td><td className="px-3 py-2"><PF ok={c.course_pass} /></td>
+                    <td className="px-3 py-2">{c.percent ?? "—"}</td><td className="px-3 py-2 font-semibold">{c.grade_point ?? "—"}</td><td className="px-3 py-2">{c.credits ?? "—"}</td>
+                    <td className="px-3 py-2"><PF ok={c.theory_pass} /></td><td className="px-3 py-2"><PF ok={c.practical_pass} /></td><td className={`px-3 py-2 font-semibold ${c.status === "pass" ? "text-green-700" : "text-red-600"}`}>{STATUS_TEXT[c.status] ?? c.status}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            {d.versions.length > 0 && <p className="mt-3 text-sm text-gray-700">Earlier versions kept: {d.versions.map((v) => `v${v.version} (${outcomeLabel(v.outcome)}, ${v.status})`).join(" · ")}</p>}
           </>
         )}
       </div>
@@ -99,7 +107,7 @@ export default function UgResultsPage() {
     <div className="p-6 w-full">
       <div className="mb-6">
         <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><ClipboardCheck size={24} className="text-[#0D6E6E]" />UG Results</h1>
-        <p className="text-gray-700 text-base mt-1">Compile and publish professional-year results. Theory ≥ 30/60 and practical ≥ 20/40 are each mandatory; failing any course withholds the year’s result.</p>
+        <p className="text-gray-700 text-base mt-1">Compile and publish professional-year results from the latest approved gradesheet of each course. Theory ≥ 30/60 and the practical pass mark are each mandatory. The year GPA is calculated once every course is passed; anything still owed (P, F, AB) withholds it.</p>
       </div>
       <div className="flex flex-wrap gap-3 mb-4 items-center">
         <select value={sel} onChange={(e) => { setSel(e.target.value); setPicked(new Set()); setErrors({}); }} className="border border-gray-200 rounded-xl px-3 py-2.5 text-base" aria-label="Professional year group">
@@ -117,7 +125,7 @@ export default function UgResultsPage() {
             <table className="w-full text-sm">
               <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10"><tr>
                 <th className={th}><input type="checkbox" aria-label="Select all" checked={picked.size === students.length} onChange={() => setPicked(picked.size === students.length ? new Set() : new Set(students.map((s) => s.student_id)))} /></th>
-                {["Student", "Roll No", "Courses finalised", "Ready", "Failed courses", "Result", "Status", ""].map((h) => <th key={h} className={th}>{h}</th>)}
+                {["Student", "Roll No", "Courses finalised", "Ready", "F / P / AB", "Result", "GPA", "Status", ""].map((h) => <th key={h} className={th}>{h}</th>)}
               </tr></thead>
               <tbody>
                 {students.map((s, i) => (
@@ -126,8 +134,9 @@ export default function UgResultsPage() {
                     <td className="px-4 py-3">{s.name}{errors[s.student_id] && <span className="block text-xs text-red-600">{errors[s.student_id]}</span>}</td>
                     <td className="px-4 py-3">{s.courses_finalized} / {s.courses_total}{count(s.pending_courses) > 0 && <span className="block text-xs text-amber-700">{count(s.pending_courses)} pending</span>}</td>
                     <td className="px-4 py-3">{s.ready ? "Yes" : "No"}</td>
-                    <td className="px-4 py-3">{s.ready ? count(s.failed_courses) : "—"}</td>
-                    <td className="px-4 py-3">{s.result ? <b className={s.result.outcome === "withheld" ? "text-red-600" : "text-green-700"}>{outcomeLabel(s.result.outcome)}</b> : "—"}</td>
+                    <td className="px-4 py-3">{s.ready ? `${count(s.failed_courses)} / ${s.p_courses ?? 0} / ${s.ab_courses ?? 0}` : "—"}{s.ready && s.preview_outcome && !s.result && <span className="block text-xs text-gray-600">would be: {outcomeLabel(s.preview_outcome)}</span>}</td>
+                    <td className="px-4 py-3">{s.result ? <b className={outcomeColour(s.result.outcome)}>{outcomeLabel(s.result.outcome)}</b> : "—"}</td>
+                    <td className="px-4 py-3">{s.result?.gpa ?? "—"}</td>
                     <td className="px-4 py-3">{s.result ? `${s.result.status} (v${s.result.version})` : "Not compiled"}</td>
                     <td className="px-4 py-3">{s.result && <button onClick={() => setOpenId(s.result!.id)} className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-semibold text-[#0D6E6E] border border-[#0D6E6E] rounded-lg hover:bg-[#E6F4F4]"><Eye size={13} /> View</button>}</td>
                   </tr>

@@ -37,9 +37,11 @@ export interface EntryRow {
   theory_total: number | null; practical_total: number | null; grand_total: number | null; marks_percent: number | null;
   grade_letter: string | null; grade_points: number | null; complete: boolean;
   attendance_percent: number | null; attendance_band: "red" | "yellow" | "green" | null;
-  is_absent: boolean; absent_type?: "authorized" | "unauthorized" | null; remark: string | null;
-  // UG gradesheet only: server-calculated figures (display strings, 2 dp) and the independent pass flags. Never a grade letter / points / percentage.
-  ug?: { internal_20: string | null; practical_40: string | null; theory_papers_40: string | null; theory_60: string | null; total_100: string | null;
+  is_absent: boolean; absent_type?: "authorized" | "unauthorized" | null; remark: string | null; carried_components?: string[];
+  // UG gradesheet only: server-calculated figures (display strings: converted marks 3 dp, percentage 2 dp, grade point 3 dp), the independent pass flags and the outcome
+  // status (pass / F / P = attendance 60% or below / AB = authorised absence / pending). Never an alphabetical grade.
+  ug?: { internal_20: string | null; practical_40: string | null; theory_papers_40: string | null; theory_60: string | null; total_100: string | null; percent: string | null; grade_point: string | null;
+         status: "pass" | "F" | "P" | "AB" | "pending";
          internal_complete: boolean; practical_complete: boolean; theory_papers_complete: boolean; practical_pass: boolean | null; theory_pass: boolean | null; course_pass: boolean | null };
 }
 export interface Signatory {
@@ -56,7 +58,7 @@ export interface GradesheetDetail {
   created_at: string | null; submitted_at: string | null; finalized_at: string | null;
   grading_mode?: "su" | "marks";
   scheme?: "standard" | "ug";
-  ug?: { professional_year: number | null; teacher_codes: string[]; theory_codes: string[]; practical_max: Record<string, number | null> } | null;
+  ug?: { professional_year: number | null; teacher_codes: string[]; theory_codes: string[]; practical_max: Record<string, number | null>; practical_pass_marks: number | null; converted_max: Record<string, number> } | null;
   course: { college: string | null; degree: string | null; department: string | null; course_number: string; course_title: string; credit: string; credit_type: string; semester: string | null; session: string | null };
   students: { total: number; male: number; female: number };
   structure: { total_theory_marks: number; theory_pass_marks: number; total_practical_marks: number; practical_pass_marks: number; components: ComponentDef[] };

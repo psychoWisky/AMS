@@ -142,7 +142,7 @@ class GradeEntry(Base):
 
     sheet: Mapped["GradeSheet"]     = relationship("GradeSheet", back_populates="entries")
     student: Mapped["User"]         = relationship("User", foreign_keys=[student_id])
-    marks: Mapped[list["GradeEntryMark"]] = relationship("GradeEntryMark", back_populates="entry", cascade="all, delete-orphan")
+    marks: Mapped[list["GradeEntryMark"]] = relationship("GradeEntryMark", back_populates="entry", cascade="all, delete-orphan", foreign_keys="GradeEntryMark.entry_id")
 
 
 class GradeEntryMark(Base):
@@ -152,10 +152,13 @@ class GradeEntryMark(Base):
     entry_id: Mapped[uuid.UUID]    = mapped_column(UUID(as_uuid=True), ForeignKey("ams_grade_entries.id", ondelete="CASCADE"), index=True)
     component_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_gradesheet_components.id", ondelete="CASCADE"))
     marks: Mapped[Decimal | None]  = mapped_column(Numeric(6, 2))
+    # UG supplementary / make-up gradesheets repeat only the failed or missed components: the marks of every other component are COPIED here from the earlier approved attempt and
+    # this points at the entry where that mark was actually earned (NULL = a mark entered on this sheet's own attempt). The original entry and its approvals are never touched.
+    carried_from_entry_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_grade_entries.id", ondelete="SET NULL"))
 
     __table_args__ = (UniqueConstraint("entry_id", "component_id", name="uq_grade_entry_mark"),)
 
-    entry: Mapped["GradeEntry"] = relationship("GradeEntry", back_populates="marks")
+    entry: Mapped["GradeEntry"] = relationship("GradeEntry", back_populates="marks", foreign_keys=[entry_id])
     component: Mapped["GradesheetComponent"] = relationship("GradesheetComponent")
 
 

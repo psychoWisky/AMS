@@ -16,7 +16,7 @@ from sqlalchemy.orm import selectinload
 from app.api.v1.endpoints import grading as g
 from app.api.v1.endpoints.courses import _authorize_department_manage
 from app.core import gradesheet_flow as flow
-from app.core import ug, ug_calc
+from app.core import ug, ug_calc, ug_rules
 from app.core.dependencies import get_current_user, require_roles, student_user_clause
 from app.core.student_scope import INCHARGE_SCOPE_ROLES, incharge_can_access_program, incharge_scope_clause, incharge_scopes_held
 from app.core.ug_visibility import student_view_policy
@@ -25,7 +25,7 @@ from app.models.academic import AcademicCalendar
 from app.models.course import Course, CourseOffering
 from app.models.enrollment import StudentEnrollment
 from app.models.grading import GradeEntry, GradeEntryMark, GradeSheet
-from app.models.ug import YEAR_LABELS, UgEntryOutcome, UgYearAssignment, UgYearResult, UgYearResultCourse
+from app.models.ug import YEAR_LABELS, UgYearAssignment, UgYearResult, UgYearResultCourse, UgYearResultVersion
 from app.models.user import Program, User, UserRole
 
 router = APIRouter(prefix="/ug", tags=["UG"])
@@ -52,6 +52,17 @@ def _in_scope(user: User, program: Optional[Program]) -> bool:
     if user.active_role in (UserRole.SUPER_ADMIN, _COE):
         return True
     return user.active_role in INCHARGE_SCOPE_ROLES and incharge_can_access_program(incharge_scopes_held(user), program)
+
+
+async def _owed(db: AsyncSession, state: dict) -> list:
+    """What the student still owes, with course numbers (for the UI and the audit)."""
+    ids = [o["course_id"] for o in state["obligations"] if o["course_id"]]
+    nums = {c.id: c.course_number for c in (await db.execute(select(Course).where(Course.id.in_(ids)))).scalars().all()} if ids else {}
+    return [{"kind": o["kind"], "label": ug_rules.OBLIGATION_LABELS[o["kind"]], "course_number": nums.get(o["course_id"]), "reason": o["reason"]} for o in state["obligations"]]
+
+
+async def _owed_text(db: AsyncSession, state: dict) -> str:
+    return "; ".join(f"{o['label']}{' - ' + o['course_number'] if o['course_number'] else ''}" for o in await _owed(db, state))
 
 
 # ── Student side ─────────────────────────────────────────────────────────────
@@ -137,6 +148,10 @@ async def _assign(db: AsyncSession, actor: User, student_id: UUID, year: int, re
         raise HTTPException(404, "UG student not found.")
     row = (await db.execute(select(UgYearAssignment).where(UgYearAssignment.student_id == student_id).with_for_update())).scalar_one_or_none()
     old = row.professional_year if row else None
+    if old is not None and year > old:      # progression: refused while anything of the current professional year is still owed (P course, supplementary, make-up, year repeat)
+        state = await ug.student_state(db, student_id, old)
+        if not state["progression_allowed"]:
+            raise HTTPException(409, f"The student cannot progress to {YEAR_LABELS[year]}: {YEAR_LABELS[old]} is not cleared ({await _owed_text(db, state)}).")
     if row is None:
         db.add(UgYearAssignment(student_id=student_id, professional_year=year, remark=(remark or "").strip() or None, updated_by=actor.id))
     else:
@@ -215,6 +230,8 @@ async def save_theory_marks(sheet_id: UUID, body: TheoryIn, db: AsyncSession = D
             raise HTTPException(400, "A submitted student is not part of this gradesheet.")
         for code in ug_calc.THEORY_CODES:
             v = getattr(item, code)
+            if code in item.model_fields_set and code in ug.carried_codes(sheet, entries[item.student_id]):
+                raise HTTPException(400, f"{comps[code].name}: this mark is retained from the earlier approved attempt - only the failed or missed components are repeated.")
             if v is not None and not ug_calc.in_range(g.round2(v), comps[code].max_marks):
                 raise HTTPException(400, f"{comps[code].name}: marks must be between 0 and {comps[code].max_marks}.")
     for item in body.entries:
@@ -275,16 +292,79 @@ def _group_offerings(calendar_id: UUID, program_id: UUID, year: int):
     return and_(CourseOffering.calendar_id == calendar_id, CourseOffering.ug_program_id == program_id, CourseOffering.professional_year == year)
 
 
-async def _finalized_outcomes(db: AsyncSession, offering_ids: list, student_ids: list) -> dict:
-    """(offering_id, student_id) -> (GradeEntry, GradeSheet, UgEntryOutcome) from the FINALISED (CoE-approved) UG gradesheet of the offering."""
-    if not offering_ids or not student_ids:
-        return {}
-    rows = (await db.execute(
-        select(GradeEntry, GradeSheet, UgEntryOutcome).join(GradeSheet, GradeSheet.id == GradeEntry.sheet_id).join(UgEntryOutcome, UgEntryOutcome.entry_id == GradeEntry.id)
-        .where(GradeSheet.scheme == "ug", GradeSheet.status == "approved", GradeSheet.offering_id.in_(offering_ids), GradeEntry.student_id.in_(student_ids))
-        .options(selectinload(GradeEntry.marks), selectinload(GradeEntry.sheet).selectinload(GradeSheet.components))
-        .order_by(GradeSheet.finalized_at.asc()))).all()
-    return {(s.offering_id, e.student_id): (e, s, o) for e, s, o in rows}
+# ── CoE: conversion of the raw marks to the prescribed maxima ───────────────
+
+class ConvertIn(BaseModel):
+    code: str
+    raw: Decimal
+    raw_max: Decimal
+
+
+@router.post("/convert")
+async def convert_marks(body: ConvertIn, user: User = Depends(require_roles(_COE))):
+    """The Controller of Examination's conversion facility: a raw mark out of its raw maximum -> the PRESCRIBED converted maximum of that component (it1-3: /10, pr1/pr2: /20,
+    th1/th2: /20), to 3 decimals (40 / 60 practical = 13.333 / 20). It only previews the formula the calculation already uses; it never changes a mark or a rule."""
+    try:
+        converted = ug_calc.convert(body.raw, body.raw_max, body.code)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"code": body.code, "raw": str(body.raw), "raw_max": str(body.raw_max), "converted_max": str(ug_calc.CONVERTED_MAX[body.code]), "converted": str(converted)}
+
+
+@router.get("/gradesheets/{sheet_id}/conversion")
+async def sheet_conversion(sheet_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(_COE))):
+    """Every entered raw mark of a UG gradesheet beside its converted value (3 dp) and the prescribed converted maximum, per student."""
+    sheet = await g._load_sheet(db, sheet_id)
+    if not sheet or sheet.scheme != "ug":
+        raise HTTPException(404, "Gradesheet not found.")
+    await g._authorize_view(db, sheet, user)
+    comps = {c.code: c for c in sheet.components}
+    out = []
+    for e in sorted(sheet.entries, key=lambda x: (x.student.student_roll or "", x.student.full_name)):
+        marks, row = ug.entry_marks(sheet, e), {}
+        for code, raw in marks.items():
+            row[code] = None if raw is None else {"raw": str(raw), "raw_max": str(comps[code].max_marks), "converted": str(ug_calc.convert(raw, comps[code].max_marks, code)), "converted_max": str(ug_calc.CONVERTED_MAX[code])}
+        out.append({"student_id": str(e.student_id), "student_name": e.student.full_name, "student_roll": e.student.student_roll, "components": row})
+    return {"sheet_id": str(sheet.id), "entries": out}
+
+
+# ── Student progress: what is owed, and the history ─────────────────────────
+
+async def _progress(db: AsyncSession, student_id: UUID) -> dict:
+    year = await ug.current_year(db, student_id)
+    if year is None:
+        return {"professional_year": None, "outcome": "none", "progression_allowed": True, "owed": [], "history": []}
+    attempts = (await ug.load_attempts(db, [student_id], year)).get(student_id, [])
+    state = ug_rules.evaluate_year(year, attempts)
+    cal = {c.id: c.academic_year for c in (await db.execute(select(AcademicCalendar).where(AcademicCalendar.id.in_({a["calendar_id"] for a in attempts})))).scalars().all()} if attempts else {}
+    courses = {c.id: c for c in (await db.execute(select(Course).where(Course.id.in_({a["course_id"] for a in attempts})))).scalars().all()} if attempts else {}
+    history = [{"course_number": courses[a["course_id"]].course_number, "academic_year": cal.get(a["calendar_id"]), "gradesheet_type": a["sheet_type"], "status": a["status"],
+                "percent": ug_calc.display2(a["outcome"].percent), "grade_point": None if a["outcome"].grade_point is None else str(a["outcome"].grade_point),
+                "current": state["chain"].get(a["course_id"]) is a} for a in sorted(attempts, key=lambda a: (a["cal"], a["finalized"]))]
+    return {"professional_year": year, "professional_year_label": YEAR_LABELS[year], "outcome": state["outcome"], "progression_allowed": state["progression_allowed"],
+            "f_count": state["f_count"], "f_limit": state["f_limit"], "owed": await _owed(db, state), "history": history}
+
+
+@router.get("/students/{student_id}/progress")
+async def student_progress(student_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_STAFF_RESULT_ROLES))):
+    """Staff: the student's CURRENT professional-year state from the finalised gradesheets - what is still owed and every attempt (original, supplementary, make-up, repeat)."""
+    _, program = await _ug_student(db, student_id)
+    if not _in_scope(user, program):
+        raise HTTPException(404, "UG student not found.")
+    return await _progress(db, student_id)
+
+
+# ── Professional-year results ────────────────────────────────────────────────
+
+async def _published_gpas(db: AsyncSession, student_id: UUID) -> list:
+    """(professional_year, gpa) of the student's PUBLISHED year results that have a GPA, one per year (the latest), by year."""
+    rows = (await db.execute(select(UgYearResult.professional_year, UgYearResult.gpa, UgYearResult.published_at).where(
+        UgYearResult.student_id == student_id, UgYearResult.status == "published", UgYearResult.gpa.is_not(None)).order_by(UgYearResult.professional_year, UgYearResult.published_at))).all()
+    return sorted({y: g_ for y, g_, _ in rows}.items())
+
+
+def _gpa_text(v) -> Optional[str]:
+    return None if v is None else ug_rules.show3(Decimal(str(v)))
 
 
 @router.get("/results/coe/groups")
@@ -305,26 +385,32 @@ async def coe_students(calendar_id: UUID, program_id: UUID, professional_year: i
         select(StudentEnrollment).options(selectinload(StudentEnrollment.student), selectinload(StudentEnrollment.offering).selectinload(CourseOffering.course))
         .join(CourseOffering, CourseOffering.id == StudentEnrollment.offering_id)
         .where(_group_offerings(calendar_id, program_id, professional_year), StudentEnrollment.status == "approved"))).scalars().all()
-    finalized = await _finalized_outcomes(db, list({e.offering_id for e in enrollments}), list({e.student_id for e in enrollments}))
+    attempts = await ug.load_attempts(db, list({e.student_id for e in enrollments}), professional_year)
+    this_key = await ug._calendar_key(db, calendar_id)
     results = {r.student_id: r for r in (await db.execute(select(UgYearResult).where(UgYearResult.calendar_id == calendar_id, UgYearResult.program_id == program_id,
                                                                                    UgYearResult.professional_year == professional_year))).scalars().all()}
     by: dict = {}
     for e in enrollments:
-        s = by.setdefault(e.student_id, {"student": e.student, "total": 0, "done": 0, "pending": [], "failed": 0})
+        s = by.setdefault(e.student_id, {"student": e.student, "total": 0, "done": 0, "pending": []})
         s["total"] += 1
-        hit = finalized.get((e.offering_id, e.student_id))
-        if hit:
+        if any(a["offering_id"] == e.offering_id for a in attempts.get(e.student_id, [])):
             s["done"] += 1
-            s["failed"] += 0 if hit[2].course_pass else 1
         else:
             s["pending"].append(e.offering.course.course_number)
     out = []
     for sid, s in by.items():
-        r = results.get(sid)
+        r, ready = results.get(sid), s["total"] > 0 and s["done"] == s["total"]
+        state = ug_rules.evaluate_year(professional_year, [a for a in attempts.get(sid, []) if a["cal"] <= this_key]) if ready else None
+        counts = {k: sum(1 for a in state["chain"].values() if a["status"] == k) for k in ("F", "P", "AB")} if state else {}
         out.append({"student_id": str(sid), "name": s["student"].full_name, "roll_no": s["student"].student_roll, "courses_total": s["total"], "courses_finalized": s["done"],
-                    "pending_courses": sorted(s["pending"]), "ready": s["total"] > 0 and s["done"] == s["total"], "failed_courses": s["failed"] if s["done"] == s["total"] else None,
-                    "result": {"id": str(r.id), "status": r.status, "outcome": r.outcome, "version": r.version} if r else None})
+                    "pending_courses": sorted(s["pending"]), "ready": ready, "failed_courses": counts.get("F") if state else None, "p_courses": counts.get("P") if state else None,
+                    "ab_courses": counts.get("AB") if state else None, "preview_outcome": state["outcome"] if state else None,
+                    "result": {"id": str(r.id), "status": r.status, "outcome": r.outcome, "version": r.version, "gpa": _gpa_text(r.gpa)} if r else None})
     return sorted(out, key=lambda x: (x["roll_no"] or "", x["name"] or ""))
+
+
+def _snapshot(lines: list, obligations: list) -> dict:
+    return {"courses": [{c.name: (str(v) if isinstance(v, (Decimal, UUID)) else v) for c in UgYearResultCourse.__table__.columns for v in [getattr(ln, c.name)]} for ln in lines], "obligations": obligations}
 
 
 async def _compile_one(db: AsyncSession, coe: User, body: CompileIn, student_id: UUID) -> UgYearResult:
@@ -337,32 +423,47 @@ async def _compile_one(db: AsyncSession, coe: User, body: CompileIn, student_id:
         .where(StudentEnrollment.student_id == student_id, StudentEnrollment.status == "approved", _group_offerings(body.calendar_id, body.program_id, body.professional_year)))).scalars().all()
     if not enrollments:
         raise HTTPException(400, "The student has no course of this professional year in this academic year.")
-    finalized = await _finalized_outcomes(db, [e.offering_id for e in enrollments], [student_id])
-    missing = sorted(e.offering.course.course_number for e in enrollments if (e.offering_id, student_id) not in finalized)
+    attempts = (await ug.load_attempts(db, [student_id], body.professional_year)).get(student_id, [])
+    this_key = await ug._calendar_key(db, body.calendar_id)
+    done = {a["offering_id"] for a in attempts if a["cal"] == this_key}
+    missing = sorted(e.offering.course.course_number for e in enrollments if e.offering_id not in done)
     if missing:
         raise HTTPException(409, f"Finalised UG gradesheets (with the theory marks) are still pending for: {', '.join(missing)}.")
     existing = (await db.execute(select(UgYearResult).where(UgYearResult.student_id == student_id, UgYearResult.calendar_id == body.calendar_id,
                                                            UgYearResult.professional_year == body.professional_year).with_for_update())).scalar_one_or_none()
-    if existing and existing.status == "published":
-        raise HTTPException(409, "This result is already published and cannot be recompiled (release / re-examination rules are pending AVFU).")
-    lines, failed = [], 0
-    for n, e in enumerate(sorted(enrollments, key=lambda x: x.offering.course.course_number)):
-        entry, sheet, o = finalized[(e.offering_id, student_id)]
+    if existing and existing.status == "published" and existing.outcome == "pass":
+        raise HTTPException(409, "This result is already published with every course passed; there is nothing to recompile.")
+    upto = [a for a in attempts if a["cal"] <= this_key]
+    state = ug_rules.evaluate_year(body.professional_year, upto)
+    courses = {c.id: c for c in (await db.execute(select(Course).where(Course.id.in_(list(state["chain"]))))).scalars().all()}
+    lines = []
+    for n, (course_id, a) in enumerate(sorted(state["chain"].items(), key=lambda kv: courses[kv[0]].course_number)):
+        entry, sheet, o, course = a["entry"], a["sheet"], a["outcome"], courses[course_id]
         marks = ug.entry_marks(sheet, entry)
         comps = {c.code: c for c in sheet.components}
-        failed += 0 if o.course_pass else 1
+        credits = Decimal(course.total_credits)
+        gp = o.grade_point
         lines.append(UgYearResultCourse(
-            offering_id=e.offering_id, course_id=e.offering.course_id, gradesheet_id=sheet.id, entry_id=entry.id, course_number=e.offering.course.course_number, course_title=e.offering.course.title,
-            marks={c: {"marks": None if v is None else str(v), "max": str(comps[c].max_marks)} for c, v in marks.items()},
-            internal_20=o.internal_20, practical_40=o.practical_40, theory_papers_40=o.theory_papers_40, theory_60=o.theory_60, total_100=o.total_100,
-            practical_pass=o.practical_pass, theory_pass=o.theory_pass, course_pass=o.course_pass, sort_order=n))
+            offering_id=a["offering_id"], course_id=course_id, gradesheet_id=sheet.id, entry_id=entry.id, course_number=course.course_number, course_title=course.title, status=o.status,
+            marks={c: {"marks": None if v is None else str(v), "max": str(comps[c].max_marks)} for c, v in marks.items()} if o.status in ("pass", "F") and not entry.is_absent else {},
+            internal_20=o.internal_20, practical_40=o.practical_40, theory_papers_40=o.theory_papers_40, theory_60=o.theory_60, total_100=o.total_100, percent=o.percent, grade_point=gp,
+            credits=credits, credit_points=None if gp is None else gp * credits, practical_pass=o.practical_pass, theory_pass=o.theory_pass, course_pass=o.course_pass,
+            attempt_kind=sheet.gradesheet_type, attempt_no=sorted({x["cal"] for x in upto if x["course_id"] == course_id}).index(a["cal"]) + 1, calendar_id=a["calendar_id"], sort_order=n))
     cal = await db.get(AcademicCalendar, body.calendar_id)
-    snap = dict(outcome="withheld" if failed else "pass", status="compiled", student_name=student.full_name, student_roll=student.student_roll, program_name=program.name,
-                academic_year=cal.academic_year if cal else None, compiled_by=coe.id, compiled_at=datetime.now(timezone.utc))
+    owed = await _owed(db, state)
+    gpa = ug_rules.year_gpa([{"credits": ln.credits, "grade_point": ln.grade_point} for ln in lines]) if ug_rules.gpa_applicable(state["outcome"]) else None
+    snap = dict(outcome=state["outcome"], status="compiled", student_name=student.full_name, student_roll=student.student_roll, program_name=program.name,
+                academic_year=cal.academic_year if cal else None, compiled_by=coe.id, compiled_at=datetime.now(timezone.utc), obligations=owed, gpa=gpa,
+                total_credits=sum((ln.credits for ln in lines), Decimal(0)) if gpa is not None else None,
+                total_credit_points=sum((ln.credit_points for ln in lines), Decimal(0)) if gpa is not None else None)
     if existing:
+        old_lines = list((await db.execute(select(UgYearResultCourse).where(UgYearResultCourse.result_id == existing.id))).scalars().all())
+        db.add(UgYearResultVersion(result_id=existing.id, version=existing.version, outcome=existing.outcome, status=existing.status, gpa=existing.gpa, snapshot=_snapshot(old_lines, existing.obligations or []),
+                                   compiled_at=existing.compiled_at, published_at=existing.published_at))
         await db.execute(UgYearResultCourse.__table__.delete().where(UgYearResultCourse.result_id == existing.id))
         for k, v in snap.items():
             setattr(existing, k, v)
+        existing.status, existing.published_at, existing.published_by = "compiled", None, None
         existing.version = (existing.version or 1) + 1
         result = existing
     else:
@@ -373,15 +474,15 @@ async def _compile_one(db: AsyncSession, coe: User, body: CompileIn, student_id:
         ln.result_id = result.id
         db.add(ln)
     ug.audit(db, coe, "ug.result.compile", "ug_year_result", result.id, {"student_id": str(student_id), "professional_year": body.professional_year, "outcome": result.outcome, "version": result.version,
-                                                                         "failed_courses": failed})
+                                                                         "f_courses": state["f_count"], "owed": [o["kind"] for o in owed]})
     await db.flush()
     return result
 
 
 @router.post("/results/coe/compile")
 async def coe_compile(body: CompileIn, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(_COE))):
-    """Compile the professional-year result of each student: `withheld` when ANY course failed (theory < 30/60 or practical < 20/40), else `pass`. Per-student failures are
-    reported and never block the rest."""
+    """Compile the professional-year result of each student from the LATEST approved gradesheet of each course (new, revised or make-up): `pass` when every course passed (with the
+    year GPA), `withheld` while a P / F / AB is still to be cleared, `repeat_year` when the whole year must be repeated. Per-student failures are reported and never block the rest."""
     coe = user
     compiled, errors = [], []
     for sid in dict.fromkeys(body.student_ids):
@@ -414,10 +515,12 @@ async def coe_publish(body: PublishIn, db: AsyncSession = Depends(get_db), user:
     return {"published": published, "errors": errors}
 
 
-def _course_dict(c: UgYearResultCourse) -> dict:
-    return {"course_number": c.course_number, "course_title": c.course_title, "internal_20": ug_calc.display2(c.internal_20), "practical_40": ug_calc.display2(c.practical_40),
-            "theory_papers_40": ug_calc.display2(c.theory_papers_40), "theory_60": ug_calc.display2(c.theory_60), "total_100": ug_calc.display2(c.total_100),
-            "practical_pass": c.practical_pass, "theory_pass": c.theory_pass, "course_pass": c.course_pass, "marks": c.marks}
+def _course_dict(c: UgYearResultCourse, academic_year: Optional[str] = None) -> dict:
+    return {"course_number": c.course_number, "course_title": c.course_title, "status": c.status, "internal_20": ug_calc.display3(c.internal_20), "practical_40": ug_calc.display3(c.practical_40),
+            "theory_papers_40": ug_calc.display3(c.theory_papers_40), "theory_60": ug_calc.display3(c.theory_60), "total_100": ug_calc.display3(c.total_100),
+            "percent": ug_calc.display2(c.percent), "grade_point": None if c.grade_point is None else ug_rules.show3(c.grade_point), "credits": None if c.credits is None else float(c.credits),
+            "practical_pass": c.practical_pass, "theory_pass": c.theory_pass, "course_pass": c.course_pass, "marks": c.marks,
+            "attempt_kind": c.attempt_kind, "attempt_no": c.attempt_no, "academic_year": academic_year}
 
 
 async def _load_result(db: AsyncSession, rid: UUID) -> Optional[UgYearResult]:
@@ -428,39 +531,62 @@ async def _result_courses(db: AsyncSession, r: UgYearResult) -> list:
     return list((await db.execute(select(UgYearResultCourse).where(UgYearResultCourse.result_id == r.id).order_by(UgYearResultCourse.sort_order))).scalars().all())
 
 
+async def _course_dicts(db: AsyncSession, r: UgYearResult, *, marks: bool) -> list:
+    lines = await _result_courses(db, r)
+    cal = {c.id: c.academic_year for c in (await db.execute(select(AcademicCalendar).where(AcademicCalendar.id.in_({ln.calendar_id for ln in lines if ln.calendar_id})))).scalars().all()} if lines else {}
+    return [{k: v for k, v in _course_dict(ln, cal.get(ln.calendar_id)).items() if marks or k != "marks"} for ln in lines]
+
+
 def _head(r: UgYearResult) -> dict:
     return {"id": str(r.id), "student_id": str(r.student_id), "student_name": r.student_name, "student_roll": r.student_roll, "program": r.program_name, "academic_year": r.academic_year,
             "professional_year": r.professional_year, "professional_year_label": YEAR_LABELS[r.professional_year], "status": r.status, "version": r.version,
             "compiled_at": _iso(r.compiled_at), "published_at": _iso(r.published_at)}
 
 
+async def _student_view(db: AsyncSession, r: UgYearResult, cgpa_text: Optional[str]) -> dict:
+    """One published result as the STUDENT may see it (the isolated policy decides status / course detail / what is owed)."""
+    pol = student_view_policy(r.outcome)
+    item = {k: v for k, v in _head(r).items() if k not in ("student_id", "compiled_at")}
+    item["outcome"] = r.outcome if pol["show_status"] else None
+    item["progression_allowed"] = r.outcome == "pass"
+    item["courses"] = await _course_dicts(db, r, marks=False) if pol["show_courses"] else None
+    item["owed"] = (r.obligations or []) if pol["show_courses"] else None
+    item["gpa"] = _gpa_text(r.gpa) if r.outcome == "pass" else None
+    item["cgpa"] = cgpa_text if r.outcome == "pass" else None
+    return item
+
+
 @router.get("/results/mine")
 async def my_results(db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.STUDENT))):
-    """The student's OWN published professional-year results, filtered by the isolated visibility policy (app.core.ug_visibility). Unpublished results never appear."""
+    """The student's OWN published professional-year results, filtered by the isolated visibility policy (app.core.ug_visibility). Unpublished results never appear. GPA and CGPA
+    (the simple average of the published year GPAs, from the second professional year on) are shown to 3 decimals, only on a passed year."""
     rows = (await db.execute(select(UgYearResult).where(UgYearResult.student_id == user.id, UgYearResult.status == "published")
                              .order_by(UgYearResult.professional_year, UgYearResult.published_at))).scalars().all()
+    gpas = await _published_gpas(db, user.id)
     out = []
     for r in rows:
-        pol = student_view_policy(r.outcome)
-        item = {k: v for k, v in _head(r).items() if k not in ("student_id", "compiled_at")}
-        item["outcome"] = r.outcome if pol["show_status"] else None
-        item["courses"] = [{k: v for k, v in _course_dict(c).items() if k != "marks"} for c in await _result_courses(db, r)] if pol["show_courses"] else None
-        out.append(item)
+        upto = [g_ for y, g_ in gpas if y <= r.professional_year]
+        out.append(await _student_view(db, r, _gpa_text(ug_rules.cgpa(upto))))
     return out
 
 
 @router.get("/results/{result_id}")
 async def result_detail(result_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    """Staff (CoE / Super Admin / the Incharge Academic Cell of the programme): the full result with every course. A student: only their own PUBLISHED result, policy-filtered."""
+    """Staff (CoE / Super Admin / the Incharge Academic Cell of the programme): the full result with every course, the obligations and the superseded versions. A student: only their
+    own PUBLISHED result, policy-filtered."""
     r = await _load_result(db, result_id)
     if not r:
         raise HTTPException(404, "Result not found.")
     if user.active_role == UserRole.STUDENT:
         if r.student_id != user.id or r.status != "published":
             raise HTTPException(404, "Result not found.")
-        pol = student_view_policy(r.outcome)
-        return {**{k: v for k, v in _head(r).items() if k not in ("student_id", "compiled_at")}, "outcome": r.outcome if pol["show_status"] else None,
-                "courses": [{k: v for k, v in _course_dict(c).items() if k != "marks"} for c in await _result_courses(db, r)] if pol["show_courses"] else None}
+        gpas = await _published_gpas(db, user.id)
+        return await _student_view(db, r, _gpa_text(ug_rules.cgpa([g_ for y, g_ in gpas if y <= r.professional_year])))
     if user.active_role not in _STAFF_RESULT_ROLES or not _in_scope(user, await db.get(Program, r.program_id)):
         raise HTTPException(404, "Result not found.")
-    return {**_head(r), "outcome": r.outcome, "courses": [_course_dict(c) for c in await _result_courses(db, r)]}
+    versions = (await db.execute(select(UgYearResultVersion).where(UgYearResultVersion.result_id == r.id).order_by(UgYearResultVersion.version))).scalars().all()
+    gpas = await _published_gpas(db, r.student_id)
+    return {**_head(r), "outcome": r.outcome, "gpa": _gpa_text(r.gpa), "cgpa": _gpa_text(ug_rules.cgpa([g_ for y, g_ in gpas if y <= r.professional_year])) if r.gpa is not None else None,
+            "total_credits": None if r.total_credits is None else float(r.total_credits), "owed": r.obligations or [], "courses": await _course_dicts(db, r, marks=True),
+            "versions": [{"version": v.version, "outcome": v.outcome, "status": v.status, "gpa": _gpa_text(v.gpa), "compiled_at": _iso(v.compiled_at), "published_at": _iso(v.published_at),
+                          "superseded_at": _iso(v.superseded_at), "courses": v.snapshot.get("courses", [])} for v in versions]}

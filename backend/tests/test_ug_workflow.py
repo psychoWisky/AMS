@@ -85,7 +85,7 @@ async def t_a_world():
 # ── schema ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 async def t_schema_is_at_head_and_existing_gradesheets_stay_standard():
-    assert await H.scalar("select version_num from alembic_version") == H.alembic_head() == "0076_ug_workflow"
+    assert await H.scalar("select version_num from alembic_version") == H.alembic_head() == "0080_ug_academic_rules"
     for t in ("ams_ug_year_assignments", "ams_ug_entry_outcomes", "ams_ug_year_results", "ams_ug_year_result_courses"):
         assert await H.scalar("select to_regclass(:n) is not null", n=t), t
     assert (await H.scalar("select column_default from information_schema.columns where table_name='ams_grade_sheets' and column_name='scheme'")).startswith("'standard'")
@@ -210,7 +210,7 @@ def teacher_marks(it, pr):
 
 
 async def fill(sheet, per_student: dict, who="fac1"):
-    body = {"entries": [{"student_id": uid(k), "component_marks": teacher_marks(*v)} for k, v in per_student.items()]}
+    body = {"entries": [{"student_id": uid(k), "component_marks": teacher_marks(*v), "attendance_percent": 85} for k, v in per_student.items()]}     # the teacher enters the attendance too
     return await api("PUT", f"/grading/sheets/{sheet}/entries", who, json=body)
 
 
@@ -233,7 +233,7 @@ async def t_ug_gradesheet_has_fixed_components_and_never_a_pg_grade():
     d = await sheet_detail(W["sheet"]["c1"], "fac1")
     assert d["scheme"] == "ug" and [c["code"] for c in d["structure"]["components"]] == ["it1", "it2", "it3", "pr1", "pr2", "th1", "th2"]
     assert [c["max_marks"] for c in d["structure"]["components"]] == [30, 30, 30, 20, 20, 100, 100]
-    assert (d["structure"]["total_theory_marks"], d["structure"]["theory_pass_marks"], d["structure"]["total_practical_marks"], d["structure"]["practical_pass_marks"]) == (60, 30, 40, 20)
+    assert (d["structure"]["total_theory_marks"], d["structure"]["theory_pass_marks"], d["structure"]["total_practical_marks"], d["structure"]["practical_pass_marks"]) == (60, 30, 40, 10)     # practical pass = half of the raw maximum
     assert len(d["entries"]) == 3 and d["ug"]["practical_max"] == {"pr1": 20, "pr2": 20} and d["permissions"]["can_edit_structure"] is False
     assert (await api("PUT", f"/grading/sheets/{W['sheet']['c1']}/structure", "fac1", json={"total_theory_marks": 100, "theory_pass_marks": 40, "theory_components": [{"code": "first_test", "max_marks": 100}]})).status_code == 400
     assert await audit_count("ug.gradesheet.create", W["sheet"]["c1"]) == 1
@@ -250,15 +250,15 @@ async def t_mark_entry_rules_and_no_pg_grade_on_ug_entries():
     assert r.status_code == 400
     r = await api("PUT", f"/grading/sheets/{sid}/entries", "fac1", json={"entries": [{"student_id": uid("s1"), "component_marks": {"pr1": 21}}]})
     assert r.status_code == 400                                                                                      # above the practical raw maximum
-    r = await api("PUT", f"/grading/sheets/{sid}/entries", "fac1", json={"entries": [{"student_id": uid("s1"), "is_absent": True}]})
-    assert r.status_code == 400                                                                                      # absence handling is pending AVFU
+    r = await api("PUT", f"/grading/sheets/{sid}/entries", "fac1", json={"entries": [{"student_id": uid("s1"), "su_grade": "S"}]})
+    assert r.status_code == 400                                                                                      # S / US / I do not exist on a UG gradesheet
     assert (await api("PUT", f"/grading/sheets/{sid}/entries", "fac2", json={"entries": []})).status_code == 403    # only the creating teacher enters data
     assert (await fill(sid, {"s1": s["s1"]})).status_code == 200
     assert (await api("POST", f"/grading/sheets/{sid}/submit", "fac1")).status_code == 400                           # marks missing for s2, s3
     assert (await fill(sid, {"s2": s["s2"], "s3": s["s3"]})).status_code == 200
     d = await sheet_detail(sid, "fac1")
     e = {x["student_id"]: x for x in d["entries"]}
-    assert e[uid("s1")]["ug"]["internal_20"] == "20.00" and e[uid("s1")]["ug"]["practical_40"] == "40.00" and e[uid("s1")]["ug"]["course_pass"] is None      # theory not entered yet
+    assert e[uid("s1")]["ug"]["internal_20"] == "20.000" and e[uid("s1")]["ug"]["practical_40"] == "40.000" and e[uid("s1")]["ug"]["course_pass"] is None      # theory not entered yet
     assert e[uid("s1")]["grade_letter"] is None and e[uid("s1")]["grade_points"] is None and e[uid("s1")]["marks_percent"] is None
     assert await H.scalar("select count(*) from ams_grade_entries where sheet_id = :s and (grade_letter is not null or grade_points is not null or marks_percent is not null or total_marks is not null)", s=sid) == 0
     assert await audit_count("ug.gradesheet.marks_saved") >= 2
@@ -348,7 +348,7 @@ async def t_a_course_with_no_eligible_second_teacher_goes_to_the_hod_with_an_aud
 async def t_peer_timeout_forwards_to_the_hod_never_past_it():
     r = await api("POST", "/grading/sheets", "fac2", json={"offering_id": W["off"]["c3"]})      # creator fac2 -> the designated peer is the Leader (fac1)
     sid = W["sheet"]["c3"] = r.json()["id"]
-    assert (await api("PUT", f"/grading/sheets/{sid}/entries", "fac2", json={"entries": [{"student_id": uid("s4"), "component_marks": teacher_marks((20, 20, 20), (15, 15))}]})).status_code == 200
+    assert (await api("PUT", f"/grading/sheets/{sid}/entries", "fac2", json={"entries": [{"student_id": uid("s4"), "component_marks": teacher_marks((20, 20, 20), (15, 15)), "attendance_percent": 85}]})).status_code == 200
     t0 = REAL_NOW()
     flow.now = lambda: t0
     try:
@@ -378,7 +378,7 @@ async def t_peer_timeout_forwards_to_the_hod_never_past_it():
 async def t_the_sweeper_applies_the_same_rule_and_is_idempotent():
     r = await api("POST", "/grading/sheets", "fac1", json={"offering_id": W["off"]["c4"]})
     sid = W["sheet"]["c4"] = r.json()["id"]
-    assert (await api("PUT", f"/grading/sheets/{sid}/entries", "fac1", json={"entries": [{"student_id": uid("s4"), "component_marks": teacher_marks((20, 20, 20), (15, 15))}]})).status_code == 200
+    assert (await api("PUT", f"/grading/sheets/{sid}/entries", "fac1", json={"entries": [{"student_id": uid("s4"), "component_marks": teacher_marks((20, 20, 20), (15, 15)), "attendance_percent": 85}]})).status_code == 200
     flow.now = lambda: REAL_NOW() - timedelta(hours=30)
     try:
         assert (await api("POST", f"/grading/sheets/{sid}/submit", "fac1")).status_code == 200

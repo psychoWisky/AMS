@@ -34,7 +34,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.withdrawal import not_withdrawn
 from app.core import gradesheet_flow as flow
-from app.core import ug, ug_calc
+from app.core import ug, ug_calc, ug_rules
 from app.core.document_render import pdf_response, render_template
 from app.core.dependencies import get_current_user, require_roles
 from app.core.grading_calc import attendance_band, compute_entry_outcome, format_gpa, round2
@@ -122,6 +122,11 @@ class SheetCreateIn(StructureIn):
     student_ids: Optional[List[UUID]] = None
     # UG only: the raw maximum of each practical examination (converted to 20). Configurable because AVFU has not fixed it; ignored for a PG/PhD gradesheet.
     ug_practical_max: Optional[Decimal] = None
+    # UG only: the raw pass mark of a practical examination, chosen by the teacher on the same scale as the maximum (default: half of it = the 20 / 40 rule).
+    ug_practical_pass_marks: Optional[Decimal] = None
+    # UG Revised / Make-up only: student id -> the assessment components (it1..it3, pr1, pr2, th1, th2) that student repeats. Only those are repeated; every other approved mark is
+    # retained. The key "*" applies to every student without an entry of their own. A Revised sheet needs it for every student; a Make-up defaults to the components the student missed.
+    ug_repeat_components: Optional[Dict[str, List[str]]] = None
 
 
 class EntryIn(BaseModel):
@@ -444,11 +449,12 @@ def _is_ug(sheet: GradeSheet) -> bool:
 
 
 def _ug_outcome_for(sheet: GradeSheet, entry: GradeEntry) -> dict:
-    """The shape `_outcome_for` returns, filled from the UG calculation. Never a letter grade or grade point: `complete` = what the TEACHER must enter (3 internal tests + 2 practicals)."""
+    """The shape `_outcome_for` returns, filled from the UG calculation. Never a letter grade (the UG status P / F / AB and the numerical grade point live in `ug`): `complete` = what the
+    TEACHER must enter (the attendance, and the 3 internal tests + 2 practicals unless the student is P or absent)."""
     out = ug.compute_entry(sheet, entry)
     zero = Decimal("0")
-    return {"theory_total": out["theory_60"], "practical_total": out["practical_40"], "grand_total": out["total_100"], "max_total": Decimal("100"), "marks_percent": None,
-            "grade_letter": None, "grade_points": None, "complete": bool(out["internal_complete"] and out["practical_complete"]), "ug": out}
+    return {"theory_total": out["theory_60"], "practical_total": out["practical_40"], "grand_total": out["total_100"], "max_total": Decimal("100"), "marks_percent": out["percent"],
+            "grade_letter": None, "grade_points": None, "complete": ug.teacher_complete(sheet, entry), "ug": out}
 
 
 def _outcome_for(sheet: GradeSheet, entry: GradeEntry) -> dict:
@@ -524,6 +530,12 @@ def _signatories(sheet: GradeSheet) -> Optional[dict]:
     }
 
 
+def _ug_view(d: dict) -> dict:
+    """UG figures for the screen: converted marks to 3 dp, the percentage to 2 dp, the grade point to 3 dp (a string, never a float); `status` is P / F / AB / pass / pending."""
+    shown = {"percent": ug_calc.display2, "grade_point": ug_calc.display3}
+    return {k: (shown.get(k, ug_calc.display3)(v) if isinstance(v, Decimal) else v) for k, v in d.items()}
+
+
 def _entry_dict(sheet: GradeSheet, e: GradeEntry) -> dict:
     by_id = {c.id: c.code for c in sheet.components}
     marks = {code: None for code in by_id.values()}
@@ -532,7 +544,7 @@ def _entry_dict(sheet: GradeSheet, e: GradeEntry) -> dict:
             marks[by_id[m.component_id]] = _num(m.marks)
     out = _outcome_for(sheet, e)
     if "ug" in out:     # UG: no grade / percentage / grand total of the PG kind
-        out = {**out, "theory_total": None, "practical_total": None, "grand_total": None}
+        out = {**out, "theory_total": None, "practical_total": None, "grand_total": None, "marks_percent": None}
     return {
         "id": str(e.id), "student_id": str(e.student_id),
         "student_name": e.student.full_name if e.student else None,
@@ -543,7 +555,7 @@ def _entry_dict(sheet: GradeSheet, e: GradeEntry) -> dict:
         "grade_letter": out["grade_letter"], "grade_points": out["grade_points"], "complete": out["complete"],
         "attendance_percent": _num(e.attendance_percent), "attendance_band": attendance_band(e.attendance_percent),
         "is_absent": e.is_absent, "absent_type": _absent_type(e), "remark": e.remarks,
-        **({"ug": {k: (ug_calc.display2(v) if isinstance(v, Decimal) else v) for k, v in out["ug"].items()}} if "ug" in out else {}),
+        **({"ug": _ug_view(out["ug"]), "carried_components": sorted(ug.carried_codes(sheet, e))} if "ug" in out else {}),
     }
 
 
@@ -619,7 +631,8 @@ async def _sheet_detail(db: AsyncSession, sheet: GradeSheet, user: User, access:
         "grading_mode": "su" if _is_su_sheet(sheet) else "marks",
         "scheme": sheet.scheme,
         "ug": ({"professional_year": sheet.offering.professional_year, "teacher_codes": list(ug_calc.TEACHER_CODES), "theory_codes": list(ug_calc.THEORY_CODES),
-                "practical_max": {c.code: _num(c.max_marks) for c in sheet.components if c.code in ug_calc.PRACTICAL_CODES}} if _is_ug(sheet) else None),
+                "practical_max": {c.code: _num(c.max_marks) for c in sheet.components if c.code in ug_calc.PRACTICAL_CODES},
+                "practical_pass_marks": _num(sheet.practical_pass_marks), "converted_max": {k: _num(v) for k, v in ug_calc.CONVERTED_MAX.items()}} if _is_ug(sheet) else None),
         "teacher": sheet.creator.full_name if sheet.creator else None,
         "created_at": _iso(sheet.created_at), "submitted_at": _iso(sheet.submitted_at), "finalized_at": _iso(sheet.finalized_at),
         "course": info, "students": _student_summary(sheet),
@@ -752,14 +765,20 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
     if body.gradesheet_type not in GRADESHEET_TYPES:
         raise HTTPException(400, f"Gradesheet type must be one of: {', '.join(GRADESHEET_TYPES)}.")
     is_ug = ug.is_ug_offering(offering)
-    if is_ug and body.gradesheet_type != "new":
-        raise HTTPException(400, "Only a New gradesheet exists for a UG course for now (repeat / revised / make-up rules are pending AVFU).")
+    if is_ug and body.gradesheet_type not in ("new", "revised", "make_up"):
+        raise HTTPException(400, "A UG course has New, Revised (supplementary examination) and Make-up gradesheets only; a P course is repeated with the next batch's New gradesheet.")
+    if body.ug_repeat_components and not (is_ug and body.gradesheet_type in ("revised", "make_up")):
+        raise HTTPException(400, "Repeating individual components applies to a UG Revised or Make-up gradesheet only.")
     non_credit = offering.course.credit_type == "non_credit" and not is_ug
+    ug_pass = None
     if is_ug:
         try:
             specs = ug_calc.component_specs(body.ug_practical_max if body.ug_practical_max is not None else ug_calc.DEFAULT_PRACTICAL_RAW_MAX)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
+        ug_pass = body.ug_practical_pass_marks if body.ug_practical_pass_marks is not None else specs[3]["max_marks"] / 2
+        if not (0 < ug_pass <= specs[3]["max_marks"]):
+            raise HTTPException(400, "The practical pass marks must be above 0 and not more than the practical maximum.")
     else:
         specs = [] if non_credit else _validate_structure(body)   # AX.3 — non-credit: S / US / I, no marks structure
 
@@ -786,7 +805,25 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
     covered = await _new_sheet_coverage(db, offering.id) if is_new else {}
     if is_new and enrollments and all(e.student_id in covered for e in enrollments):
         raise HTTPException(409, "Every registered student already has a New gradesheet for this course. Use Repeat / Revised / Make up for further sheets.")
-    if body.gradesheet_type in ("make_up", "repeat"):
+    if is_ug and body.gradesheet_type != "new":
+        # Revised = the supplementary examination of an F course (within the F limit); Make-up = an authorised absence. Decided by the student's CURRENT academic-year state.
+        wanted_type = body.gradesheet_type
+        busy = set((await db.execute(select(GradeEntry.student_id).join(GradeSheet, GradeSheet.id == GradeEntry.sheet_id).where(
+            GradeSheet.offering_id == offering.id, GradeSheet.gradesheet_type == wanted_type, GradeSheet.status != "approved"))).scalars().all())
+        eligible, helds = set(), {}
+        for e in enrollments:
+            state = await ug.student_state(db, e.student_id, offering.professional_year)
+            held = state["chain"].get(offering.course_id)
+            if ug_rules.may_take(state, offering.course_id) == wanted_type and held and held["offering_id"] == offering.id and e.student_id not in busy:
+                eligible.add(e.student_id)
+                helds[e.student_id] = held
+        if body.student_ids is not None and any(sid not in eligible for sid in body.student_ids):
+            raise HTTPException(400, "Only " + ("students whose F course is within the F limit and has not yet had its supplementary examination" if wanted_type == "revised"
+                                                 else "students with an authorised absence (AB) not yet made up") + " can be put on this gradesheet.")
+        enrollments = [e for e in enrollments if e.student_id in eligible]
+        if not enrollments:
+            raise HTTPException(400, "No student of this course is eligible for a " + ("Revised (supplementary)" if wanted_type == "revised" else "Make-up") + " gradesheet.")
+    elif body.gradesheet_type in ("make_up", "repeat"):
         latest = await _latest_grades(db, offering.id)
         ok_grades = MAKEUP_GRADES if body.gradesheet_type == "make_up" else REPEAT_GRADES
         eligible = {sid for sid, letter in latest.items() if letter in ok_grades}
@@ -812,7 +849,22 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
     if not enrollments:
         raise HTTPException(400, "No students have an approved registration for this course.")
 
-    totals = ((Decimal("60"), Decimal("30"), Decimal("40"), Decimal("20")) if is_ug else
+    plans = {}
+    if is_ug and not is_new:        # component-level repetition: only the failed / missed components are repeated, the rest of the approved marks are carried over
+        for e in enrollments:
+            repeat, retained, err = ug.repeat_plan(helds[e.student_id], (body.ug_repeat_components or {}).get(str(e.student_id)) or (body.ug_repeat_components or {}).get("*"))
+            if err:
+                who = await db.get(User, e.student_id)
+                raise HTTPException(400, f"{who.student_roll or who.full_name}: {err}")
+            plans[e.student_id] = (repeat, retained, helds[e.student_id]["entry"])
+    if plans:       # the retained practical marks are raw marks of the earlier sheet: a repeat sheet keeps that sheet's practical maximum and pass mark (never re-scaled)
+        scales = {(next(c.max_marks for c in helds[sid]["sheet"].components if c.code == "pr1"), helds[sid]["sheet"].practical_pass_marks) for sid in plans}
+        if len(scales) != 1:
+            raise HTTPException(400, "These students come from gradesheets with different practical maxima / pass marks; create their repeat gradesheets separately.")
+        pmax, ug_pass = next(iter(scales))
+        specs = ug_calc.component_specs(pmax)
+
+    totals = ((Decimal("60"), Decimal("30"), Decimal("40"), round2(ug_pass)) if is_ug else
               ((Decimal("0"),) * 4 if non_credit else (round2(body.total_theory_marks), round2(body.theory_pass_marks), round2(body.total_practical_marks), round2(body.practical_pass_marks))))
     sheet = GradeSheet(
         offering_id=offering.id, sheet_type="final", gradesheet_type=body.gradesheet_type, related_sheet_id=related_id,
@@ -825,9 +877,20 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
         for s in specs:
             db.add(GradesheetComponent(sheet_id=sheet.id, **s))
         for e in enrollments:
-            db.add(GradeEntry(sheet_id=sheet.id, student_id=e.student_id, enrollment_id=e.id))
+            ge = GradeEntry(sheet_id=sheet.id, student_id=e.student_id, enrollment_id=e.id)
+            if e.student_id in plans:
+                ge.attendance_percent = plans[e.student_id][2].attendance_percent       # the attendance of the attempt being repeated (the teacher may correct it)
+            db.add(ge)
+            if e.student_id in plans:
+                await db.flush()
+                comps = {c.code: c for c in (await db.execute(select(GradesheetComponent).where(GradesheetComponent.sheet_id == sheet.id))).scalars().all()}
+                repeat, retained, _ = plans[e.student_id]
+                for code, (mark, src) in retained.items():
+                    db.add(GradeEntryMark(entry_id=ge.id, component_id=comps[code].id, marks=mark, carried_from_entry_id=src))
+                for code in repeat:
+                    db.add(GradeEntryMark(entry_id=ge.id, component_id=comps[code].id, marks=None))
         if is_ug:
-            ug.audit(db, user, "ug.gradesheet.create", "grade_sheet", sheet.id, {"offering_id": str(offering.id), "students": len(enrollments), "practical_max": str(specs[3]["max_marks"])})
+            ug.audit(db, user, "ug.gradesheet.create", "grade_sheet", sheet.id, {"offering_id": str(offering.id), "type": body.gradesheet_type, "students": len(enrollments), "repeat": {str(k): sorted(v[0]) for k, v in plans.items()}, "practical_max": str(specs[3]["max_marks"]), "practical_pass": str(ug_pass)})
         await db.commit()
     except IntegrityError:
         await db.rollback()
@@ -922,8 +985,8 @@ async def save_entries(sheet_id: UUID, body: EntriesIn, db: AsyncSession = Depen
     is_ug = _is_ug(sheet)
     for item in body.entries:
         if is_ug:
-            if item.is_absent or item.absent_type is not None or item.su_grade is not None:
-                raise HTTPException(400, "Absence / S-US-I grades are not available on a UG gradesheet yet (pending AVFU). Enter the marks obtained.")
+            if item.su_grade is not None:
+                raise HTTPException(400, "S / US / I grades do not exist on a UG gradesheet.")
             if any(code in ug_calc.THEORY_CODES for code in item.component_marks):
                 raise HTTPException(403, "The theory papers are entered by the Controller of Examination only.")
         entry = entries.get(item.student_id)
@@ -946,6 +1009,8 @@ async def save_entries(sheet_id: UUID, body: EntriesIn, db: AsyncSession = Depen
                 raise HTTPException(400, f"'{code}' is not a component of this gradesheet.")
             if value is not None and not (0 <= round2(value) <= comp.max_marks):
                 raise HTTPException(400, f"{comp.name}: marks must be between 0 and {comp.max_marks}.")
+            if is_ug and code in ug.carried_codes(sheet, entry):
+                raise HTTPException(400, f"{comp.name}: this mark is retained from the earlier approved attempt - only the failed or missed components are repeated.")
         if item.attendance_percent is not None and not (0 <= item.attendance_percent <= 100):
             raise HTTPException(400, "Attendance % must be between 0 and 100.")
 
@@ -972,6 +1037,10 @@ async def save_entries(sheet_id: UUID, body: EntriesIn, db: AsyncSession = Depen
             entry.grade_letter, entry.grade_points = item.su_grade, None
         entry.updated_by = user.id
         _recompute_entry(sheet, entry)
+        if is_ug and ug_calc.p_absence_conflict(entry.attendance_percent, entry.is_absent):
+            await db.rollback()
+            raise HTTPException(409, "Attendance of 60% or below together with an absence cannot be recorded yet: AVFU has not confirmed whether P, AB or F applies. "
+                                     "Nothing was saved. Record either the attendance or the absence, and refer this student to the Controller of Examination.")
     if is_ug:
         ug.audit(db, user, "ug.gradesheet.marks_saved", "grade_sheet", sheet.id, {"students": [str(i.student_id) for i in body.entries],
                  "marks": {str(i.student_id): {k: (None if v is None else str(v)) for k, v in i.component_marks.items()} for i in body.entries if i.component_marks}})
@@ -998,8 +1067,13 @@ async def submit_sheet(sheet_id: UUID, request: Request, db: AsyncSession = Depe
     if not sheet.entries:
         raise HTTPException(400, "The gradesheet has no students.")
     incomplete = [(e.student.student_roll or e.student.full_name) for e in sheet.entries if not _outcome_for(sheet, e)["complete"]]
+    if _is_ug(sheet):
+        stuck = [(e.student.student_roll or e.student.full_name) for e in sheet.entries if ug_calc.p_absence_conflict(e.attendance_percent, e.is_absent)]
+        if stuck:
+            raise HTTPException(409, "Attendance of 60% or below together with an absence is not decided yet (AVFU has not confirmed whether P, AB or F applies), so it cannot be submitted: "
+                                + ", ".join(stuck[:8]) + ".")
     if incomplete:
-        what = "Select S / US / I" if su else "Marks are missing"
+        what = "Select S / US / I" if su else ("Attendance or marks are missing" if _is_ug(sheet) else "Marks are missing")
         raise HTTPException(400, f"{what} for {len(incomplete)} student(s){'' if su else ' (or mark them absent)'}: {', '.join(incomplete[:8])}{'…' if len(incomplete) > 8 else ''}.")
 
     at = flow.now()
@@ -1060,7 +1134,7 @@ async def approve_sheet(sheet_id: UUID, request: Request, db: AsyncSession = Dep
     at = flow.now()
     if _is_ug(sheet) and stage.stage_type == "coe":
         # The CoE finalises only once BOTH theory papers are entered for every student; the course outcomes are (re)calculated here from the stored marks.
-        missing = [(e.student.student_roll or e.student.full_name) for e in sheet.entries if not ug.compute_entry(sheet, e)["theory_papers_complete"]]
+        missing = [(e.student.student_roll or e.student.full_name) for e in sheet.entries if ug.needs_theory(sheet, e) and not ug.compute_entry(sheet, e)["theory_papers_complete"]]
         if missing:
             raise HTTPException(409, f"Theory Paper 1 and 2 marks are missing for {len(missing)} student(s): {', '.join(missing[:8])}{'…' if len(missing) > 8 else ''}.")
         for e in sheet.entries:

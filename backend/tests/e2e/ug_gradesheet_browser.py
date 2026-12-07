@@ -91,17 +91,19 @@ def run():
             print("DEBUG url", t.url, "|", t.inner_text("body")[600:1800].replace(chr(10), " / "), flush=True)
             raise
         sid = sheet_id(D["off1"])
-        check("the new UG gradesheet is a Draft with both students and five teacher inputs per student (no theory or grade inputs)",
-              status(t) == "Draft" and t.locator("[data-testid=ug-grid] tbody tr").count() == 2 and t.locator("[data-testid=ug-grid] tbody input").count() == 10 and not t.get_by_label(f"Theory Paper 1 for {S1}").count(),
+        check("the new UG gradesheet is a Draft with both students and six teacher inputs per student (attendance + five marks) (no theory or grade inputs)",
+              status(t) == "Draft" and t.locator("[data-testid=ug-grid] tbody tr").count() == 2 and t.locator("[data-testid=ug-grid] tbody input").count() == 12 and not t.get_by_label(f"Theory Paper 1 for {S1}").count(),
               status(t))
         check("no PG controls on a UG sheet (no PDF, no structure editing, no grade column)", not t.get_by_role("button", name="View / Print PDF").count() and not t.get_by_role("button", name="Edit Structure").count()
-              and "Grade" not in t.locator("[data-testid=ug-grid] thead").inner_text())
+              and "Grade" not in t.locator("[data-testid=ug-grid] thead").inner_text().replace("Grade point", ""))
         # error handling: an out-of-range mark is refused by the server and nothing is saved
         fill(t, S1, "Internal 1", 31)
         btn(t, "Save Gradesheet").click()
         msg = toast(t)
         check("an out-of-range mark is rejected with a message", "30" in msg or "exceed" in msg.lower() or "between" in msg.lower() or "maximum" in msg.lower(), msg)
         check("nothing was stored for the rejected mark", sql("select count(*) c from ams_grade_entry_marks m join ams_grade_entries e on e.id = m.entry_id where e.sheet_id = $1::uuid and m.marks is not null", sid)[0]["c"] == 0)
+        for stu in (S1, S2):
+            fill(t, stu, "Attendance %", 90)
         for stu, it, pr in ((S1, (30, 30, 30), (20, 20)), (S2, (30, 24, 9), (8, 8))):
             for c, v in zip(("Internal 1", "Internal 2", "Internal 3"), it):
                 fill(t, stu, c, v)
@@ -116,7 +118,7 @@ def run():
             rows[S1 if S1 in tx else S2] = tx
         check("server-calculated figures: s1 internal 20 / practical 40 / Practical pass; s2 internal 18 (best two of 30,24,9 = 10+8) / practical 16 / Practical fail",
               "20" in rows[S1] and "40" in rows[S1] and "≥20: Pass" in rows[S1] and "18" in rows[S2] and "16" in rows[S2] and "≥20: Fail" in rows[S2], rows)
-        check("theory / total / course result stay blank until the CoE enters the papers", "Course: Pass" not in rows[S1] and "Course: Fail" not in rows[S1])
+        check("theory / total / course result stay blank until the CoE enters the papers", "≥30: Pass" not in rows[S1] and "Pass" not in rows[S1].replace("≥20: Pass", ""))
         # an unassigned teacher cannot see the sheet
         o = login(br, D["fac3"]); open_sheet(o, sid)
         o.wait_for_timeout(3000)
@@ -189,7 +191,7 @@ def run():
             tx = coe.locator("[data-testid=ug-grid] tbody tr").nth(i).inner_text()
             rows[S1 if S1 in tx else S2] = tx
         check("finalised: s1 theory 60 / total 100 / course Pass; s2 theory 18+24 = 42 pass but practical 16 fails, so the course Fails despite 42+16 = 58 total",
-              "≥30: Pass" in rows[S1] and "100" in rows[S1] and "Course: Pass" in rows[S1] and "≥30: Pass" in rows[S2] and "≥20: Fail" in rows[S2] and "Course: Fail" in rows[S2] and "58" in rows[S2], rows)
+              "≥30: Pass" in rows[S1] and "100" in rows[S1] and rows[S1].replace("≥20: Pass", "").replace("≥30: Pass", "").count("Pass") == 1 and "≥30: Pass" in rows[S2] and "≥20: Fail" in rows[S2] and "F" in rows[S2].split() and "58" in rows[S2], rows)
         check("the finalised sheet is locked (no inputs, no Approve)", coe.locator("[data-testid=ug-grid] tbody input").count() == 0 and not btn(coe, "Finalise").count())
         check("no PG grade or points were written on the UG entries", sql("select count(*) c from ams_grade_entries e where e.sheet_id = $1::uuid and (e.grade_letter is not null or e.grade_points is not null or e.marks_percent is not null)", sid)[0]["c"] == 0)
 
@@ -200,6 +202,7 @@ def run():
         t.wait_for_selector("[data-testid=ug-grid]", timeout=30000)
         sid2 = sheet_id(D["off2"])
         for stu in (S1, S2):
+            fill(t, stu, "Attendance %", 90)
             for c in ("Internal 1", "Internal 2", "Internal 3", "Practical 1", "Practical 2"):
                 fill(t, stu, c, 15)
         btn(t, "Save Gradesheet").click()

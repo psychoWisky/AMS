@@ -7,7 +7,7 @@ from app.core.config import settings
 
 
 def student_view_policy(outcome: str) -> dict:
-    """-> {"show_status": bool, "show_courses": bool} for a PUBLISHED result with this outcome (`pass` / `withheld`)."""
-    if outcome == "withheld":
+    """-> {"show_status": bool, "show_courses": bool} for a PUBLISHED result with this outcome (`pass`; `withheld` / `repeat_year` = anything still owed)."""
+    if outcome != "pass":
         return {"show_status": bool(settings.UG_WITHHELD_SHOW_STATUS), "show_courses": bool(settings.UG_WITHHELD_SHOW_COURSES)}
     return {"show_status": True, "show_courses": bool(settings.UG_PASSED_SHOW_COURSES)}
