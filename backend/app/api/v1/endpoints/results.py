@@ -100,10 +100,6 @@ def _f(v) -> Optional[float]:
     return float(v) if v is not None else None
 
 
-def _credit_display(course: Course) -> str:
-    return f"{course.total_credits}({course.credit_theory}+{course.credit_practical})"
-
-
 async def _finalized_entries(db: AsyncSession, offering_ids: list, student_ids: Optional[list] = None) -> dict:
     """(offering_id, student_id) -> (GradeEntry, GradeSheet) using the LATEST
     finalized (CoE-approved) gradesheet per offering (ASSUMPTION — which sheet
@@ -408,7 +404,7 @@ async def _compile_one(db: AsyncSession, coe_id: UUID, semester: Semester, stude
     for n, e in enumerate(sorted(enrollments, key=lambda x: x.offering.course.course_number)):
         entry, sheet = finalized[(e.offering_id, student_id)]
         course = e.offering.course
-        credits = Decimal(course.total_credits)
+        credits = Decimal(e.credit_hours)
         gp = Decimal(str(entry.grade_points)) if entry.grade_points is not None else Decimal("0")
         cp = gp * credits
         if entry.grade_letter not in ("S", "US", "I", "AB"):   # BUSINESS_LOGIC.md AX.3 — S / US / I (and AB) never count in GPA
@@ -417,7 +413,7 @@ async def _compile_one(db: AsyncSession, coe_id: UUID, semester: Semester, stude
             offering_id=e.offering_id, course_id=course.id, gradesheet_id=sheet.id, entry_id=entry.id,
             course_number=course.course_number, course_title=course.title,
             department_name=e.offering.department.name if e.offering.department else None,
-            credit_structure=_credit_display(course), credits=credits, grade_letter=entry.grade_letter,
+            credit_structure=f"{e.credit_hours}({e.credit_structure})", credits=credits, grade_letter=entry.grade_letter,
             grade_points=gp, credit_points=cp, marks_percent=entry.marks_percent, sort_order=n,
         ))
 

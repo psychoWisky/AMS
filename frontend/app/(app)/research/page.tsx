@@ -41,7 +41,7 @@ interface CapacityInfo { capacity: number; current: number; available: number; }
 interface CreditDetails {
   student: { name: string | null; roll_no: string | null; department_name: string | null; program_name: string | null };
   courses: { offering_id: string; course_number: string; course_title: string; course_credit: string; semester_name: string | null; academic_year: string | null; enrollment_status: string }[];
-  credit_summary: { total_credit_taken: number };
+  credit_summary: { total_credit_taken: number; research?: { total: number | null; taken: number; remaining: number | null } };
 }
 
 // Post-DPGS-approval member/Major-Advisor change task (this revision) —
@@ -203,9 +203,9 @@ function StudentCommitteeView() {
             )}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-4 pt-4 border-t border-gray-100 text-sm">
               <div><p className="text-gray-500">Total Credit Taken</p><p className="text-lg font-bold text-[#0D6E6E]">{credit?.credit_summary.total_credit_taken ?? "—"}</p></div>
-              <div><p className="text-gray-500">Thesis Evaluation</p><p className="text-lg font-bold text-gray-400">—</p></div>
-              <div><p className="text-gray-500">Total</p><p className="text-lg font-bold text-gray-400">—</p></div>
-              <div><p className="text-gray-500">Remaining Credit</p><p className="text-lg font-bold text-gray-400">—</p></div>
+              <div><p className="text-gray-500">Research Credit Taken</p><p className="text-lg font-bold text-[#0D6E6E]">{credit?.credit_summary.research?.taken ?? "—"}</p></div>
+              <div><p className="text-gray-500">Research Credit Required</p><p className="text-lg font-bold text-[#0D6E6E]">{credit?.credit_summary.research?.total ?? "—"}</p></div>
+              <div><p className="text-gray-500">Research Credit Remaining</p><p className="text-lg font-bold text-[#0D6E6E]">{credit?.credit_summary.research?.remaining ?? "—"}</p></div>
             </div>
           </div>
 

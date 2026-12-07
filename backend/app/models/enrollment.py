@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import String, Boolean, DateTime, ForeignKey, Text, UniqueConstraint
+from sqlalchemy import Integer, String, Boolean, DateTime, ForeignKey, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID
 from app.db.base import Base
@@ -119,6 +119,8 @@ class StudentEnrollment(Base):
     # value (pre-existing rows only) — Course Registration's confirmed chain
     # has no reject path (BUSINESS_LOGIC.md Rule 35); new code never writes it.
     status: Mapped[str]            = mapped_column(String(20), default="pending")
+    # Research courses only: the credits chosen for this semester. NULL = the course's own credits.
+    credits: Mapped[int | None]    = mapped_column(Integer)
     # Major/Minor/Supporting/Research/Seminar/Compulsory classification task
     # (this revision) — deliberately placed on the per-course selection row
     # (StudentEnrollment), not on the registration-level CourseRegistration
@@ -160,6 +162,15 @@ class StudentEnrollment(Base):
         "WithdrawalRequest", back_populates="enrollment", cascade="all, delete-orphan",
         order_by="WithdrawalRequest.requested_at.desc()",
     )
+
+    # Both need `offering.course` loaded.
+    @property
+    def credit_hours(self) -> int:
+        return self.credits if self.credits is not None else self.offering.course.total_credits
+
+    @property
+    def credit_structure(self) -> str:
+        return f"0+{self.credits}" if self.credits is not None else self.offering.course.credit_structure
 
 
 class WithdrawalRequest(Base):

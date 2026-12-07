@@ -126,8 +126,8 @@ async def _completed_credits_by_classification(student_id: UUID, db: AsyncSessio
         if not offering or not course:
             continue
         bucket = buckets[e.classification]
-        bucket["total"] += course.total_credits
-        bucket["courses"].append({"course_number": course.course_number, "course_title": course.title, "credits": course.total_credits})
+        bucket["total"] += e.credit_hours
+        bucket["courses"].append({"course_number": course.course_number, "course_title": course.title, "credits": e.credit_hours})
     for key in buckets:
         buckets[key]["courses"].sort(key=lambda c: c["course_number"])
     return buckets

@@ -36,6 +36,8 @@ from app.core.student_scope import (
     incharge_can_access_program, resolve_student_program,
 )
 
+from app.core import research_credit
+
 router = APIRouter(prefix="/credit-details", tags=["Student Credit Details"])
 
 # DPGS/VC remain global, read-only here, same as Super Admin (unchanged).
@@ -134,12 +136,12 @@ async def get_student_credit_details(
         if not o or not c:
             continue
         if e.status == "approved":
-            total_credit_taken += c.total_credits
+            total_credit_taken += e.credit_hours
         courses.append({
             "offering_id": str(o.id),
             "course_number": c.course_number,
             "course_title": c.title,
-            "course_credit": f"{c.total_credits}({c.credit_structure})",
+            "course_credit": f"{e.credit_hours}({e.credit_structure})",
             "credit_theory": c.credit_theory,
             "credit_practical": c.credit_practical,
             "semester_name": o.semester.name if o.semester else None,
@@ -159,5 +161,6 @@ async def get_student_credit_details(
         "courses": courses,
         "credit_summary": {
             "total_credit_taken": total_credit_taken,
+            "research": await research_credit.status(db, student_id),
         },
     }

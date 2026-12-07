@@ -37,7 +37,7 @@ import uuid
 from datetime import date
 
 import httpx
-from sqlalchemy import delete, func, select
+from sqlalchemy import text, delete, func, select
 
 from app.core.config import settings
 from app.core.security import create_access_token
@@ -487,6 +487,53 @@ async def t_grading_entry_isolation():
     assert r.status_code == 404, r.text
 
 
+async def _set_total(total):
+    async with AsyncSessionLocal() as db:
+        await db.execute(text("update ams_programs set research_credits = :t where id = :p"), {"t": total, "p": S["PG"].id})
+        await db.commit()
+
+
+async def t_research_credits():
+    from app.core import research_credit
+    async with AsyncSessionLocal() as db:
+        await db.execute(text("update ams_courses set credit_type = 'non_credit' where id = :c"), {"c": CRS["research"]})
+        await db.commit()
+    await _mk_user("s_cred", UserRole.STUDENT, S["D1"], program=S["PG"], college=S["COLLEGE"], roll=f"ZZRC-cred-{_TAG}", student_profile=True)
+    await _mk_committee("s_cred", ["ma_x"])
+    tok = await _session(U["s_cred"])
+    body = {"calendar_id": str(S["SEM"].calendar_id), "semester_id": str(S["SEM"].id), "offering_ids": [str(OFF["research"])]}
+    status = f"/enrollment/research-credits?semester_id={S['SEM'].id}"
+    real = research_credit.status
+    await _set_total(26)
+    try:
+        for credits in (None, 0, 27):
+            r = await _call("POST", "/enrollment/register", tok, json=body | ({} if credits is None else {"credits": {body["offering_ids"][0]: credits}}))
+            assert r.status_code == 400, (credits, r.text)
+        r = await _call("POST", "/enrollment/register", tok, json=body | {"credits": {body["offering_ids"][0]: 8}})
+        assert r.status_code == 201, r.text
+        assert (await _call("GET", status, tok)).json() == {"total": 26, "taken": 8, "remaining": 18, "is_final": False}
+        e = await _enrollment("s_cred", OFF["research"])
+        assert e.credits == 8
+        assert (await _call("DELETE", f"/enrollment/{e.id}", tok)).status_code == 204
+
+        async def final(*a, **k):
+            return (await real(*a, **k)) | {"is_final": True}
+        research_credit.status = final          # SAP is what marks the final semester; faked here
+        await _set_total(12)
+        r = await _call("POST", "/enrollment/register", tok, json=body)
+        assert r.status_code == 201, r.text
+        e = await _enrollment("s_cred", OFF["research"])
+        assert e.credits == 12, "final semester takes what remains by itself"
+        r = await _call("PATCH", f"/enrollment/{e.id}", TOK["ma_x"], params={"status": "approved"})
+        assert r.status_code == 200, r.text
+        await _set_total(14)
+        r = await _call("POST", f"/enrollment/registrations/{e.registration_id}/submit", tok)
+        assert r.status_code == 400 and "remaining 2 research" in r.text, r.text
+    finally:
+        research_credit.status = real
+        await _set_total(None)
+
+
 async def main() -> None:
     await _setup()
     try:
@@ -512,6 +559,7 @@ async def main() -> None:
             "process_enrollment: instructor CANNOT approve another instructor's student": t_process_enrollment_other_instructors_student_blocked,
             "bulk-approve: rows for a non-instructed student are skipped, not processed": t_bulk_approve_skips_students_not_instructed,
             "Grading: an instructor cannot save another instructor's student's entry (atomic, no partial save)": t_grading_entry_isolation,
+            "Research credits: chosen up to what remains; automatic and required in the final semester": t_research_credits,
         }.items():
             await _run(name, fn)
     finally:

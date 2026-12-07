@@ -93,6 +93,7 @@ from app.core.research_assignment import resolve_selected_external_examiner
 # Programme<->Department many-to-many redesign — single shared student-scope
 # resolvers (app/core/student_scope.py), re-exported under this file's
 # existing private names so every call site below is unchanged.
+from app.core import research_credit
 from app.core.sap import ams_gate
 from app.core import ug as ug_core
 from app.core.student_scope import (
@@ -320,7 +321,7 @@ async def _semester_active_credits(student_id: UUID, semester_id: UUID, db: Asyn
         )
     )
     return sum(
-        e.offering.course.total_credits
+        e.credit_hours
         for e in result.scalars().all()
         if e.offering and e.offering.course
     )
@@ -364,6 +365,8 @@ class RegisterCoursesRequest(BaseModel):
     calendar_id: UUID
     semester_id: UUID
     offering_ids: List[UUID]
+    # Research courses: this semester's credits, per offering.
+    credits: Optional[Dict[UUID, int]] = None
     # Major/Minor/Supporting discipline task (this revision) — OPTIONAL,
     # keyed by offering_id (as a string; UUID dict keys aren't valid JSON, so
     # the client sends string keys and pydantic parses them back to UUID via
@@ -459,8 +462,8 @@ def _enroll_dict(e: StudentEnrollment, registration: Optional[CourseRegistration
         "offering_id": str(e.offering_id),
         "course_number": e.offering.course.course_number if e.offering and e.offering.course else None,
         "course_title": e.offering.course.title if e.offering and e.offering.course else None,
-        "credit_structure": e.offering.course.credit_structure if e.offering and e.offering.course else None,
-        "credits": e.offering.course.total_credits if e.offering and e.offering.course else 0,
+        "credit_structure": e.credit_structure if e.offering and e.offering.course else None,
+        "credits": e.credit_hours if e.offering and e.offering.course else 0,
         "category": e.offering.course.category if e.offering and e.offering.course else None,
         "credit_type": e.offering.course.credit_type if e.offering and e.offering.course else None,
         # On-screen Registration Card Preview task (this revision) — mirrors
@@ -607,7 +610,7 @@ async def _registration_dict(r: CourseRegistration, db: AsyncSession) -> dict:
     active = sorted((e for e in all_items if e.status != "withdrawn"), key=lambda e: e.enrolled_at)
     withdrawn = sorted((e for e in all_items if e.status == "withdrawn"), key=lambda e: e.enrolled_at)
     selected_credits = sum(
-        e.offering.course.total_credits for e in active if e.offering and e.offering.course
+        e.credit_hours for e in active if e.offering and e.offering.course
     )
     # On-screen Registration Card Preview task (this revision) — a handful of
     # extra, purely-additive display fields so the frontend can render a
@@ -784,6 +787,8 @@ async def enroll(
     #     instructor_id is simply left NULL ("pending"), and
     #     backfill_pending_external_examiner_assignments (external_examiner.py)
     #     fills it in automatically once a selection later completes.
+    if research_credit.student_chooses(offering, course) and (await research_credit.status(db, user.id))["total"]:
+        raise HTTPException(400, "Register research courses from Course Registration, where you choose this semester's credits.")
     instructor_id = None
     if course.category == "research":
         if offering.research_assignment_type == "external_examiner":
@@ -806,6 +811,7 @@ async def enroll(
         existing_enrollment.processed_at = None
         existing_enrollment.remarks = None
         existing_enrollment.classification = None
+        existing_enrollment.credits = None
         existing_enrollment.instructor_id = instructor_id
         existing_enrollment.registration_id = None
         e = existing_enrollment
@@ -881,7 +887,6 @@ async def register_courses(
     # single-course `enroll()` checks exactly.
     offerings: dict[UUID, CourseOffering] = {}
     courses: dict[UUID, Course] = {}
-    requested_credits = 0
     # Offerings with a historical `withdrawn` StudentEnrollment row — this
     # batch REACTIVATES that same row per-offering below instead of
     # inserting a second one (Option A, mirrors the single-offering
@@ -915,7 +920,6 @@ async def register_courses(
             existing_withdrawn[oid] = dupe_enrollment
         offerings[oid] = offering
         courses[oid] = course
-        requested_credits += course.total_credits
 
     # Research Course task: resolved ONCE for the whole request per STRATEGY
     # (same student, same instant, same transaction) — never per-offering —
@@ -1016,6 +1020,22 @@ async def register_courses(
             await db.rollback()
             raise HTTPException(409, "You already have a course registration for this semester. Please retry.")
 
+    # Research credits: the student's choice, within what is left of the programme total; automatic in the final semester.
+    chosen: dict[UUID, int] = {}
+    research = [oid for oid in body.offering_ids if research_credit.is_research(courses[oid])]
+    rc = await research_credit.status(db, user.id, body.semester_id) if research else None
+    if rc and rc["total"]:
+        split = [oid for oid in research if research_credit.student_chooses(offerings[oid], courses[oid])]
+        fixed = sum(courses[oid].total_credits for oid in research if oid not in split)
+        left = rc["remaining"] - fixed
+        if rc["is_final"] and len(split) == 1:
+            chosen = {split[0]: left}
+        else:
+            chosen = {oid: (body.credits or {}).get(oid, 0) for oid in split}
+        if left < 0 or any(v < 1 for v in chosen.values()) or sum(chosen.values()) > left:
+            raise HTTPException(400, f"Choose research credits from 1 up to what remains: {rc['taken']} of {rc['total']} already taken, {rc['remaining']} remaining.")
+    requested_credits = sum(chosen.get(oid, courses[oid].total_credits) for oid in body.offering_ids)
+
     # 20-credit cap (Section 7/8) — always computed live, never trusted from
     # the client, and evaluated against the FULL prospective total (existing
     # active credits + everything requested in this call).
@@ -1048,12 +1068,13 @@ async def register_courses(
             reactivated.processed_at = None
             reactivated.remarks = None
             reactivated.classification = classification
+            reactivated.credits = chosen.get(oid)
             reactivated.instructor_id = resolved_instructor_id
             reactivated.registration_id = registration.id
         else:
             db.add(StudentEnrollment(
                 student_id=user.id, offering_id=oid, registration_id=registration.id, classification=classification,
-                instructor_id=resolved_instructor_id,
+                instructor_id=resolved_instructor_id, credits=chosen.get(oid),
             ))
     try:
         await db.commit()
@@ -1070,6 +1091,11 @@ async def register_courses(
 
     await db.refresh(registration)
     return {"id": str(registration.id), "message": "Registration submitted.", "stage": registration.stage}
+
+
+@router.get("/research-credits")
+async def research_credits(semester_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.STUDENT))):
+    return await research_credit.status(db, user.id, semester_id)
 
 
 @router.get("/sap-gate")
@@ -1129,8 +1155,8 @@ async def my_enrollments(
             "registration_stage": registration.stage if registration else None,
             "course_number": c.course_number if c else None,
             "course_title": c.title if c else None,
-            "credit_structure": c.credit_structure if c else None,
-            "credits": c.total_credits if c else 0,
+            "credit_structure": e.credit_structure if c else None,
+            "credits": e.credit_hours if c else 0,
             "category": c.category if c else None,
             "credit_type": c.credit_type if c else None,
             # Major/Minor/Supporting discipline task (this revision).
@@ -1419,6 +1445,10 @@ async def submit_registration_card(
     except ClassificationError as exc:
         raise HTTPException(400, str(exc))
 
+    rc = await research_credit.status(db, r.student_id, r.semester_id)
+    if rc["is_final"] and rc["remaining"]:
+        raise HTTPException(400, f"This is your final semester: register the remaining {rc['remaining']} research credit(s) before submitting.")
+
     r.stage = "major_advisor_pending"
     r.card_submitted_at = datetime.now(timezone.utc)
     r.revert_remark = None; r.reverted_at = None
@@ -1505,8 +1535,8 @@ async def _build_registration_card_context(r: CourseRegistration, db: AsyncSessi
         groups[e.classification].append({
             "course_number": c.course_number if c else None,
             "course_title": c.title if c else None,
-            "credit_structure": c.credit_structure if c else None,
-            "credits": c.total_credits if c else 0,
+            "credit_structure": e.credit_structure if c else None,
+            "credits": e.credit_hours if c else 0,
             "nature": "Non-Credit" if c and c.credit_type == "non_credit" else "Credit",
             "instructors": ", ".join(fa.faculty.full_name for fa in o.faculty_assignments if fa.faculty) if o else "",
         })

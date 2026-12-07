@@ -77,7 +77,7 @@ async def _build_admit_card_data(card: AdmitCard, db: AsyncSession) -> dict:
             courses.append({
                 "course_number": c.course_number if c else "—",
                 "course_title": c.title if c else "—",
-                "credit_structure": c.credit_structure if c else "—",
+                "credit_structure": e.credit_structure if c else "—",
                 "section": o.section,
             })
 

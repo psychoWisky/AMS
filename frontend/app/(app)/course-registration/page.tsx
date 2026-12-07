@@ -15,6 +15,7 @@ interface Semester { id: string; calendar_id: string; name: string; }
 interface DepartmentOpt { id: string; name: string; code: string; }
 interface Offering {
   id: string; course_number: string; course_title: string; credit_structure: string; credits: number;
+  research_assignment_type?: string | null;
   category: string | null; credit_type: string | null; is_research: boolean;
   semester_name: string | null; department_id: string | null; department_name: string | null; faculty_names: string[];
   status: string; enrolled_count: number; max_enrollment: number; program_level: string | null;
@@ -371,6 +372,18 @@ function PgCourseRegistration() {
   // now correctly includes the pre-registration legacy items above too) —
   // never a second, independently-computed total that could drift from the
   // backend's once a registration exists.
+  // Research courses: the student picks this semester's credits; SAP's final semester takes whatever remains.
+  const { data: research } = useQuery<{ total: number | null; taken: number; remaining: number | null; is_final: boolean }>({
+    queryKey: ["ams-research-credits", semesterId],
+    queryFn: async () => (await api.get("/enrollment/research-credits", { params: { semester_id: semesterId } })).data,
+    enabled: !!semesterId,
+  });
+  const [researchPick, setResearchPick] = useState<Record<string, number>>({});
+  const isResearch = (o: Offering) => !!o.is_research && o.credit_type === "non_credit";
+  const studentChooses = (o: Offering) => !!research?.total && isResearch(o) && o.research_assignment_type !== "external_examiner";
+  const fixedResearch = offerings.filter((o) => selected.has(o.id) && isResearch(o) && !studentChooses(o)).reduce((n, o) => n + o.credits, 0);
+  const creditsOf = (o: Offering) => !studentChooses(o) ? o.credits : research!.is_final ? Math.max(0, research!.remaining! - fixedResearch) : researchPick[o.id] ?? 0;
+
   const usedCredits = currentRegistration?.selected_credits ?? activeItems.reduce((sum, it) => sum + (it.credits || 0), 0);
   const remainingCredits = MAX_SEMESTER_CREDITS - usedCredits;
   const registeredOfferingIds = new Set(activeItems.map((it) => it.offering_id));
@@ -429,7 +442,7 @@ function PgCourseRegistration() {
   const levelCounts = availableOfferings.reduce<Record<string, number>>((n, o) => ({ ...n, [o.program_level ?? ""]: (n[o.program_level ?? ""] ?? 0) + 1 }), {});
   const selectedCredits = Array.from(selected).reduce((sum, id) => {
     const o = availableOfferings.find((x) => x.id === id);
-    return sum + (o?.credits || 0);
+    return sum + (o ? creditsOf(o) : 0);
   }, 0);
   const allApproved = activeItems.length > 0 && activeItems.every((it) => it.status === "approved");
 
@@ -450,11 +463,13 @@ function PgCourseRegistration() {
   function invalidateAll() {
     qc.invalidateQueries({ queryKey: ["ams-my-registrations"] });
     qc.invalidateQueries({ queryKey: ["ams-eligible-offerings"] });
+    qc.invalidateQueries({ queryKey: ["ams-research-credits"] });
   }
 
   const submitRegistration = useMutation({
     mutationFn: () => api.post("/enrollment/register", {
       calendar_id: calendarId, semester_id: semesterId, offering_ids: Array.from(selected),
+      credits: Object.fromEntries(offerings.filter((o) => selected.has(o.id) && studentChooses(o)).map((o) => [o.id, creditsOf(o)])),
       // Major/Minor/Supporting discipline task (this revision) — every
       // offering in this batch shares the currently-selected classification
       // (omitted entirely when unclassified, preserving the exact
@@ -559,6 +574,13 @@ function PgCourseRegistration() {
               <p className={`text-2xl font-bold ${remainingCredits > 0 ? "text-[#0D6E6E]" : "text-gray-400"}`}>{Math.max(0, remainingCredits)}</p>
             </div>
           </div>
+
+          {!!research?.total && (
+            <p className="text-sm text-gray-700 -mt-2 mb-5">
+              Research credits: <b>{research.taken}</b> of {research.total} taken, <b>{research.remaining}</b> remaining.
+              {research.is_final && research.remaining! > 0 && " This is your final semester: register all of them."}
+            </p>
+          )}
 
           {(currentRegistration || activeItems.length > 0) && (
             <div className="bg-white rounded-2xl border border-gray-200 p-5 mb-6">
@@ -759,16 +781,29 @@ function PgCourseRegistration() {
                   </thead>
                   <tbody>
                     {shownOfferings.map((o, i) => {
-                      const wouldExceed = !selected.has(o.id) && usedCredits + selectedCredits + o.credits > MAX_SEMESTER_CREDITS;
+                      const wouldExceed = !selected.has(o.id) && usedCredits + selectedCredits + creditsOf(o) > MAX_SEMESTER_CREDITS;
                       return (
-                        <tr key={o.id} onClick={() => !wouldExceed && toggle(o.id, o.credits)}
+                        <tr key={o.id} onClick={() => !wouldExceed && toggle(o.id, creditsOf(o))}
                           className={`${wouldExceed ? "opacity-40 cursor-not-allowed" : "cursor-pointer"} ${i % 2 === 0 ? "bg-white" : "bg-gray-50/50"} hover:bg-[#E6F4F4]`}
                           title={wouldExceed ? `Exceeds the ${MAX_SEMESTER_CREDITS}-credit semester limit` : undefined}>
                           <td className="px-4 py-3">{selected.has(o.id) ? <CheckSquare size={18} className="text-[#0D6E6E]" /> : <Square size={18} className="text-gray-400" />}</td>
                           <td className="px-4 py-3 font-mono font-bold text-[#0D6E6E] whitespace-nowrap">{o.course_number}</td>
                           <td className="px-4 py-3">{o.course_title}</td>
                           <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{o.department_name ?? "—"}</td>
-                          <td className="px-4 py-3 font-mono">{o.credit_structure} ({o.credits})</td>
+                          <td className="px-4 py-3 font-mono">
+                            {!studentChooses(o) ? `${o.credit_structure} (${o.credits})`
+                              : research!.is_final ? `${creditsOf(o)} (final semester: all remaining)`
+                              : research!.remaining === 0 ? "All research credits taken"
+                              : (
+                                <select aria-label={`Credits for ${o.course_number}`} value={researchPick[o.id] ?? ""}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => setResearchPick((p) => ({ ...p, [o.id]: Number(e.target.value) }))}
+                                  className="border border-gray-300 rounded-lg px-2 py-1.5 text-sm bg-white">
+                                  <option value="" disabled>Choose credits</option>
+                                  {Array.from({ length: research!.remaining! }, (_, n) => <option key={n + 1} value={n + 1}>{n + 1}</option>)}
+                                </select>
+                              )}
+                          </td>
                           <td className="px-4 py-3 text-gray-600">{o.credit_type ? CREDIT_TYPE_LABELS[o.credit_type] : "—"}</td>
                           <td className="px-4 py-3 text-gray-600">{o.faculty_names.join(", ") || "—"}</td>
                         </tr>

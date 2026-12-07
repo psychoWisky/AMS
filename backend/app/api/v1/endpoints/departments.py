@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.db.base import get_db
 from app.core.dependencies import get_current_user, require_roles
@@ -48,11 +48,13 @@ class DeptUpdate(BaseModel):
 class ProgramIn(BaseModel):
     name: str; code: str; level: str = "UG"
     duration_years: int = 4
+    research_credits: Optional[int] = Field(None, ge=0, le=200)    # 0 / empty = not enforced
 
 class ProgramUpdate(BaseModel):
     name: Optional[str] = None
     level: Optional[str] = None
     duration_years: Optional[int] = None
+    research_credits: Optional[int] = Field(None, ge=0, le=200)
     is_active: Optional[bool] = None
 
 class ProgramDepartmentIn(BaseModel):
@@ -155,7 +157,7 @@ async def list_programs(include_inactive: bool = False, db: AsyncSession = Depen
     if not include_inactive: q = q.where(Program.is_active == True)
     result = await db.execute(q.order_by(Program.name))
     return [{"id": str(p.id), "name": p.name, "code": p.code, "level": p.level,
-             "duration_years": p.duration_years, "is_active": p.is_active}
+             "duration_years": p.duration_years, "research_credits": p.research_credits, "is_active": p.is_active}
             for p in result.scalars().all()]
 
 
@@ -177,7 +179,7 @@ async def update_program(
     p = await db.get(Program, program_id)
     if not p: raise HTTPException(404, "Program not found.")
     for k, v in body.model_dump(exclude_none=True).items():
-        setattr(p, k, v)
+        setattr(p, k, (v or None) if k == "research_credits" else v)
     await db.commit()
     return {"message": "Program updated."}
 

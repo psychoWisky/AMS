@@ -15,7 +15,7 @@ interface ProgressCourse {
 interface ProgressData {
   student: { id: string; name: string | null; roll_no: string | null; department_name: string | null; program_name: string | null; program_level: string | null };
   courses: ProgressCourse[];
-  credit_summary: { total_credit_taken: number };
+  credit_summary: { total_credit_taken: number; research?: { total: number | null; taken: number; remaining: number | null } };
 }
 // Published semester results only (Controller of Examination compiles + publishes them). GPA/CGPA
 // come from the server as 3-decimal truncated strings; CGPA does not exist for the first semester.
@@ -192,9 +192,11 @@ export default function AcademicProgressPage() {
               <p className="text-sm text-gray-600">Total Credit Taken (approved enrollments)</p>
               <p className="text-2xl font-bold text-[#0D6E6E]">{progress.credit_summary.total_credit_taken}</p>
             </div>
-            <p className="text-xs text-gray-500 mt-2">
-              Thesis Evaluation, Total, and Remaining Credit are not shown — AMS does not currently define a thesis-evaluation value or a required-credit total for any program.
-            </p>
+            {!!progress.credit_summary.research?.total && (
+              <p className="text-sm text-gray-700 mt-2">
+                Research credits: <b>{progress.credit_summary.research.taken}</b> of {progress.credit_summary.research.total} taken, <b>{progress.credit_summary.research.remaining}</b> remaining.
+              </p>
+            )}
           </div>
 
           {/* Results / GPA */}
