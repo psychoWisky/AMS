@@ -10,9 +10,11 @@ import os
 import subprocess
 import sys
 import uuid
-from sqlalchemy import text as sqltext
+from sqlalchemy import event, text as sqltext
+from sqlalchemy.orm import Session
 from datetime import date, datetime, timezone
 
+from app.core.withdrawal import _freeze_withdrawn
 from app.models.academic import Semester
 from app.models.course import Course, CourseOffering
 from app.models.grading import StudentSemesterResult, StudentSemesterResultCourse
@@ -22,6 +24,9 @@ from tests.test_sap_academic_integration import Enforced, set_elig
 
 R73, R74, R75 = "0073_login_otps", "0074_result_versions", "0075_sap_academic_integration"
 OVERRIDE = "SAP_ALLOW_DESTRUCTIVE_DOWNGRADE"
+
+# This file runs today's code on pre-0078 schemas, where the withdrawal freeze has no column to read.
+event.remove(Session, "before_flush", _freeze_withdrawn)
 
 
 def alembic(*args, **env) -> subprocess.CompletedProcess:
@@ -62,6 +67,7 @@ async def t_head_has_the_new_schema_and_guards():
 
 async def t_0075_downgrade_refuses_while_data_would_be_lost_and_drops_cleanly_with_the_override():
     sc = await H.scenario("mg_soft", map_student=True, eligible=False, with_fee=False)         # a mapped window and a mapped progression row exist now
+    await H.mk_user("mg_student", UserRole.STUDENT, program_id=H.W["prog"], college_id=H.W["college"])      # while at head: today's User model needs the newest columns
     await H.engine.dispose()
     before = (await rev(), await n_sap_tables(), await guard())
     r = alembic("downgrade", R74)
@@ -86,7 +92,7 @@ async def t_0074_backfills_published_results_and_its_downgrade_protects_publishe
     await H.engine.dispose()
     cal = await H.new_calendar("mg_calendar")
     sem = (await H.new_semesters(cal))["odd"]
-    s = await H.mk_user("mg_student", UserRole.STUDENT, program_id=H.W["prog"], college_id=H.W["college"])
+    s = H.U["mg_student"]
     now = datetime.now(timezone.utc)
     async with H.AsyncSessionLocal() as db:
         c = Course(course_number=f"ZZMG{H.TAG}", title="ZZTEST migration course", credit_theory=2, credit_practical=0, course_type="theory", program_level="PG", category="core", credit_type="credit")

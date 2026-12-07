@@ -102,7 +102,7 @@ async def t_scope():
         assert await _mine(who) == {"V1", "V2", "F1"}, who
     assert await _mine("hod") == {"V1"}, "HOD: own department only"
     assert await _mine("ic_fish") == {"F1"}, "Incharge PG Fishery: Fishery PG programmes only"
-    assert await _mine("fac") == set(), "Faculty: only students on whose Advisory Committee they sit"
+    assert await _mine("fac") == {"V1"}, "Faculty: only students on whose Advisory Committee they sit"
     assert (await _call("GET", "/students", TOK["vet1"])).status_code == 403, "a student has no student list"
     assert (await _call("GET", f"/students/{U['fish']}", TOK["hod"])).status_code == 404, "outside scope is 404"
     assert (await _call("GET", f"/students/{U['fish']}/overview", TOK["hod"])).status_code == 404

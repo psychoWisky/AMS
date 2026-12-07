@@ -5,7 +5,7 @@
     User.is_active AND ( holds a SUPER_ADMIN assignment
                          OR ( legacy User.role is SUPER_ADMIN AND the account has NO assignment rows at all ) )
 
-This file proves, with synthetic accounts and REAL authorization (an SA-only endpoint, `GET /students`, with real sessions and
+This file proves, with synthetic accounts and REAL authorization (an SA-only endpoint, `GET /auth/users/bulk-upload/template`, with real sessions and
 `POST /auth/switch-role`), that:
   * the definition agrees with what authorization actually grants in every account state — legacy-only (self-heal), assignment-
     only (legacy role differs), multiple assignments, legacy SUPER_ADMIN with no SUPER_ADMIN assignment (never authorized), and
@@ -92,7 +92,7 @@ async def _authorized(uid) -> bool:
     """REAL authorization: can this account act as Super Admin? A fresh session on an SA-only endpoint, then (if it holds an SA
     assignment) after `POST /auth/switch-role` into it."""
     tok, _ = await t._session_for(uid)
-    if (await t._call("GET", "/students?page=1&page_size=1", tok)).status_code == 200:
+    if (await t._call("GET", "/auth/users/bulk-upload/template", tok)).status_code == 200:
         return True
     me = await t._call("GET", "/auth/me", tok)
     if me.status_code != 200:
@@ -102,7 +102,7 @@ async def _authorized(uid) -> bool:
         return False
     if (await t._call("POST", "/auth/switch-role", tok, json={"assignment_id": sa[0]["id"]})).status_code != 200:
         return False
-    return (await t._call("GET", "/students?page=1&page_size=1", tok)).status_code == 200
+    return (await t._call("GET", "/auth/users/bulk-upload/template", tok)).status_code == 200
 
 
 async def _defn(uid) -> bool:
@@ -111,7 +111,7 @@ async def _defn(uid) -> bool:
 
 
 async def _can_act(uid, pin=None) -> bool:
-    return (await t._call("GET", "/students?page=1&page_size=1", await _token(uid, pin))).status_code == 200
+    return (await t._call("GET", "/auth/users/bulk-upload/template", await _token(uid, pin))).status_code == 200
 
 
 # ═══ 1. the definition equals real authorization ═══════════════════════════
