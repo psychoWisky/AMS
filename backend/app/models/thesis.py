@@ -62,7 +62,7 @@ THESIS_TYPES = ("initial", "final")
 THESIS_STATUSES = (
     "draft", "committee_pending", "major_advisor_pending", "hod_pending", "librarian_pending",
     "incharge_pending", "dpgs_pending", "external_examiner_pending",
-    "incharge_final_pending", "dpgs_final_pending", "approved", "reverted",
+    "incharge_final_pending", "viva_pending", "dpgs_final_pending", "approved", "reverted",
 )
 THESIS_CYCLE_STATUSES = ("active", "approved", "reverted")
 # "dpgs" = approves and sends the Thesis for external evaluation.

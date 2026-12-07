@@ -188,9 +188,11 @@ async def upload_evaluated_thesis(
 @router.get("/{thesis_id}/evaluations/{evaluation_id}/evaluated-thesis")
 async def download_evaluated_thesis(
     thesis_id: UUID, evaluation_id: UUID, db: AsyncSession = Depends(get_db),
-    user: User = Depends(require_roles(UserRole.EXTERNAL_EXAMINER, UserRole.DPGS, UserRole.SUPER_ADMIN, *INCHARGE_SCOPE_ROLES)),
+    user: User = Depends(require_roles(UserRole.EXTERNAL_EXAMINER, UserRole.DPGS, UserRole.SUPER_ADMIN, *INCHARGE_SCOPE_ROLES, *T._BELOW_INCHARGE)),
 ):
     t, ev = await _evaluation_for_actor(thesis_id, evaluation_id, user, db, pending=False)
+    if user.active_role in T._BELOW_INCHARGE and not (ev.status == "approved" and await T._viva_sent(t.student_id, db)):
+        raise HTTPException(404, "No marked-up thesis was uploaded.")
     if not ev.thesis_stored_filename:
         raise HTTPException(404, "No marked-up thesis was uploaded.")
     return Response(T._read_stored(t.id, ev.thesis_stored_filename), media_type=_DOCX,
@@ -244,13 +246,14 @@ async def evaluation_document(
     db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
 ):
     """The three forms, rendered on demand. Gradesheet and bill: the examiner (own), Incharge, DPGS, Super Admin (VC: gradesheet).
-    The report additionally reaches every other viewer of the thesis once DPGS has approved it (unchanged rule)."""
+    The report additionally reaches other viewers once DPGS has approved it — Student, Major Advisor and HOD only after "Send for Viva Voce"."""
     t, ev = await _evaluation_for_actor(thesis_id, evaluation_id, user, db, pending=False)
     role = user.active_role
     allowed = {UserRole.EXTERNAL_EXAMINER, UserRole.DPGS, UserRole.SUPER_ADMIN, *INCHARGE_SCOPE_ROLES}
     if kind == "gradesheet":
         allowed.add(UserRole.VICE_CHANCELLOR)
-    if role not in allowed and not (kind == "report" and ev.status == "approved"):
+    if role not in allowed and not (kind == "report" and ev.status == "approved"
+                                    and (role not in T._BELOW_INCHARGE or await T._viva_sent(t.student_id, db))):
         raise HTTPException(404, "Document not found.")
     if ev.report_form is None or (kind == "bill" and not T._can_see_bill(ev, user)):
         raise HTTPException(404, "Document not found.")
@@ -293,7 +296,7 @@ async def final_gradesheet(thesis_id: UUID, db: AsyncSession = Depends(get_db), 
     t = await T._get_thesis(thesis_id, db)
     await T._authorize_view(t, user, db)
     staff = user.active_role in (UserRole.DPGS, UserRole.SUPER_ADMIN, UserRole.VICE_CHANCELLOR, *INCHARGE_SCOPE_ROLES)
-    if t.final_marks is None or not (staff or t.status == "approved") or user.active_role == UserRole.EXTERNAL_EXAMINER:
+    if t.final_marks is None or not staff:
         raise HTTPException(404, "Document not found.")
     o = outcome(t.final_marks)
     by = await db.get(User, t.final_marks_by) if t.final_marks_by else None

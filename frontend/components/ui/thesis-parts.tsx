@@ -49,7 +49,7 @@ export interface ThesisDetail {
   my_evaluation: ExternalReportRow | null;
   stages?: ThesisStage[]; signature_table?: SignatureRow[];
   external_report?: ExternalReportRow[]; external_evaluation_completed?: boolean;
-  final_marks?: number | null; has_final_gradesheet?: boolean; can_create_final?: boolean;
+  final_marks?: number | null; has_final_gradesheet?: boolean; can_create_final?: boolean; can_send_viva?: boolean; viva_sent?: boolean;
 }
 
 // Initial Thesis's 7 Student Documents (Annexure-IV REMOVED). PG25 and Certificate I are
@@ -196,9 +196,10 @@ export function RevertNotice({ info }: { info: RevertInfo }) {
 }
 
 export function ExternalReportTable({ thesisId, rows, onEnter }: { thesisId: string; rows: ExternalReportRow[]; onEnter?: (row: ExternalReportRow) => void }) {
-  const staff = rows.some((r) => r.has_thesis !== undefined);   // examiner details are only sent to the Incharge, DPGS and Super Admin
+  const details = rows.some((r) => r.has_thesis !== undefined);   // sent to student/advisor/HOD only after "Send for Viva Voce"
+  const staff = rows.some((r) => r.marks !== undefined);          // gradesheet and bill: Incharge, DPGS, Super Admin
   const canEnter = !!onEnter && rows.some((r) => r.can_submit);
-  const heads = ["#SL NO", "Name", ...(staff ? ["Designation", "Address", "Evaluated Thesis", "Gradesheet"] : []), "Evaluation Report",
+  const heads = ["#SL NO", "Name", ...(details ? ["Designation", "Address", "Evaluated Thesis"] : []), ...(staff ? ["Gradesheet"] : []), "Evaluation Report",
     ...(staff ? ["Remuneration Bill"] : []), "Status", ...(canEnter ? ["On examiner's behalf"] : [])];
   const link = (show: boolean | undefined, text: string, path: string) => show
     ? <button type="button" onClick={() => openThesisDocument(path)} className="text-[#0D6E6E] font-semibold underline">{text}</button>
@@ -216,9 +217,9 @@ export function ExternalReportTable({ thesisId, rows, onEnter }: { thesisId: str
               <tr key={r.id} className="border-b border-gray-50 last:border-0 align-top">
                 <td className="px-4 py-2.5">{i + 1}</td>
                 <td className="px-4 py-2.5 font-semibold text-gray-800">{r.name}</td>
-                {staff && <td className="px-4 py-2.5">{r.designation ?? "—"}</td>}
-                {staff && <td className="px-4 py-2.5">{r.address ?? "—"}</td>}
-                {staff && <td className="px-4 py-2.5">{link(r.has_thesis, "Download", `${base}/evaluated-thesis`)}</td>}
+                {details && <td className="px-4 py-2.5">{r.designation ?? "—"}</td>}
+                {details && <td className="px-4 py-2.5">{r.address ?? "—"}</td>}
+                {details && <td className="px-4 py-2.5">{link(r.has_thesis, "Download", `${base}/evaluated-thesis`)}</td>}
                 {staff && <td className="px-4 py-2.5">{link(r.has_form, "Gradesheet", `${base}/documents/gradesheet`)}</td>}
                 <td className="px-4 py-2.5 space-x-2">
                   {r.has_form ? link(r.report_available, "Report", `${base}/documents/report`) : link(r.has_report_file && r.report_available, "Report", `${base}/report`)}

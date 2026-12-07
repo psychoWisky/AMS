@@ -56,6 +56,7 @@ from app.core.student_scope import (
 )
 from app.db.base import get_db
 from app.models.enrollment import CourseRegistration
+from app.models.audit import Notification
 from app.models.external_examiner import ExternalExaminer, ExternalExaminerAssignment, ExternalExaminerSelectionResult
 from app.models.ppw import Ppw
 from app.models.research import AdvisoryCommittee, CommitteeMember
@@ -66,7 +67,7 @@ from app.models.thesis import (
     Thesis, ThesisApprovalCycle, ThesisApprovalStage, ThesisDocument, ThesisExternalEvaluation,
     ThesisSeminarCertificate, ThesisSeminarCertificateSignature,
 )
-from app.models.user import Department, Program, User, UserRole
+from app.models.user import Department, Program, User, UserRole, UserRoleAssignment
 from app.utils.pdf import ChromiumRenderFailed, ChromiumUnavailable, get_logo_data_uri, render_html_documents
 from app.utils.pdf_merge import InvalidPdf, inspect_pdf
 
@@ -75,6 +76,9 @@ router = APIRouter(prefix="/thesis", tags=["Initial Thesis"])
 
 _PG_PHD_LEVELS = ("PG", "PhD")
 _EDITABLE_STATUSES = ("draft", "reverted")
+# `viva_pending`: the Final Thesis row the Incharge opens with "Send for Viva Voce"; the student cannot work on it until the Viva certificate is approved.
+_UNSUBMITTED_STATUSES = ("draft", "viva_pending")
+_BELOW_INCHARGE = (UserRole.STUDENT, UserRole.FACULTY, UserRole.HOD)   # see the examiners' work only once sent for Viva Voce
 _APPROVER_ROLES = (UserRole.FACULTY, UserRole.HOD, UserRole.LIBRARIAN, *INCHARGE_SCOPE_ROLES, UserRole.DPGS)
 # Every approval is a plain confirmed action (no email OTP) since 2026-11-27.
 _REVERTIBLE_STAGES = ("committee_member", "major_advisor", "hod", "librarian", "incharge_academic_cell", "dpgs")  # dpgs_final has no revert path this phase
@@ -92,6 +96,7 @@ _PHASE_FOR_STAGE = {
 }
 _STATUS_LABELS = {
     "draft": "Draft",
+    "viva_pending": "Awaiting Viva Voce",
     "committee_pending": "Advisory Committee Approval Pending",
     "major_advisor_pending": "Major Advisor Approval Pending",
     "hod_pending": "HOD Approval Pending",
@@ -519,7 +524,7 @@ async def _authorize_view(t: Thesis, user: User, db: AsyncSession) -> None:
     if role == UserRole.SUPER_ADMIN:
         return
     if role == UserRole.VICE_CHANCELLOR:
-        if t.status == "draft":
+        if t.status in _UNSUBMITTED_STATUSES:
             raise _not_found()
         return
     if role == UserRole.STUDENT:
@@ -561,7 +566,7 @@ async def _authorize_view(t: Thesis, user: User, db: AsyncSession) -> None:
                     return
             if role == UserRole.DPGS and cert.status in ("dpgs_pending", "approved"):
                 return
-    if t.status == "draft":
+    if t.status in _UNSUBMITTED_STATUSES:
         raise _not_found()
     if role in (UserRole.DPGS, UserRole.LIBRARIAN):
         return
@@ -735,21 +740,22 @@ def _staff_evaluation_row(ev: ThesisExternalEvaluation, t: Thesis, viewer: User)
             "can_submit": _open_for_submission(ev, t), "has_bill": _can_see_bill(ev, viewer)}
 
 
-def _external_report_section(t: Thesis, viewer: User) -> dict:
-    """Confidentiality-by-omission (External Examiner Selection's own established pattern):
-    a Student sees ONLY evaluations DPGS has approved (Section 22/23 — before that, the field
-    is genuinely absent, never an empty/pending placeholder). An assigned Examiner sees only
-    their OWN row. DPGS/Super Admin see every row, any status. Every other approver
-    (HOD/Librarian/Incharge/Major Advisor) gets no examiner-identifying detail at all — only
-    a plain completion boolean — mirroring the confidentiality boundary the External Examiner
-    Selection module already enforces for the very same VC decision."""
+async def _viva_sent(student_id: UUID, db: AsyncSession) -> bool:
+    """"Send for Viva Voce" is what creates the Final Thesis row."""
+    return (await db.execute(select(Thesis.id).where(Thesis.student_id == student_id, Thesis.thesis_type == "final"))).first() is not None
+
+
+def _external_report_section(t: Thesis, viewer: User, viva_sent: bool) -> dict:
+    """Confidentiality-by-omission. An assigned Examiner gets nothing here (their own row is `my_evaluation`). The Incharge, DPGS and Super Admin
+    see every row, any status. Student, Major Advisor and HOD see the examiner's details, report and marked-up thesis only after the Incharge has
+    sent the student for Viva Voce — never marks, gradesheet or bill. Everyone else gets only a completion flag."""
     role = viewer.active_role
     any_approved = any(ev.status == "approved" for ev in t.evaluations)
-    if role == UserRole.STUDENT:
-        rows = [_evaluation_row(ev) for ev in t.evaluations if ev.status == "approved"]
-        if rows:
-            return {"external_report": rows}
-        return {"external_evaluation_completed": False}
+    if role in _BELOW_INCHARGE:
+        hidden = ("marks", "can_submit", "has_bill")
+        rows = [{k: v for k, v in _staff_evaluation_row(ev, t, viewer).items() if k not in hidden}
+                for ev in t.evaluations if ev.status == "approved"] if viva_sent else []
+        return {"external_report": rows} if rows else {"external_evaluation_completed": any_approved}
     if role == UserRole.EXTERNAL_EXAMINER:
         return {"external_evaluation_completed": any_approved}
     if role in (UserRole.DPGS, UserRole.SUPER_ADMIN):
@@ -851,13 +857,16 @@ async def _thesis_dict(t: Thesis, viewer: User, db: AsyncSession) -> dict:
         ),
         "my_evaluation": _staff_evaluation_row(my_evaluation, t, viewer) if my_evaluation else None,
         "final_marks": float(t.final_marks) if t.final_marks is not None and viewer.active_role in (UserRole.DPGS, UserRole.SUPER_ADMIN, UserRole.VICE_CHANCELLOR, *INCHARGE_SCOPE_ROLES) else None,
-        "has_final_gradesheet": t.final_marks is not None,
+        "has_final_gradesheet": t.final_marks is not None and viewer.active_role in (UserRole.DPGS, UserRole.SUPER_ADMIN, UserRole.VICE_CHANCELLOR, *INCHARGE_SCOPE_ROLES),
         "can_create_final": t.status == "incharge_final_pending" and viewer.active_role in INCHARGE_SCOPE_ROLES,
     }
     if not is_examiner:
         body["stages"] = [_stage_dict(st, dept_names) for st in cycle.stages] if cycle else []
         body["signature_table"] = _signature_table(t, cycle)
-        body.update(_external_report_section(t, viewer))
+        viva_sent = not is_final and await _viva_sent(t.student_id, db)
+        body["can_send_viva"] = (not is_final and t.status == "approved" and not viva_sent and viewer.active_role in INCHARGE_SCOPE_ROLES)
+        body["viva_sent"] = viva_sent
+        body.update(_external_report_section(t, viewer, viva_sent))
         if viewer.active_role in (UserRole.DPGS, UserRole.SUPER_ADMIN) and not is_final and not t.evaluations:
             # No evaluation rows exist until DPGS approves and sends the thesis for evaluation, so show the examiner(s) the VC has already selected (active assignments).
             picked = (await db.execute(
@@ -883,54 +892,55 @@ async def create_thesis(
     confirmed Final Thesis rules — `ThesisCreateIn` has no such field at all, so a client body
     of `{"thesis_type": "final"}` is simply ignored/rejected by the schema, never trusted).
 
-    **Server-determined classification** (this revision): the FIRST call ever for a student
-    creates `thesis_type="initial"`. A SECOND call is only accepted once that Initial Thesis has
-    reached `status == "approved"` — pending, reverted, or otherwise incomplete Initial Thesis
-    blocks Final Thesis creation entirely — and creates a genuinely SEPARATE
-    `thesis_type="final"` row (never a version/cycle of the Initial one), so Final Thesis gets
-    its own independent documents/plagiarism-data/approval-history for free. A THIRD call is
-    always rejected (`409`) — one Initial + one Final is the maximum, each independently
-    database-enforced (`uq_thesis_initial_per_student`/`uq_thesis_final_per_student`); the
-    checks below only give a friendly message.
+    This only ever creates the INITIAL Thesis. The Final Thesis is a separate row opened by the Incharge's "Send for Viva Voce"
+    (`send_for_viva`), which the student can work on once the Viva Voce Certificate is approved.
 
-    Thesis Title fallback (unchanged for Initial): the student's own PPW `research_title` is
-    used when non-blank; `body.title` is a prefill/override. For a Final Thesis, the title
-    instead defaults to the Initial Thesis's own `title_snapshot` (the same research, now in its
-    final form) — `body.title` may still override it. Whichever title is used is captured ONCE
-    into `title_snapshot` and never resynced afterward, exactly as before."""
+    Thesis Title: the student's own PPW `research_title` is used when non-blank; `body.title` is a prefill/override, captured ONCE into
+    `title_snapshot` and never resynced."""
     program = await db.get(Program, user.program_id) if user.program_id else None
     if not program or program.level not in _PG_PHD_LEVELS:
         raise HTTPException(403, "The Thesis is available to postgraduate students only.")
-    existing_final = (await db.execute(select(Thesis.id).where(Thesis.student_id == user.id, Thesis.thesis_type == "final"))).scalar_one_or_none()
-    if existing_final:
-        raise HTTPException(409, "You already have a Final Thesis. A student can have only one.")
-    existing_initial = (await db.execute(select(Thesis).where(Thesis.student_id == user.id, Thesis.thesis_type == "initial"))).scalar_one_or_none()
-
-    if existing_initial:
-        if existing_initial.status != "approved":
-            raise HTTPException(409, "Your Initial Thesis must be fully approved before you can start your Final Thesis.")
-        thesis_type = "final"
-        ppw_id = existing_initial.ppw_id
-        default_title = (existing_initial.title_snapshot or "").strip()
-        message = "Final Thesis draft created."
-    else:
-        thesis_type = "initial"
-        ppw = (await db.execute(select(Ppw).where(Ppw.student_id == user.id))).scalar_one_or_none()
-        ppw_id = ppw.id if ppw else None
-        default_title = (ppw.research_title or "").strip() if ppw else ""
-        message = "Initial Thesis draft created."
-
+    if (await db.execute(select(Thesis.id).where(Thesis.student_id == user.id).limit(1))).first():
+        raise HTTPException(409, "You already have an Initial Thesis. Your Final Thesis opens after you are sent for Viva Voce and your Viva Voce Certificate is approved.")
+    ppw = (await db.execute(select(Ppw).where(Ppw.student_id == user.id))).scalar_one_or_none()
+    default_title = (ppw.research_title or "").strip() if ppw else ""
     title = (body.title or "").strip() or default_title
     if not title:
         raise HTTPException(400, "Enter a Thesis Title — either fill in your Research Title in your PPW, or provide one here directly.")
-    t = Thesis(student_id=user.id, thesis_type=thesis_type, ppw_id=ppw_id, title_snapshot=title, status="draft")
+    t = Thesis(student_id=user.id, thesis_type="initial", ppw_id=ppw.id if ppw else None, title_snapshot=title, status="draft")
     db.add(t)
     try:
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        raise HTTPException(409, f"You already have a {'Final' if thesis_type == 'final' else 'Initial'} Thesis. A student can have only one.")
-    return {"id": str(t.id), "message": message, "title": title, "thesis_type": thesis_type}
+        raise HTTPException(409, "You already have an Initial Thesis. A student can have only one.")
+    return {"id": str(t.id), "message": "Initial Thesis draft created.", "title": title, "thesis_type": "initial"}
+
+
+@router.post("/{thesis_id}/send-for-viva", status_code=201)
+async def send_for_viva(thesis_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*INCHARGE_SCOPE_ROLES))):
+    """After DPGS's final approval of the Initial Thesis: shows the examiners' work to the student, Major Advisor and HOD, and opens the
+    (locked) Final Thesis on which the Major Advisor records the Viva Voce."""
+    t = await _get_thesis(thesis_id, db)
+    await _authorize_view(t, user, db)
+    if t.thesis_type != "initial" or t.status != "approved":
+        raise HTTPException(400, "A student can be sent for Viva Voce only after DPGS has finally approved the Initial Thesis.")
+    if await _viva_sent(t.student_id, db):
+        raise HTTPException(409, "This student has already been sent for Viva Voce.")
+    db.add(Thesis(student_id=t.student_id, thesis_type="final", ppw_id=t.ppw_id, title_snapshot=t.title_snapshot, status="viva_pending"))
+    _, major = await _resolve_committee_and_ma(t.student_id, db)
+    department_id = await resolve_student_department_id(t.student_id, db)
+    hods = (await db.execute(select(UserRoleAssignment.user_id).where(
+        UserRoleAssignment.role == UserRole.HOD, UserRoleAssignment.department_id == department_id))).scalars().all() if department_id else []
+    for uid in {t.student_id, *hods, *([major.faculty_id] if major else [])}:
+        db.add(Notification(user_id=uid, type="workflow", title="Sent for Viva Voce", entity_type="thesis", entity_id=str(t.id),
+                            message=f"{t.student.full_name} has been sent for Viva Voce. The examiners' reports are now available on the Initial Thesis."))
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "This student has already been sent for Viva Voce.")
+    return {"message": "Sent for Viva Voce to the Major Advisor, HOD and student."}
 
 
 @router.get("/mine")
@@ -1003,13 +1013,17 @@ async def list_pending_approvals(db: AsyncSession = Depends(get_db), user: User 
 
     if user.active_role in INCHARGE_SCOPE_ROLES:
         ids.update((await db.execute(select(Thesis.id).where(Thesis.status == "incharge_final_pending"))).scalars().all())
+        ids.update((await db.execute(select(Thesis.id).where(
+            Thesis.thesis_type == "initial", Thesis.status == "approved",
+            Thesis.student_id.not_in(select(Thesis.student_id).where(Thesis.thesis_type == "final"))))).scalars().all())
     rows = []
     for tid in ids:
         t = await _get_thesis(tid, db)
         stage = await _find_my_stage(t, user, db)
-        final_due = (t.status == "incharge_final_pending" and user.active_role in INCHARGE_SCOPE_ROLES
-                     and incharge_can_access_program(incharge_scopes_held(user), await resolve_student_program(t.student_id, db)))
-        if not stage and not final_due:
+        mine = user.active_role in INCHARGE_SCOPE_ROLES and incharge_can_access_program(incharge_scopes_held(user), await resolve_student_program(t.student_id, db))
+        # without a pending stage, only these two Incharge actions put a thesis in the inbox
+        action = {"incharge_final_pending": "Final Gradesheet", "approved": "Send for Viva Voce"}.get(t.status) if mine else None
+        if not stage and not action:
             continue
         cycle = _active_cycle(t)
         rows.append({
@@ -1017,7 +1031,7 @@ async def list_pending_approvals(db: AsyncSession = Depends(get_db), user: User 
             "degree_name": t.student.program.name if t.student.program else None,
             "department_name": t.student.department.name if t.student.department else None,
             "title": t.title_snapshot, "status": t.status, "status_label": _STATUS_LABELS.get(t.status, t.status),
-            "acting_as": stage.role_label if stage else "Final Gradesheet",
+            "acting_as": stage.role_label if stage else action,
             "cycle_number": cycle.cycle_number if cycle else None, "submitted_at": _iso(cycle.submitted_at) if cycle else None,
         })
     rows.sort(key=lambda r: r["submitted_at"] or "")
@@ -1030,7 +1044,7 @@ async def list_all_theses(db: AsyncSession = Depends(get_db), user: User = Depen
     to the theses they may view (`_authorize_view`), so a thesis stays reachable after it has left their own stage (e.g. while awaiting external examiners)."""
     theses = (await db.execute(
         select(Thesis).options(selectinload(Thesis.student).selectinload(User.program), selectinload(Thesis.student).selectinload(User.department))
-        .where(Thesis.status != "draft").order_by(Thesis.submitted_at.desc()).limit(500)
+        .where(Thesis.status.not_in(_UNSUBMITTED_STATUSES)).order_by(Thesis.submitted_at.desc()).limit(500)
     )).scalars().all()
     if user.active_role not in _OVERSIGHT_ROLES:
         visible = []
@@ -1909,6 +1923,8 @@ async def pg25a_generate(thesis_id: UUID, db: AsyncSession = Depends(get_db), us
     if t.student_id != user.id:
         raise _not_found()
     await _require_final_thesis(t)
+    if t.status == "viva_pending":
+        raise HTTPException(400, "Your Final Thesis opens once your Viva Voce Certificate is approved.")
     latest = await _get_final_certificate(t.id, "pg25a", db)
     if latest and latest.status != "reverted":
         raise HTTPException(409, "A PG-25(A) attempt is already in progress or approved for this Final Thesis.")
@@ -2245,6 +2261,8 @@ async def finalcert_dpgs_approve(certificate_id: UUID, db: AsyncSession = Depend
     cert.approved_at = now
     cert.status = "approved"
     t = await _get_thesis(cert.thesis_id, db)
+    if cert.kind == "viva" and t.status == "viva_pending":
+        t.status = "draft"
     await _render_final_cert_pdf(t, cert, user.id, db)
     await db.commit()
     return {"message": "Approved.", "status": cert.status}
@@ -2561,8 +2579,8 @@ async def download_evaluation_report(
         mine = await _my_examiner_evaluation(t, user)
         if not mine or mine.id != ev.id:
             raise HTTPException(404, "Report not found.")
-    elif role not in (UserRole.DPGS, UserRole.SUPER_ADMIN):
-        if ev.status != "approved":
+    elif role not in (UserRole.DPGS, UserRole.SUPER_ADMIN, *INCHARGE_SCOPE_ROLES):
+        if ev.status != "approved" or (role in _BELOW_INCHARGE and not await _viva_sent(t.student_id, db)):
             raise HTTPException(404, "Report not found.")
     data = _read_stored(t.id, ev.report_stored_filename)
     return Response(

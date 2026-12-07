@@ -85,6 +85,11 @@ export default function ThesisApprovalsPage() {
 
   const refreshDetail = () => { qc.invalidateQueries({ queryKey: ["ams-thesis-detail-approver", selectedId] }); qc.invalidateQueries({ queryKey: ["ams-thesis-pending"] }); };
   const [entering, setEntering] = useState<ExternalReportRow | null>(null);
+  const sendForViva = useMutation({
+    mutationFn: () => api.post(`/thesis/${selectedId}/send-for-viva`),
+    onSuccess: () => { toast.success("Sent for Viva Voce to the Major Advisor, HOD and student."); refreshDetail(); },
+    onError: (e) => toast.error(apiErrorMessage(e, "Could not send for Viva Voce.")),
+  });
   const createFinal = useMutation({
     mutationFn: () => api.post(`/thesis/${selectedId}/final-gradesheet`),
     onSuccess: () => { toast.success("Final gradesheet created and sent to DPGS."); refreshDetail(); },
@@ -271,6 +276,16 @@ export default function ThesisApprovalsPage() {
             {entering && (
               <EvaluationFormModal thesisId={detail.id} evaluationId={entering.id} examinerName={entering.name} onBehalf onClose={() => setEntering(null)} onDone={refreshDetail} />
             )}
+            {detail.can_send_viva && (
+              <div className="bg-white rounded-2xl border border-gray-200 p-5 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-sm text-gray-700">Shows the examiners&apos; reports to the student, Major Advisor and HOD, and starts the Viva Voce.</p>
+                <button onClick={() => { if (confirm("Send this student for Viva Voce? This cannot be undone.")) sendForViva.mutate(); }} disabled={sendForViva.isPending}
+                  className="px-4 py-2 bg-[#0D6E6E] text-white rounded-xl text-sm font-semibold hover:bg-[#178F8F] disabled:opacity-50">
+                  {sendForViva.isPending ? "Sending…" : "Send for Viva Voce"}
+                </button>
+              </div>
+            )}
+            {detail.viva_sent && <p className="text-sm font-semibold text-green-700">Sent for Viva Voce.</p>}
             {(detail.can_create_final || detail.has_final_gradesheet) && (
               <div className="bg-white rounded-2xl border border-gray-200 p-5 flex flex-wrap items-center justify-between gap-3">
                 <p className="text-sm text-gray-700">

@@ -144,11 +144,7 @@ export default function ThesisManagementPage() {
     fileInputs.current[type]?.click();
   }
 
-  // The backend alone decides what a new creation becomes (Initial first, Final only once
-  // Initial is approved) — this page just offers the action whenever fewer than 2 Thesis rows
-  // exist yet, and surfaces the backend's own rejection message (e.g. "must be approved first")
-  // via a toast if the student isn't actually eligible yet.
-  const canCreateAnother = mine.length < 2;
+  const canCreateAnother = mine.length === 0;   // the Final Thesis is opened by the Incharge's "Send for Viva Voce"
 
   return (
     <div className="p-6 w-full max-w-5xl space-y-6">
@@ -160,7 +156,7 @@ export default function ThesisManagementPage() {
         {canCreateAnother && (
           <button onClick={openCreate}
             className="flex items-center gap-2 px-5 py-2.5 bg-[#0D6E6E] text-white rounded-xl font-semibold hover:bg-[#178F8F] disabled:opacity-50">
-            <Plus size={16} /> {mine.length === 0 ? "Start Initial Thesis" : "Start Final Thesis"}
+            <Plus size={16} /> Start Initial Thesis
           </button>
         )}
       </div>
@@ -169,7 +165,7 @@ export default function ThesisManagementPage() {
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4" onClick={() => setShowCreate(false)}>
           <div className="bg-white rounded-2xl max-w-lg w-full p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-gray-900">{mine.length === 0 ? "Start Your Initial Thesis" : "Start Your Final Thesis"}</h3>
+              <h3 className="text-lg font-bold text-gray-900">Start Your Initial Thesis</h3>
               <button onClick={() => setShowCreate(false)} aria-label="Close"><X size={20} className="text-gray-400 hover:text-gray-700" /></button>
             </div>
             <div>

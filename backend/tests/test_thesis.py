@@ -443,12 +443,22 @@ async def _complete_initial_thesis(student_key: str) -> None:
     assert (await _row(TH[student_key])).status == "approved"
 
 
-async def _create_final_thesis(student_key: str) -> None:
-    r = await _call("POST", "/thesis", TOK[student_key], json={})
+async def _set_status(thesis_id, status: str) -> None:
+    async with AsyncSessionLocal() as db:
+        (await db.get(Thesis, uuid.UUID(str(thesis_id)))).status = status
+        await db.commit()
+
+
+async def _create_final_thesis(student_key: str, *, unlock: bool = True) -> None:
+    """The Incharge's "Send for Viva Voce" opens the Final Thesis, locked until the Viva is approved. `unlock` skips ahead for tests of later steps."""
+    r = await _call("POST", f"/thesis/{TH[student_key]}/send-for-viva", TOK["incharge"])
     assert r.status_code == 201, r.text
-    assert r.json()["thesis_type"] == "final", r.text
-    FINAL_TH[student_key] = r.json()["id"]
-    THESIS_IDS.append(uuid.UUID(FINAL_TH[student_key]))
+    async with AsyncSessionLocal() as db:
+        fid = (await db.execute(select(Thesis.id).where(Thesis.student_id == U[student_key], Thesis.thesis_type == "final"))).scalar_one()
+    FINAL_TH[student_key] = str(fid)
+    THESIS_IDS.append(fid)
+    if unlock:
+        await _set_status(fid, "draft")
 
 
 async def _final_committee_signers(student_key: str) -> list[str]:
@@ -1142,12 +1152,9 @@ async def t_confidentiality_library_report():
 
 async def t_confidentiality_external_report():
     sid = TH["s1"]  # already approved with one evaluation
+    # approved, but not yet sent for Viva Voce: nothing below the Incharge (what they see after sending is in the Final Thesis classification test)
     d = await _detail(sid, TOK["s1"])
-    assert "external_report" in d and d["external_report"] == [{
-        "id": S["s1_eval_id"], "name": d["external_report"][0]["name"], "status": "approved",
-        "report_available": True, "submitted_at": d["external_report"][0]["submitted_at"],
-        "dpgs_approved_at": d["external_report"][0]["dpgs_approved_at"], "has_form": True, "has_report_file": False,
-    }]
+    assert "external_report" not in d and d["external_evaluation_completed"] is True
     for tok in (TOK["ma1"], TOK["hod1"], TOK["librarian1"]):
         body = await _detail(sid, tok)
         assert "external_report" not in body, (tok, body.keys())
@@ -1530,8 +1537,34 @@ async def t_final_thesis_classification():
 
     await _complete_initial_thesis("s_final")  # skips the create step (already in TH)
 
-    # still exactly one Thesis row per (student, type) — Final not creatable until now
-    await _create_final_thesis("s_final")
+    # The student cannot start the Final Thesis; before "Send for Viva Voce" nobody below the Incharge sees the examiners' work
+    assert (await _call("POST", "/thesis", TOK["s_final"], json={})).status_code == 409
+    sid = TH["s_final"]
+    ev = (await _evaluations(sid))[0]
+    docs = f"/thesis/{sid}/evaluations/{ev.id}/documents"
+    for who in ("s_final", "ma1", "hod1"):
+        assert "external_report" not in await _detail(sid, TOK[who]), who
+        assert (await _call("GET", f"{docs}/report", TOK[who])).status_code == 404, who
+    assert (await _detail(sid, TOK["incharge"]))["can_send_viva"] is True
+    inbox = (await _call("GET", "/thesis/pending-approvals", TOK["incharge"])).json()
+    assert any(x["thesis_id"] == sid and x["acting_as"] == "Send for Viva Voce" for x in inbox), inbox
+    assert (await _call("POST", f"/thesis/{sid}/send-for-viva", TOK["hod1"])).status_code == 403
+
+    await _create_final_thesis("s_final", unlock=False)
+    fid = FINAL_TH["s_final"]
+    assert (await _call("POST", f"/thesis/{sid}/send-for-viva", TOK["incharge"])).status_code == 409
+    locked = await _detail(fid, TOK["s_final"])
+    assert locked["status"] == "viva_pending" and locked["can_edit"] is False
+    assert (await _call("PATCH", f"/thesis/{fid}", TOK["s_final"], json={"abstract": "x"})).status_code == 400
+    assert (await _call("POST", f"/thesis/{fid}/pg25a/generate", TOK["s_final"])).status_code == 400
+    for who in ("s_final", "ma1", "hod1"):
+        row = (await _detail(sid, TOK[who]))["external_report"][0]
+        assert "designation" in row and not {"marks", "has_bill"} & row.keys(), (who, row)
+        assert (await _call("GET", f"{docs}/report", TOK[who])).status_code == 200, who
+        for kind in ("gradesheet", "bill"):
+            assert (await _call("GET", f"{docs}/{kind}", TOK[who])).status_code == 404, (who, kind)
+        assert (await _call("GET", f"/thesis/{sid}/final-gradesheet", TOK[who])).status_code == 404, who
+    await _set_status(fid, "draft")
     initial_detail = await _detail(TH["s_final"], TOK["s_final"])
     final_detail = await _detail(FINAL_TH["s_final"], TOK["s_final"])
     assert final_detail["thesis_type"] == "final" and final_detail["status"] == "draft"
@@ -1706,6 +1739,7 @@ async def t_viva_lifecycle_and_idor():
     fid = FINAL_TH["s_final"]
     tok = TOK["s_final"]
 
+    await _set_status(fid, "viva_pending")    # the real state until the Viva is approved
     # MA's advisee list includes s_final's Final Thesis
     ma_rows = (await _call("GET", "/thesis/viva/ma", TOK["ma1"])).json()
     row = next(r for r in ma_rows if r["thesis_id"] == fid)
@@ -1758,6 +1792,7 @@ async def t_viva_lifecycle_and_idor():
     assert r.status_code == 200 and r.json()["status"] == "approved", r.text
 
     d = await _detail(fid, tok)
+    assert d["status"] == "draft" and d["can_edit"] is True, "DPGS approval of the Viva opens the Final Thesis"
     assert d["viva"]["status"] == "approved" and d["documents"]["viva_voce_certificate"] is not None
     doc_id = d["documents"]["viva_voce_certificate"]["id"]
     dl = await _call("GET", f"/thesis/{fid}/documents/{doc_id}/download", tok)
