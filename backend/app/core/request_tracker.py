@@ -170,6 +170,8 @@ async def _thesis(db):
             t.stage_label, t.holder_roles = "External Examiner evaluation", set()
             t.holder_users = {ev.assignment.examiner.user_id for ev in th.evaluations
                               if ev.status == "pending" and ev.assignment and ev.assignment.examiner and ev.assignment.examiner.user_id}
+        elif th.status == "incharge_final_pending":
+            t.stage_label, t.holder_roles = "Final Gradesheet (Incharge Academic Cell)", {INCHARGE}
         out.append(_finish(t))
     return out
 

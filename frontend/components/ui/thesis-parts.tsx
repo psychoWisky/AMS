@@ -1,4 +1,5 @@
 "use client";
+import { openThesisDocument } from "@/components/ui/thesis-evaluation";
 // Shared building blocks for Thesis Management (Initial AND Final — the student's own page +
 // the shared approver inbox). Everything shown here is returned by the backend; nothing is
 // derived or trusted client-side.
@@ -15,7 +16,9 @@ export interface ThesisStage {
 export interface SignatureRow { role_label: string; status: "Signed" | "Approved" | "Pending"; acted_at: string | null }
 export interface RevertInfo { reverted_by: string | null; role: string | null; department: string | null; reverted_at: string | null; remark: string | null }
 export interface ExternalReportRow {
-  id: string; name: string; status: string; report_available: boolean; submitted_at: string | null; dpgs_approved_at: string | null; can_upload_on_behalf?: boolean;
+  id: string; name: string; status: string; report_available: boolean; submitted_at: string | null; dpgs_approved_at: string | null; has_form?: boolean; has_report_file?: boolean;
+  // only for the examiner, Incharge, DPGS and Super Admin:
+  designation?: string | null; address?: string | null; has_thesis?: boolean; marks?: number | null; can_submit?: boolean; has_bill?: boolean;
 }
 export interface Pg25Summary {
   id: string; status: string; status_label: string;
@@ -46,6 +49,7 @@ export interface ThesisDetail {
   my_evaluation: ExternalReportRow | null;
   stages?: ThesisStage[]; signature_table?: SignatureRow[];
   external_report?: ExternalReportRow[]; external_evaluation_completed?: boolean;
+  final_marks?: number | null; has_final_gradesheet?: boolean; can_create_final?: boolean;
 }
 
 // Initial Thesis's 7 Student Documents (Annexure-IV REMOVED). PG25 and Certificate I are
@@ -191,35 +195,51 @@ export function RevertNotice({ info }: { info: RevertInfo }) {
   );
 }
 
-export function ExternalReportTable({ rows, onUpload, uploading }: { rows: ExternalReportRow[]; onUpload?: (evaluationId: string, file: File) => void; uploading?: boolean }) {
-  const canUpload = !!onUpload && rows.some((r) => r.can_upload_on_behalf);   // Incharge only: an examiner who does not use AMS sends the report to the Incharge
+export function ExternalReportTable({ thesisId, rows, onEnter }: { thesisId: string; rows: ExternalReportRow[]; onEnter?: (row: ExternalReportRow) => void }) {
+  const staff = rows.some((r) => r.has_thesis !== undefined);   // examiner details are only sent to the Incharge, DPGS and Super Admin
+  const canEnter = !!onEnter && rows.some((r) => r.can_submit);
+  const heads = ["#SL NO", "Name", ...(staff ? ["Designation", "Address", "Evaluated Thesis", "Gradesheet"] : []), "Evaluation Report",
+    ...(staff ? ["Remuneration Bill"] : []), "Status", ...(canEnter ? ["On examiner's behalf"] : [])];
+  const link = (show: boolean | undefined, text: string, path: string) => show
+    ? <button type="button" onClick={() => openThesisDocument(path)} className="text-[#0D6E6E] font-semibold underline">{text}</button>
+    : <span className="text-gray-500">N/A</span>;
   return (
     <div className="bg-white rounded-2xl border border-gray-200 overflow-x-auto">
       <table className="w-full text-sm">
         <thead className="bg-gray-50 border-b border-gray-200">
-          <tr>{["#SL NO", "Name", "Evaluated Thesis", "Evaluation Report", "Status", ...(canUpload ? ["Upload on examiner's behalf"] : [])].map((h) => <th key={h} className="text-left px-4 py-2.5 font-semibold text-gray-600">{h}</th>)}</tr>
+          <tr>{heads.map((h) => <th key={h} className="text-left px-4 py-2.5 font-semibold text-gray-600">{h}</th>)}</tr>
         </thead>
         <tbody>
-          {rows.map((r, i) => (
-            <tr key={r.id} className="border-b border-gray-50 last:border-0">
-              <td className="px-4 py-2.5">{i + 1}</td>
-              <td className="px-4 py-2.5 font-semibold text-gray-800">{r.name}</td>
-              <td className="px-4 py-2.5 text-gray-500">N/A</td>
-              <td className="px-4 py-2.5">{r.report_available ? "Report" : "—"}</td>
-              <td className="px-4 py-2.5"><span className={`font-semibold ${r.status === "assigned" ? "text-gray-600" : "text-green-700"}`}>{r.status === "approved" ? "Signed" : r.status === "assigned" ? "Examiner selected" : r.status}</span></td>
-              {canUpload && (
-                <td className="px-4 py-2.5">
-                  {r.can_upload_on_behalf ? (
-                    <label className={`inline-block px-3 py-1.5 rounded-lg text-xs font-semibold border border-[#0D6E6E] text-[#0D6E6E] cursor-pointer hover:bg-teal-50 ${uploading ? "opacity-50 pointer-events-none" : ""}`}>
-                      Upload report (.docx)
-                      <input type="file" accept=".docx" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) onUpload?.(r.id, f); e.target.value = ""; }} />
-                    </label>
-                  ) : "—"}
+          {rows.map((r, i) => {
+            const base = `/thesis/${thesisId}/evaluations/${r.id}`;
+            return (
+              <tr key={r.id} className="border-b border-gray-50 last:border-0 align-top">
+                <td className="px-4 py-2.5">{i + 1}</td>
+                <td className="px-4 py-2.5 font-semibold text-gray-800">{r.name}</td>
+                {staff && <td className="px-4 py-2.5">{r.designation ?? "—"}</td>}
+                {staff && <td className="px-4 py-2.5">{r.address ?? "—"}</td>}
+                {staff && <td className="px-4 py-2.5">{link(r.has_thesis, "Download", `${base}/evaluated-thesis`)}</td>}
+                {staff && <td className="px-4 py-2.5">{link(r.has_form, "Gradesheet", `${base}/documents/gradesheet`)}</td>}
+                <td className="px-4 py-2.5 space-x-2">
+                  {r.has_form ? link(r.report_available, "Report", `${base}/documents/report`) : link(r.has_report_file && r.report_available, "Report", `${base}/report`)}
                 </td>
-              )}
-            </tr>
-          ))}
-          {rows.length === 0 && <tr><td colSpan={canUpload ? 6 : 5} className="px-4 py-4 text-gray-500 text-center">No approved external report yet.</td></tr>}
+                {staff && <td className="px-4 py-2.5">{link(r.has_bill, "Bill", `${base}/documents/bill`)}</td>}
+                <td className="px-4 py-2.5">
+                  <span className={`font-semibold ${r.status === "approved" || r.status === "submitted" ? "text-green-700" : "text-gray-600"}`}>
+                    {r.status === "approved" ? "Signed" : r.status === "submitted" ? "Submitted" : r.status === "assigned" ? "Examiner selected" : "Pending"}
+                  </span>
+                </td>
+                {canEnter && (
+                  <td className="px-4 py-2.5">
+                    {r.can_submit
+                      ? <button type="button" onClick={() => onEnter?.(r)} className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-[#0D6E6E] text-[#0D6E6E] hover:bg-teal-50">Enter evaluation</button>
+                      : "—"}
+                  </td>
+                )}
+              </tr>
+            );
+          })}
+          {rows.length === 0 && <tr><td colSpan={heads.length} className="px-4 py-4 text-gray-500 text-center">No approved external report yet.</td></tr>}
         </tbody>
       </table>
     </div>

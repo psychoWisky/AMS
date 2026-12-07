@@ -1,9 +1,11 @@
 "use client";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, blobErrorMessage, viewFileInNewTab } from "@/services/api";
 import { toast } from "sonner";
-import { ClipboardCheck, Loader2, Upload, FileText } from "lucide-react";
-import { apiErrorMessage, formatDateTime, type ThesisDetail } from "@/components/ui/thesis-parts";
+import { ClipboardCheck, Loader2, FileText, PenLine } from "lucide-react";
+import { formatDateTime, type ThesisDetail } from "@/components/ui/thesis-parts";
+import { EvaluationFormModal, openThesisDocument } from "@/components/ui/thesis-evaluation";
 
 // External Examiner's own evaluation inbox — resolved entirely from the examiner's real
 // ExternalExaminerAssignment rows (never a student/thesis id the client could tamper with).
@@ -17,19 +19,10 @@ interface EvaluationRow {
 
 export default function ThesisEvaluationsPage() {
   const qc = useQueryClient();
+  const [filling, setFilling] = useState<EvaluationRow | null>(null);
   const { data: rows = [], isLoading } = useQuery<EvaluationRow[]>({
     queryKey: ["ams-thesis-my-evaluations"],
     queryFn: async () => (await api.get("/thesis/my-evaluations")).data,
-  });
-
-  const upload = useMutation({
-    mutationFn: ({ thesisId, evaluationId, file }: { thesisId: string; evaluationId: string; file: File }) => {
-      const fd = new FormData();
-      fd.append("file", file);
-      return api.post(`/thesis/${thesisId}/evaluations/${evaluationId}/report`, fd, { headers: { "Content-Type": "multipart/form-data" } });
-    },
-    onSuccess: () => { toast.success("Evaluation report submitted."); qc.invalidateQueries({ queryKey: ["ams-thesis-my-evaluations"] }); },
-    onError: (e) => toast.error(apiErrorMessage(e, "Only .docx files are accepted.")),
   });
 
   async function viewThesisFile(thesisId: string) {
@@ -62,24 +55,29 @@ export default function ThesisEvaluationsPage() {
                 <p className="font-semibold text-gray-800">{r.title || "—"}</p>
                 <p className="text-sm text-gray-500">Student: {r.student_name}</p>
                 <p className="text-xs text-gray-400 mt-1">
-                  {r.status === "pending" ? "Awaiting your evaluation report" : r.status === "submitted" ? `Submitted ${formatDateTime(r.submitted_at)} — awaiting DPGS approval` : "Evaluation approved"}
+                  {r.status === "pending" ? "Awaiting your evaluation" : r.status === "submitted" ? `Submitted ${formatDateTime(r.submitted_at)} — sent to the Incharge Academic Cell` : "Evaluation approved"}
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button onClick={() => viewThesisFile(r.thesis_id)} className="flex items-center gap-1.5 px-3 py-2 border border-gray-200 rounded-xl text-sm font-semibold hover:bg-gray-50">
                   <FileText size={15} /> View Thesis File
                 </button>
-                {r.status === "pending" && (
-                  <label className="flex items-center gap-1.5 px-4 py-2 bg-[#0D6E6E] text-white rounded-xl text-sm font-semibold cursor-pointer hover:bg-[#178F8F]">
-                    <Upload size={15} /> Upload Report
-                    <input type="file" accept=".docx" hidden
-                      onChange={(e) => e.target.files?.[0] && upload.mutate({ thesisId: r.thesis_id, evaluationId: r.evaluation_id, file: e.target.files[0] })} />
-                  </label>
-                )}
+                {r.status === "pending" ? (
+                  <button onClick={() => setFilling(r)} className="flex items-center gap-1.5 px-4 py-2 bg-[#0D6E6E] text-white rounded-xl text-sm font-semibold hover:bg-[#178F8F]">
+                    <PenLine size={15} /> Fill Evaluation
+                  </button>
+                ) : (["report", "gradesheet", "bill"] as const).map((k) => (
+                  <button key={k} onClick={() => openThesisDocument(`/thesis/${r.thesis_id}/evaluations/${r.evaluation_id}/documents/${k}`)}
+                    className="px-3 py-2 border border-gray-200 rounded-xl text-sm font-semibold capitalize hover:bg-gray-50">{k}</button>
+                ))}
               </div>
             </div>
           ))}
         </div>
+      )}
+      {filling && (
+        <EvaluationFormModal thesisId={filling.thesis_id} evaluationId={filling.evaluation_id} examinerName="" onClose={() => setFilling(null)}
+          onDone={() => qc.invalidateQueries({ queryKey: ["ams-thesis-my-evaluations"] })} />
       )}
     </div>
   );

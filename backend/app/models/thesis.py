@@ -41,9 +41,10 @@ never at a fresh account. See `app/models/external_examiner.py`.
 """
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import String, Text, Integer, Float, Boolean, DateTime, ForeignKey, UniqueConstraint, Index, CheckConstraint, text
+from decimal import Decimal
+from sqlalchemy import String, Text, Integer, Float, Boolean, DateTime, ForeignKey, UniqueConstraint, Index, CheckConstraint, Numeric, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from app.db.base import Base
 
 THESIS_TYPES = ("initial", "final")
@@ -61,7 +62,7 @@ THESIS_TYPES = ("initial", "final")
 THESIS_STATUSES = (
     "draft", "committee_pending", "major_advisor_pending", "hod_pending", "librarian_pending",
     "incharge_pending", "dpgs_pending", "external_examiner_pending",
-    "dpgs_final_pending", "approved", "reverted",
+    "incharge_final_pending", "dpgs_final_pending", "approved", "reverted",
 )
 THESIS_CYCLE_STATUSES = ("active", "approved", "reverted")
 # "dpgs" = approves and sends the Thesis for external evaluation.
@@ -136,6 +137,9 @@ class Thesis(Base):
     library_software_name: Mapped[str | None] = mapped_column(Text)
     library_word_count: Mapped[int | None] = mapped_column(Integer)
     abstract: Mapped[str | None] = mapped_column(Text)
+    final_marks: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))     # average of the examiners' marks, recorded by the Incharge
+    final_marks_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="SET NULL"))
+    final_marks_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(30), default="draft", nullable=False)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -317,6 +321,13 @@ class ThesisExternalEvaluation(Base):
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     dpgs_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     dpgs_approved_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="SET NULL"))
+    # What the examiner (or the Incharge on their behalf: `entered_by`) filled in: PG-29 report answers, marks out of 100, bank details for the bill.
+    report_form: Mapped[dict | None] = mapped_column(JSONB)
+    marks: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    bill: Mapped[dict | None] = mapped_column(JSONB)
+    entered_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="SET NULL"))
+    thesis_stored_filename: Mapped[str | None] = mapped_column(String(100))      # the examiner's marked-up copy (optional)
+    thesis_original_filename: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
     __table_args__ = (UniqueConstraint("thesis_id", "assignment_id", name="uq_thesis_evaluation_assignment"),)

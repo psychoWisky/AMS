@@ -1,0 +1,31 @@
+{% extends "_thesis_evaluation_base.html" %}
+{% block title %}Thesis Evaluation Report{% endblock %}
+{% block formno %}Academic Regulations: Form No. PG-29<br>Vide Clause: 3.17.06{% endblock %}
+{% block body %}
+  <p class="doc-title">Thesis/Project Evaluation Report</p>
+  <p><span class="label">1. Title of the thesis/project:</span> {{ d.title }}</p>
+  <p><span class="label">2. Name of the student:</span> {{ d.student_name }} ({{ d.student_roll }})</p>
+  <p><span class="label">3. Degree programme:</span> {{ d.degree }}</p>
+  <p><span class="label">4. Department/Discipline of the student:</span> {{ d.department }}</p>
+  <p class="label">5. Report (Summary):</p>
+  <p><span class="label">A. Acceptance of the thesis/project:</span><br>&#9745; {{ d.acceptance }}</p>
+  <p><span class="label">B. Fitness of the thesis for publication:</span><br>&#9745; {{ d.publication }}</p>
+  <div class="sign">
+    <span class="label">Signature of the External Examiner:</span>
+    {% if d.entered_by %}<span class="behalf">Entered by the Incharge Academic Cell on behalf of the examiner</span>{% else %}<span class="signed">&#10003; Signed</span>{% endif %}<br>
+    <span class="label">Name:</span> {{ d.examiner_name }}<br>
+    <span class="label">Designation &amp; Address:</span> {{ d.designation }}, {{ d.address }}<br>
+    <span class="label">Date:</span> {{ d.date }}
+  </div>
+  <p class="label">Report in Detail:</p>
+  <p>1. Technical evaluation of the thesis (Chapter-wise).</p>
+  {% for s in d.sections %}
+    <p class="label">{{ s.number }}. {{ s.title }}</p>
+    {% for r in s.rows %}<p style="margin-left:18px">{{ loop.index }}. {{ r.q }}<br><i style="white-space:pre-wrap">{{ r.a }}</i></p>{% endfor %}
+  {% endfor %}
+  <p class="label">2. Language and Grammar</p>
+  <p style="margin-left:18px"><span class="label">I. Correctness:</span> {{ d.correctness }}</p>
+  <p style="margin-left:18px"><span class="label">II. Improvements suggested:</span> {{ d.improvements }}</p>
+  <p class="label">3. Additional comments, if any:</p>
+  <p style="white-space:pre-wrap">{{ d.comments }}</p>
+{% endblock %}

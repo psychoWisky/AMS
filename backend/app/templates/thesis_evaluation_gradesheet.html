@@ -1,0 +1,21 @@
+{% extends "_thesis_evaluation_base.html" %}
+{% block title %}Thesis Evaluation Gradesheet{% endblock %}
+{% block heading %}<p class="sub">Faculty of {{ d.faculty }} Science</p><p class="sub">Department of {{ d.department }}</p>{% endblock %}
+{% block body %}
+  <p class="doc-title">{% if d.final %}Final {% endif %}Marks and Grade-Sheet (Thesis Evaluation)</p>
+  <p><span class="label">Title of Thesis:</span> {{ d.title }}</p>
+  <p>{% if d.course %}<span class="label">Course:</span> {{ d.course }} &nbsp;·&nbsp; {% endif %}<span class="label">Credit Hrs.</span> {{ d.credits }}</p>
+  <table>
+    <tr><th>Roll No</th><th>Name of Student</th><th>Total Marks</th><th>Total Marks Obtained</th><th>Grade</th><th>Remark</th></tr>
+    <tr><td>{{ d.student_roll }}</td><td>{{ d.student_name }}</td><td>100</td><td>{{ d.marks }}</td><td>{{ d.grade }}</td><td>{{ d.remark }}</td></tr>
+  </table>
+  {% if d.final %}
+    <p>Marks are the average of {{ d.examiner_count }} External Examiner evaluation(s).</p>
+    <div class="sign"><span class="signed">&#10003; Signed</span> {{ d.date }}<br><b>Incharge Academic Cell</b><br>Name : {{ d.incharge_name }}</div>
+  {% else %}
+    <div class="sign">
+      {% if d.entered_by %}<span class="behalf">Entered by the Incharge Academic Cell on behalf of the examiner</span>{% else %}<span class="signed">&#10003; Signed</span>{% endif %} {{ d.date }}<br>
+      <b>Signature of the External Examiner</b><br>Name : {{ d.examiner_name }}<br>Designation : {{ d.designation }}
+    </div>
+  {% endif %}
+{% endblock %}

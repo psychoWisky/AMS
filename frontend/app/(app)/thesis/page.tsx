@@ -392,7 +392,7 @@ export default function ThesisManagementPage() {
             {/* 3. External Report */}
             <section className="space-y-3">
               <h3 className="text-lg font-bold text-gray-900">3. External Report</h3>
-              {detail.external_report ? <ExternalReportTable rows={detail.external_report} /> : (
+              {detail.external_report ? <ExternalReportTable thesisId={detail.id} rows={detail.external_report} /> : (
                 <p className="text-sm text-gray-600">The external evaluation is not yet complete.</p>
               )}
             </section>

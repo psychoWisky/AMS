@@ -21,6 +21,12 @@ import io
 import shutil
 import sys
 import uuid
+from datetime import date
+
+from app.models.academic import AcademicCalendar, Semester
+from app.models.course import Course, CourseOffering
+from app.models.enrollment import StudentEnrollment
+from app.models.grading import GradeEntry, GradeSheet
 import zipfile
 from pathlib import Path
 
@@ -293,6 +299,50 @@ def _ma_key_for(student_key: str) -> str:
     return _MA_KEY.get(student_key, "ma1")
 
 
+def _eval_body(marks="92", **over) -> dict:
+    from app.api.v1.endpoints.thesis_evaluation import QUESTION_KEYS
+    return {"acceptance": "accepted", "publication": "fit", "answers": {k: f"Yes {k}" for k in QUESTION_KEYS}, "correctness": "It is OK",
+            "improvements": "Marked in the thesis", "marks": marks, "account_no": "30252302863", "bank_name": "State Bank of India",
+            "branch": "Guwahati Airport", "ifsc": "SBIN0003776", **over}
+
+
+async def _evaluate(sid, evaluation_id, token, **over):
+    return await _call("POST", f"/thesis/{sid}/evaluations/{evaluation_id}/submit", token, json=_eval_body(**over))
+
+
+async def _final(sid):
+    r = await _call("POST", f"/thesis/{sid}/final-gradesheet", TOK["incharge"])
+    assert r.status_code == 201, r.text
+    return r.json()["final_marks"]
+
+
+async def _pdf_of(url, token) -> str:
+    from io import BytesIO
+    from pypdf import PdfReader
+    r = await _call("GET", url, token)
+    assert r.status_code == 200 and r.headers["content-type"] == "application/pdf", (url, r.status_code, r.text[:200])
+    return " ".join(" ".join(p.extract_text() or "" for p in PdfReader(BytesIO(r.content)).pages).split())
+
+
+async def _mk_thesis_evaluation_course(student_key: str) -> uuid.UUID:
+    """The research course an HOD offers with the "external_examiner" assignment, with the student's approved registration in it."""
+    async with AsyncSessionLocal() as db:
+        cal = AcademicCalendar(name=f"{_PFX}cal_{_TAG}", academic_year="2090-91", start_date=date(2090, 7, 1), end_date=date(2091, 6, 30))
+        db.add(cal)
+        await db.flush()
+        sem = Semester(calendar_id=cal.id, name="Semester I", start_date=date(2090, 7, 1), end_date=date(2090, 12, 31))
+        course = Course(course_number=f"ZZTE-{_TAG}", title="Thesis Evaluation", credit_theory=3, credit_practical=5, category="research", program_level="PhD")
+        db.add_all([sem, course])
+        await db.flush()
+        offering = CourseOffering(calendar_id=cal.id, semester_id=sem.id, course_id=course.id, research_assignment_type="external_examiner", status="published")
+        db.add(offering)
+        await db.flush()
+        db.add(StudentEnrollment(student_id=U[student_key], offering_id=offering.id, status="approved"))
+        await db.commit()
+        S["te_course"] = (cal.id, course.id, offering.id)
+        return offering.id
+
+
 async def _complete_pg25(student_key: str) -> str:
     """Drives PG25 to fully "approved" for `student_key`'s Thesis: Major Advisor Satisfactory ->
     Submit (MA signs) -> every required (non-MA) Advisory Committee member signs -> the
@@ -384,9 +434,9 @@ async def _complete_initial_thesis(student_key: str) -> None:
     if status == "external_examiner_pending":
         evals = await _evaluations(TH[student_key])
         ev = next(e for e in evals if e.assignment_id == ASSIGN[f"{examiner_key}:{student_key}"])
-        r = await _call("POST", f"/thesis/{TH[student_key]}/evaluations/{ev.id}/report", TOK[f"ex_{examiner_key}"],
-                         files={"file": ("report.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})
+        r = await _evaluate(TH[student_key], ev.id, TOK[f"ex_{examiner_key}"])
         assert r.status_code == 201, r.text
+        await _final(TH[student_key])
         status = "dpgs_final_pending"
     if status == "dpgs_final_pending":
         await _approve(TH[student_key], TOK["dpgs"])
@@ -555,6 +605,13 @@ async def _teardown() -> None:
         tids = (await db.execute(select(Thesis.id).where(Thesis.student_id.in_(uids)))).scalars().all()
 
         await db.execute(delete(AuditLog).where(AuditLog.user_id.in_(uids)))
+        if "te_course" in S:
+            cal_id, course_id, offering_id = S["te_course"]
+            await db.execute(delete(GradeSheet).where(GradeSheet.offering_id == offering_id))
+            await db.execute(delete(StudentEnrollment).where(StudentEnrollment.offering_id == offering_id))
+            await db.execute(delete(CourseOffering).where(CourseOffering.id == offering_id))
+            await db.execute(delete(Course).where(Course.id == course_id))
+            await db.execute(delete(AcademicCalendar).where(AcademicCalendar.id == cal_id))
         # Viva Semester-filter verification (this audit) creates a real ams_course_registrations
         # row against a zztest student and a REAL (pre-existing, untouched) Semester/Calendar —
         # never the other way around; only the registration row itself is temporary.
@@ -867,10 +924,16 @@ async def t_full_approval_chain():
     evals = await _evaluations(sid)
     assert len(evals) == 1 and evals[0].status == "pending"
     S["s1_eval_id"] = str(evals[0].id)
-    # examiner uploads report -> ALL submitted -> dpgs_final_pending
-    r = await _call("POST", f"/thesis/{sid}/evaluations/{evals[0].id}/report", TOK["ex_shared"],
-                     files={"file": ("report.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})
+    # examiner submits report + marks + bill -> everything goes to the Incharge
+    assert (await _evaluate(sid, evals[0].id, TOK["ex_shared"], answers={"I.1": "only one"})).status_code == 422, "every question is required"
+    assert (await _evaluate(sid, evals[0].id, TOK["ex_shared"], marks="101")).status_code == 422
+    r = await _evaluate(sid, evals[0].id, TOK["ex_shared"])
     assert r.status_code == 201 and r.json()["status"] == "submitted", r.text
+    assert (await _row(sid)).status == "incharge_final_pending"
+    assert (await _call("POST", f"/thesis/{sid}/final-gradesheet", TOK["dpgs"])).status_code == 403
+    inbox = (await _call("GET", "/thesis/pending-approvals", TOK["incharge"])).json()
+    assert any(x["thesis_id"] == str(sid) and x["acting_as"] == "Final Gradesheet" for x in inbox)
+    assert await _final(sid) == 92.0
     assert (await _row(sid)).status == "dpgs_final_pending"
     # dpgs final approval -> approved, evaluation approved
     d = await _approve(sid, TOK["dpgs"])
@@ -908,35 +971,70 @@ async def t_multi_examiner_phd():
     assert len(evals) == 2
     ev_a = next(e for e in evals if e.assignment_id == ASSIGN["phd_a:s_phd"])
     ev_b = next(e for e in evals if e.assignment_id == ASSIGN["phd_b:s_phd"])
+    offering_id = await _mk_thesis_evaluation_course("s_phd")
     # only one examiner submits: status stays external_examiner_pending
-    r = await _call("POST", f"/thesis/{sid}/evaluations/{ev_a.id}/report", TOK["ex_phd_a"],
-                     files={"file": ("r.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})
+    docx = {"file": ("marked.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")}
+    assert (await _call("POST", f"/thesis/{sid}/evaluations/{ev_a.id}/evaluated-thesis", TOK["ex_phd_a"], files=docx)).status_code == 201
+    r = await _evaluate(sid, ev_a.id, TOK["ex_phd_a"], marks="92")
     assert r.status_code == 201, r.text
     assert (await _row(sid)).status == "external_examiner_pending", "must wait for BOTH examiners"
     # cannot submit twice
-    r = await _call("POST", f"/thesis/{sid}/evaluations/{ev_a.id}/report", TOK["ex_phd_a"],
-                     files={"file": ("r2.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})
-    assert r.status_code == 400, r.text
+    assert (await _evaluate(sid, ev_a.id, TOK["ex_phd_a"])).status_code == 400
     # a thesis awaiting examiners stays viewable from the approvers' own list (it is no longer at their stage)
     for who in ("hod1", "incharge", "dpgs"):
         listed = (await _call("GET", "/thesis/all", TOK[who])).json()
         assert any(x["thesis_id"] == str(sid) for x in listed), who
     assert not any(x["thesis_id"] == str(sid) for x in (await _call("GET", "/thesis/all", TOK["hod2"])).json()), "another department's HOD does not see it"
     rows = (await _detail(sid, TOK["incharge"]))["external_report"]
-    assert {r["id"] for r in rows if r["can_upload_on_behalf"]} == {str(ev_b.id)}, rows
-    docx = {"file": ("r.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")}
-    ex = f"/thesis/{sid}/evaluations/{ev_b.id}/report/by-incharge"
-    assert (await _call("POST", ex, TOK["hod1"], files=docx)).status_code == 403, "only an Incharge may upload on an examiner's behalf"
-    assert (await _call("POST", ex, TOK["dpgs"], files=docx)).status_code == 403
-    # the Incharge records the second examiner's report (sent outside AMS) -> now dpgs_final_pending
-    r = await _call("POST", ex, TOK["incharge"], files=docx)
+    assert {r["id"] for r in rows if r["can_submit"]} == {str(ev_b.id)}, rows
+    assert (await _evaluate(sid, ev_b.id, TOK["hod1"])).status_code == 403, "only the examiner or an Incharge"
+    assert (await _evaluate(sid, ev_b.id, TOK["dpgs"])).status_code == 403
+    # the Incharge does the second examiner's work (sent outside AMS)
+    r = await _evaluate(sid, ev_b.id, TOK["incharge"], marks="81")
     assert r.status_code == 201, r.text
-    assert (await _call("POST", ex, TOK["incharge"], files={"file": ("r.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})).status_code == 400, "only once"
+    assert (await _evaluate(sid, ev_b.id, TOK["incharge"])).status_code == 400, "only once"
+    assert (await _row(sid)).status == "incharge_final_pending"
+    # a report submitted before the forms existed has no marks: the average is refused until the Incharge enters them
+    async with AsyncSessionLocal() as db:
+        legacy = await db.get(ThesisExternalEvaluation, ev_b.id)
+        legacy.marks, legacy.report_form = None, None
+        await db.commit()
+    assert (await _call("POST", f"/thesis/{sid}/final-gradesheet", TOK["incharge"])).status_code == 400
+    assert (await _evaluate(sid, ev_b.id, TOK["incharge"], marks="81")).status_code == 201
+    base = f"/thesis/{sid}/evaluations"
+    report = await _pdf_of(f"{base}/{ev_b.id}/documents/report", TOK["incharge"])
+    assert "PG-29" in report and "on behalf of the examiner" in report and "Yes IX.1" in report and "ASSAM VETERINARY" in report
+    own = await _pdf_of(f"{base}/{ev_a.id}/documents/gradesheet", TOK["ex_phd_a"])
+    assert "92.00" in own and "9.200" in own and "Pass" in own and "on behalf" not in own
+    # bank details typed in by one Incharge are not shown to a different one
+    assert (await _call("GET", f"{base}/{ev_b.id}/documents/bill", TOK["incharge"])).status_code == 200
+    async with AsyncSessionLocal() as db:
+        row = await db.get(ThesisExternalEvaluation, ev_b.id)
+        typed_by, row.entered_by = row.entered_by, U["dpgs"]
+        await db.commit()
+    assert (await _call("GET", f"{base}/{ev_b.id}/documents/bill", TOK["incharge"])).status_code == 404
+    assert (await _call("GET", f"{base}/{ev_b.id}/documents/bill", TOK["dpgs"])).status_code == 200
+    async with AsyncSessionLocal() as db:
+        (await db.get(ThesisExternalEvaluation, ev_b.id)).entered_by = typed_by
+        await db.commit()
+    bill = await _pdf_of(f"{base}/{ev_a.id}/documents/bill", TOK["dpgs"])
+    assert "Rs. 3000" in bill and "30252302863" in bill and "SBIN0003776" in bill
+    for kind in ("gradesheet", "bill", "report"):
+        for who in ("hod1", "ma1", "s_phd"):
+            assert (await _call("GET", f"{base}/{ev_a.id}/documents/{kind}", TOK[who])).status_code == 404, (kind, who)
+    assert (await _call("GET", f"{base}/{ev_a.id}/documents/bill", TOK["ex_phd_b"])).status_code == 404, "another examiner never sees a bill"
+    assert (await _call("GET", f"{base}/{ev_a.id}/evaluated-thesis", TOK["incharge"])).status_code == 200
+    assert await _final(sid) == 86.5
     assert (await _row(sid)).status == "dpgs_final_pending"
+    assert "86.50" in await _pdf_of(f"/thesis/{sid}/final-gradesheet", TOK["dpgs"])
     await _approve(sid, TOK["dpgs"])
     assert (await _row(sid)).status == "approved"
     evals = await _evaluations(sid)
     assert all(e.status == "approved" for e in evals)
+    async with AsyncSessionLocal() as db:     # the final marks entered the Thesis Evaluation course, where result compilation reads them
+        entry, sheet = (await db.execute(select(GradeEntry, GradeSheet).join(GradeSheet, GradeSheet.id == GradeEntry.sheet_id)
+                                         .where(GradeSheet.offering_id == offering_id))).one()
+        assert sheet.status == "approved" and entry.student_id == U["s_phd"] and float(entry.marks_percent) == 86.5 and entry.grade_points == 8.65
 
 
 _STAGE_ORDER = ["major_advisor", "hod", "librarian", "incharge_academic_cell", "dpgs", "dpgs_final"]
@@ -993,9 +1091,9 @@ async def t_dpgs_final_revert_rejected():
     await _approve(sid, TOK["dpgs"])
     assert (await _row(sid)).status == "external_examiner_pending"
     ev = (await _evaluations(sid))[0]
-    r = await _call("POST", f"/thesis/{sid}/evaluations/{ev.id}/report", TOK["ex_shared"],
-                     files={"file": ("r.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})
+    r = await _evaluate(sid, ev.id, TOK["ex_shared"])
     assert r.status_code == 201, r.text
+    await _final(sid)
     assert (await _row(sid)).status == "dpgs_final_pending"
     r = await _call("POST", f"/thesis/{sid}/approval/revert", TOK["dpgs"], json={"remark": "ZZTEST try to revert final"})
     assert r.status_code == 400, r.text
@@ -1048,7 +1146,7 @@ async def t_confidentiality_external_report():
     assert "external_report" in d and d["external_report"] == [{
         "id": S["s1_eval_id"], "name": d["external_report"][0]["name"], "status": "approved",
         "report_available": True, "submitted_at": d["external_report"][0]["submitted_at"],
-        "dpgs_approved_at": d["external_report"][0]["dpgs_approved_at"],
+        "dpgs_approved_at": d["external_report"][0]["dpgs_approved_at"], "has_form": True, "has_report_file": False,
     }]
     for tok in (TOK["ma1"], TOK["hod1"], TOK["librarian1"]):
         body = await _detail(sid, tok)
@@ -1075,7 +1173,7 @@ async def t_confidentiality_external_report():
     for tok in (TOK["ma1"], TOK["hod1"], TOK["librarian1"]):
         body = await _detail(sid2, tok)
         assert "external_report" not in body
-    assert [r["can_upload_on_behalf"] for r in (await _detail(sid2, TOK["incharge"]))["external_report"]] == [True]
+    assert [r["can_submit"] for r in (await _detail(sid2, TOK["incharge"]))["external_report"]] == [True]
     # DPGS always sees the full list, even pending
     body = await _detail(sid2, TOK["dpgs"])
     assert "external_report" in body and len(body["external_report"]) == 1 and body["external_report"][0]["status"] == "pending"
@@ -1105,17 +1203,14 @@ async def t_examiner_access_and_cross_student_authorization():
     # cross-student block: s1's evaluation id against s_examx's thesis id, and vice versa
     sid_a = TH["s1"]
     ev_a_id = S["s1_eval_id"]
-    r = await _call("POST", f"/thesis/{sid_x}/evaluations/{ev_a_id}/report", TOK["ex_shared"],
-                     files={"file": ("x.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})
+    r = await _evaluate(sid_x, ev_a_id, TOK["ex_shared"])
     assert r.status_code == 404, r.text
-    r = await _call("POST", f"/thesis/{sid_a}/evaluations/{ev_x.id}/report", TOK["ex_shared"],
-                     files={"file": ("x.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})
+    r = await _evaluate(sid_a, ev_x.id, TOK["ex_shared"])
     assert r.status_code == 404, r.text
     # an examiner with NO assignment for a thesis is blocked from viewing/uploading entirely
     r = await _call("GET", f"/thesis/{sid_a}", TOK["ex_phd_a"])
     assert r.status_code == 404, r.text
-    r = await _call("POST", f"/thesis/{sid_a}/evaluations/{ev_a_id}/report", TOK["ex_phd_a"],
-                     files={"file": ("x.docx", _docx(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})
+    r = await _evaluate(sid_a, ev_a_id, TOK["ex_phd_a"])
     assert r.status_code == 404, r.text
     # uploading before external_examiner_pending, and double-submission, are already
     # exercised end-to-end in t_multi_examiner_phd.

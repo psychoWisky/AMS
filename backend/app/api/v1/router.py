@@ -2,7 +2,7 @@ from fastapi import APIRouter
 from app.api.v1.endpoints import (
     auth, academic_calendar, courses, enrollment, grading,
     research, notifications, departments, admit_card, admission,
-    credit_details, orientation, ppw, students, synopsis, external_examiner, thesis, migration, progress_report,
+    credit_details, orientation, ppw, students, synopsis, external_examiner, thesis, thesis_evaluation, migration, progress_report,
     comprehensive_exam, faculty_deletion, faculty_membership, requests, results, revisions, sap_auth, sap_portal,
     sap_admin_foundations, sap_admin_admissions, sap_admin_payments, sap_admin_integration, sap_finance, sap_student, sap_payments_public, ug,
 )
@@ -26,6 +26,7 @@ api_router.include_router(ppw.router)
 api_router.include_router(students.router)
 api_router.include_router(synopsis.router)
 api_router.include_router(external_examiner.router)
+api_router.include_router(thesis_evaluation.router)   # before thesis.router: /thesis/evaluation-form is not a thesis id
 api_router.include_router(thesis.router)
 api_router.include_router(migration.router)
 api_router.include_router(progress_report.router)

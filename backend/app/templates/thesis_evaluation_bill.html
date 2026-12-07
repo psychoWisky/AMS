@@ -1,0 +1,18 @@
+{% extends "_thesis_evaluation_base.html" %}
+{% block title %}Remuneration Bill{% endblock %}
+{% block body %}
+  <p class="doc-title">Remuneration Bill</p>
+  <p>Remuneration Bill of <b>{{ d.examiner_name }}</b>, Appointment dated <b>{{ d.appointed }}</b>. My remuneration as Examiner for Thesis Evaluation in respect of
+     Mr./Ms. <b>{{ d.student_name }}</b> ({{ d.student_roll }}) on <b>{{ d.date }}</b> at Department of <b>{{ d.department }}</b>, Faculty of {{ d.faculty }} Science.</p>
+  <table>
+    <tr><th>Particulars of the examination</th><th>No. of students examined</th><th>Rate</th><th>Remarks</th></tr>
+    <tr><td>{{ d.particulars }}</td><td>1</td><td>Rs. {{ d.rate }}</td><td></td></tr>
+    <tr><td class="label">Total</td><td></td><td class="label">Rs. {{ d.rate }}</td><td></td></tr>
+  </table>
+  <p>The amount may be deposited to my Savings Bank Account No. <b>{{ d.account_no }}</b>, Name of the Bank <b>{{ d.bank_name }}</b>, Branch <b>{{ d.branch }}</b>,
+     IFSC code <b>{{ d.ifsc }}</b> / may be sent by cheque.</p>
+  <div class="sign">
+    Signature : {% if d.entered_by %}<span class="behalf">Entered by the Incharge Academic Cell on behalf of the examiner</span>{% else %}<span class="signed">&#10003; Signed</span>{% endif %}<br>
+    Name : {{ d.examiner_name }}<br>Designation : {{ d.designation }}<br>Address : {{ d.address }}<br>Contact No : {{ d.contact }}
+  </div>
+{% endblock %}

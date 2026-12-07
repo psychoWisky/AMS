@@ -55,9 +55,8 @@ from app.core.student_scope import (
     incharge_can_access_program, resolve_student_program,
 )
 from app.db.base import get_db
-from app.models.audit import AuditLog
 from app.models.enrollment import CourseRegistration
-from app.models.external_examiner import ExternalExaminer, ExternalExaminerAssignment
+from app.models.external_examiner import ExternalExaminer, ExternalExaminerAssignment, ExternalExaminerSelectionResult
 from app.models.ppw import Ppw
 from app.models.research import AdvisoryCommittee, CommitteeMember
 from app.models.thesis import (
@@ -100,6 +99,7 @@ _STATUS_LABELS = {
     "incharge_pending": "Incharge Academic Cell Approval Pending",
     "dpgs_pending": "DPGS Approval Pending (Send for Evaluation)",
     "external_examiner_pending": "Pending External Examiner Evaluation",
+    "incharge_final_pending": "Pending Final Gradesheet (Incharge Academic Cell)",
     "dpgs_final_pending": "Pending DPGS Final Approval",
     "approved": "Approved",
     "reverted": "Reverted",
@@ -212,6 +212,7 @@ _LOAD_OPTIONS = (
     selectinload(Thesis.cycles).selectinload(ThesisApprovalCycle.stages).selectinload(ThesisApprovalStage.approver),
     selectinload(Thesis.cycles).selectinload(ThesisApprovalCycle.stages).selectinload(ThesisApprovalStage.committee_member),
     selectinload(Thesis.evaluations).selectinload(ThesisExternalEvaluation.assignment).selectinload(ExternalExaminerAssignment.examiner).selectinload(ExternalExaminer.user),
+    selectinload(Thesis.evaluations).selectinload(ThesisExternalEvaluation.assignment).selectinload(ExternalExaminerAssignment.selection_result).selectinload(ExternalExaminerSelectionResult.proposal),
 )
 
 
@@ -706,7 +707,32 @@ def _evaluation_row(ev: ThesisExternalEvaluation) -> dict:
         "report_available": ev.status in ("submitted", "approved"),
         "submitted_at": _iso(ev.submitted_at),
         "dpgs_approved_at": _iso(ev.dpgs_approved_at),
+        "has_form": ev.report_form is not None,     # False for a report file submitted before the forms existed
+        "has_report_file": ev.report_stored_filename is not None,
     }
+
+
+def _open_for_submission(ev: ThesisExternalEvaluation, t: Thesis) -> bool:
+    """No marks yet: still pending, or only a report file was uploaded before the forms existed."""
+    return ev.marks is None and ev.status != "approved" and t.status in ("external_examiner_pending", "incharge_final_pending")
+
+
+def _can_see_bill(ev: ThesisExternalEvaluation, viewer: User) -> bool:
+    """Bank details: the examiner (own row), DPGS, Super Admin, and the Incharge — only the one who typed them in, if an Incharge did."""
+    if ev.bill is None:
+        return False
+    if viewer.active_role in INCHARGE_SCOPE_ROLES:
+        return ev.entered_by in (None, viewer.id)
+    return viewer.active_role in (UserRole.EXTERNAL_EXAMINER, UserRole.DPGS, UserRole.SUPER_ADMIN)
+
+
+def _staff_evaluation_row(ev: ThesisExternalEvaluation, t: Thesis, viewer: User) -> dict:
+    """Adds what only the examiner, Incharge, DPGS and Super Admin see: who the examiner is, the marked-up thesis and what may be done."""
+    proposal = ev.assignment.selection_result.proposal if ev.assignment and ev.assignment.selection_result else None
+    return {**_evaluation_row(ev), "designation": proposal.designation_snapshot if proposal else None,
+            "address": proposal.institution_snapshot if proposal else None, "has_thesis": ev.thesis_stored_filename is not None,
+            "marks": float(ev.marks) if ev.marks is not None else None,
+            "can_submit": _open_for_submission(ev, t), "has_bill": _can_see_bill(ev, viewer)}
 
 
 def _external_report_section(t: Thesis, viewer: User) -> dict:
@@ -727,10 +753,9 @@ def _external_report_section(t: Thesis, viewer: User) -> dict:
     if role == UserRole.EXTERNAL_EXAMINER:
         return {"external_evaluation_completed": any_approved}
     if role in (UserRole.DPGS, UserRole.SUPER_ADMIN):
-        return {"external_report": [_evaluation_row(ev) for ev in t.evaluations]}
-    if role in INCHARGE_SCOPE_ROLES:     # the Incharge records a report an examiner sent outside AMS, so they must see who is still pending
-        return {"external_report": [{**_evaluation_row(ev), "can_upload_on_behalf": ev.status == "pending" and t.status == "external_examiner_pending"} for ev in t.evaluations],
-                "external_evaluation_completed": any_approved}
+        return {"external_report": [{**_staff_evaluation_row(ev, t, viewer), "can_submit": False} for ev in t.evaluations]}
+    if role in INCHARGE_SCOPE_ROLES:     # everything the examiners submit comes to the Incharge, who may also enter it on their behalf
+        return {"external_report": [_staff_evaluation_row(ev, t, viewer) for ev in t.evaluations], "external_evaluation_completed": any_approved}
     return {"external_evaluation_completed": any_approved}
 
 
@@ -824,7 +849,10 @@ async def _thesis_dict(t: Thesis, viewer: User, db: AsyncSession) -> dict:
             {"stage_type": my_stage.stage_type, "role_label": my_stage.role_label}
             if my_stage else None
         ),
-        "my_evaluation": _evaluation_row(my_evaluation) if my_evaluation else None,
+        "my_evaluation": _staff_evaluation_row(my_evaluation, t, viewer) if my_evaluation else None,
+        "final_marks": float(t.final_marks) if t.final_marks is not None and viewer.active_role in (UserRole.DPGS, UserRole.SUPER_ADMIN, UserRole.VICE_CHANCELLOR, *INCHARGE_SCOPE_ROLES) else None,
+        "has_final_gradesheet": t.final_marks is not None,
+        "can_create_final": t.status == "incharge_final_pending" and viewer.active_role in INCHARGE_SCOPE_ROLES,
     }
     if not is_examiner:
         body["stages"] = [_stage_dict(st, dept_names) for st in cycle.stages] if cycle else []
@@ -839,7 +867,7 @@ async def _thesis_dict(t: Thesis, viewer: User, db: AsyncSession) -> dict:
             )).scalars().all()
             body["external_report"] = [
                 {"id": str(a.id), "name": _person_name(a.examiner.user) or "External Examiner", "status": "assigned",
-                 "report_available": False, "submitted_at": None, "dpgs_approved_at": None} for a in picked
+                 "report_available": False, "submitted_at": None, "dpgs_approved_at": None, "has_form": False, "has_report_file": False} for a in picked
             ]
     return body
 
@@ -973,11 +1001,15 @@ async def list_pending_approvals(db: AsyncSession = Depends(get_db), user: User 
             q = q.join(User, User.id == Thesis.student_id).where(User.department_id == user.active_department_id)
         ids.update((await db.execute(q)).scalars().all())
 
+    if user.active_role in INCHARGE_SCOPE_ROLES:
+        ids.update((await db.execute(select(Thesis.id).where(Thesis.status == "incharge_final_pending"))).scalars().all())
     rows = []
     for tid in ids:
         t = await _get_thesis(tid, db)
         stage = await _find_my_stage(t, user, db)
-        if not stage:
+        final_due = (t.status == "incharge_final_pending" and user.active_role in INCHARGE_SCOPE_ROLES
+                     and incharge_can_access_program(incharge_scopes_held(user), await resolve_student_program(t.student_id, db)))
+        if not stage and not final_due:
             continue
         cycle = _active_cycle(t)
         rows.append({
@@ -985,7 +1017,7 @@ async def list_pending_approvals(db: AsyncSession = Depends(get_db), user: User 
             "degree_name": t.student.program.name if t.student.program else None,
             "department_name": t.student.department.name if t.student.department else None,
             "title": t.title_snapshot, "status": t.status, "status_label": _STATUS_LABELS.get(t.status, t.status),
-            "acting_as": stage.role_label,
+            "acting_as": stage.role_label if stage else "Final Gradesheet",
             "cycle_number": cycle.cycle_number if cycle else None, "submitted_at": _iso(cycle.submitted_at) if cycle else None,
         })
     rows.sort(key=lambda r: r["submitted_at"] or "")
@@ -2467,6 +2499,8 @@ async def approve_stage(
                 db.add(ThesisExternalEvaluation(thesis_id=t.id, assignment_id=a.id, status="pending"))
         t.status = "external_examiner_pending"
     elif stage.stage_type == "dpgs_final":
+        from app.api.v1.endpoints.thesis_evaluation import post_result    # it imports this module
+        await post_result(t, db)
         for ev in t.evaluations:
             if ev.status == "submitted":
                 ev.status = "approved"
@@ -2509,68 +2543,6 @@ async def revert_stage(thesis_id: UUID, body: RevertIn, db: AsyncSession = Depen
 
 
 # ── External Examiner evaluation ─────────────────────────────────────────────
-
-@router.post("/{thesis_id}/evaluations/{evaluation_id}/report", status_code=201)
-async def upload_evaluation_report(
-    thesis_id: UUID, evaluation_id: UUID, file: UploadFile = File(...),
-    db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.EXTERNAL_EXAMINER)),
-):
-    """The assigned External Examiner uploads their evaluation report. Authorization is based
-    entirely on the actual `ExternalExaminerAssignment` chain — never on `evaluation_id`/
-    `thesis_id` alone: an examiner assigned to a DIFFERENT student is blocked even if they
-    hold another, unrelated assignment for this same one (Section 20 of the confirmed rules)."""
-    t = await _get_thesis(thesis_id, db)
-    ev = next((e for e in t.evaluations if e.id == evaluation_id), None)
-    if not ev:
-        raise HTTPException(404, "Evaluation not found.")
-    mine = await _my_examiner_evaluation(t, user)
-    if not mine or mine.id != ev.id:
-        raise HTTPException(404, "Evaluation not found.")
-    if t.status != "external_examiner_pending" or ev.status != "pending":
-        raise HTTPException(400, "This evaluation is not currently open for submission.")
-    await _store_evaluation_report(t, ev, file, db)
-    await db.commit()
-    return {"message": "Evaluation report submitted.", "status": ev.status}
-
-
-async def _store_evaluation_report(t: Thesis, ev: ThesisExternalEvaluation, file: UploadFile, db: AsyncSession) -> None:
-    """Validates and stores the report file, marks the evaluation submitted and moves the thesis to DPGS final approval once every examiner has submitted. Caller commits."""
-    data, digest = await _validate_docx_upload(file)
-    stored_name = f"{secrets.token_hex(16)}.docx"
-    _write_stored(t.id, stored_name, data)
-    ev.report_stored_filename = stored_name
-    ev.report_original_filename = os.path.basename((file.filename or "evaluation_report").replace("\\", "/"))[:255]
-    ev.report_content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    ev.report_size_bytes = len(data)
-    ev.report_sha256 = digest
-    ev.status = "submitted"
-    ev.submitted_at = _now()
-    await db.flush()
-    if all(e.status in ("submitted", "approved") for e in t.evaluations):
-        t.status = "dpgs_final_pending"
-
-
-@router.post("/{thesis_id}/evaluations/{evaluation_id}/report/by-incharge", status_code=201)
-async def upload_evaluation_report_by_incharge(
-    thesis_id: UUID, evaluation_id: UUID, request: Request, file: UploadFile = File(...),
-    db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*INCHARGE_SCOPE_ROLES)),
-):
-    """An External Examiner who will not use AMS sends the report to the Incharge Academic Cell, who uploads it here on the examiner's behalf (same file rules
-    and same effect as the examiner's own upload). Limited to theses of the Incharge's own programme scope; audited with the Incharge as the actor."""
-    t = await _get_thesis(thesis_id, db)
-    await _authorize_view(t, user, db)
-    ev = next((e for e in t.evaluations if e.id == evaluation_id), None)
-    if not ev:
-        raise HTTPException(404, "Evaluation not found.")
-    if t.status != "external_examiner_pending" or ev.status != "pending":
-        raise HTTPException(400, "This evaluation is not currently open for submission.")
-    await _store_evaluation_report(t, ev, file, db)
-    db.add(AuditLog(user_id=user.id, action="thesis.evaluation_report_uploaded_by_incharge", entity_type="thesis_external_evaluation", entity_id=str(ev.id),
-                    new_value={"thesis_id": str(t.id), "assignment_id": str(ev.assignment_id)}, ip_address=request.client.host if request.client else None,
-                    user_agent=request.headers.get("user-agent"), role_context=user.active_role.value))
-    await db.commit()
-    return {"message": "Evaluation report recorded on the examiner's behalf.", "status": ev.status}
-
 
 @router.get("/{thesis_id}/evaluations/{evaluation_id}/report")
 async def download_evaluation_report(

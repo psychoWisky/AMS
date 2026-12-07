@@ -6,8 +6,9 @@ import { toast } from "sonner";
 import { useRole } from "@/stores/auth.store";
 import { ClipboardCheck, Loader2, CheckCircle2, RotateCcw, X, Upload } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { EvaluationFormModal, openThesisDocument } from "@/components/ui/thesis-evaluation";
 import {
-  ExternalReportTable, RevertNotice, SignatureTable, StageTimeline, StudentInfoCard, ThesisStatusBadge,
+  ExternalReportTable, type ExternalReportRow, RevertNotice, SignatureTable, StageTimeline, StudentInfoCard, ThesisStatusBadge,
   STUDENT_DOCUMENT_LABELS, FINAL_DOCUMENT_LABELS, apiErrorMessage, formatDateTime, type ThesisDetail,
 } from "@/components/ui/thesis-parts";
 
@@ -82,13 +83,12 @@ export default function ThesisApprovalsPage() {
     setShowRevert(false);
   }
 
-  const uploadOnBehalf = useMutation({
-    mutationFn: ({ evaluationId, file }: { evaluationId: string; file: File }) => {
-      const fd = new FormData(); fd.append("file", file);
-      return api.post(`/thesis/${selectedId}/evaluations/${evaluationId}/report/by-incharge`, fd, { headers: { "Content-Type": "multipart/form-data" } });
-    },
-    onSuccess: () => { toast.success("Evaluation report recorded on the examiner's behalf."); done(); qc.invalidateQueries({ queryKey: ["ams-thesis-pending"] }); },
-    onError: (e) => toast.error(apiErrorMessage(e, "Upload failed.")),
+  const refreshDetail = () => { qc.invalidateQueries({ queryKey: ["ams-thesis-detail-approver", selectedId] }); qc.invalidateQueries({ queryKey: ["ams-thesis-pending"] }); };
+  const [entering, setEntering] = useState<ExternalReportRow | null>(null);
+  const createFinal = useMutation({
+    mutationFn: () => api.post(`/thesis/${selectedId}/final-gradesheet`),
+    onSuccess: () => { toast.success("Final gradesheet created and sent to DPGS."); refreshDetail(); },
+    onError: (e) => toast.error(apiErrorMessage(e, "Could not create the final gradesheet.")),
   });
   const approve = useMutation({
     mutationFn: () => api.post(`/thesis/${selectedId}/approval/approve`, {}),
@@ -267,7 +267,25 @@ export default function ThesisApprovalsPage() {
 
             {detail.signature_table && <SignatureTable rows={detail.signature_table} />}
             {detail.stages && <StageTimeline stages={detail.stages} />}
-            {detail.external_report && <ExternalReportTable rows={detail.external_report} onUpload={(evaluationId, file) => uploadOnBehalf.mutate({ evaluationId, file })} uploading={uploadOnBehalf.isPending} />}
+            {detail.external_report && <ExternalReportTable thesisId={detail.id} rows={detail.external_report} onEnter={setEntering} />}
+            {entering && (
+              <EvaluationFormModal thesisId={detail.id} evaluationId={entering.id} examinerName={entering.name} onBehalf onClose={() => setEntering(null)} onDone={refreshDetail} />
+            )}
+            {(detail.can_create_final || detail.has_final_gradesheet) && (
+              <div className="bg-white rounded-2xl border border-gray-200 p-5 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-sm text-gray-700">
+                  <span className="font-semibold">Final gradesheet</span>
+                  {detail.has_final_gradesheet ? ` — ${detail.final_marks?.toFixed(2)} out of 100` : " — the average of the examiners' marks, sent to DPGS."}
+                </p>
+                {detail.has_final_gradesheet ? (
+                  <button onClick={() => openThesisDocument(`/thesis/${detail.id}/final-gradesheet`)} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View Final Gradesheet</button>
+                ) : (
+                  <button onClick={() => createFinal.mutate()} disabled={createFinal.isPending} className="px-4 py-2 bg-[#0D6E6E] text-white rounded-xl text-sm font-semibold hover:bg-[#178F8F] disabled:opacity-50">
+                    {createFinal.isPending ? "Creating…" : "Create Final Gradesheet"}
+                  </button>
+                )}
+              </div>
+            )}
 
             {isMajorAdvisorStage && (
               <div className="bg-white rounded-2xl border border-gray-200 p-5 space-y-2">
