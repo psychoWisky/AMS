@@ -6,7 +6,7 @@
 
 export interface ApplicationListItem {
   id: string; application_label: string; degree_level: string; status: string;
-  student_name: string | null; student_roll: string | null;
+  student_name: string | null; student_roll: string | null; needs_my_signature?: boolean;
 }
 export interface VivaSummary {
   id: string; attempt_number: number; viva_date: string; result: string; has_report: boolean;

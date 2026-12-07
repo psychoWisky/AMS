@@ -74,7 +74,7 @@ function StudentView() {
                 <tr key={a.id} className="border-b border-gray-50 last:border-0">
                   <td className="px-4 py-2.5">{i + 1}</td>
                   <td className="px-4 py-2.5 font-semibold text-gray-800">{a.application_label}</td>
-                  <td className="px-4 py-2.5"><ComprehensiveExamStatusBadge status={a.status} /></td>
+                  <td className="px-4 py-2.5"><ComprehensiveExamStatusBadge status={a.status} />{a.needs_my_signature && <span className="ml-2 px-2 py-0.5 rounded bg-amber-100 text-amber-700 text-xs font-semibold">Awaiting your signature</span>}</td>
                   <td className="px-4 py-2.5">
                     <button onClick={() => setOpenId(a.id)} className="flex items-center gap-1.5 px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold hover:bg-[#178F8F]">
                       <Eye size={13} /> View Details
@@ -155,7 +155,7 @@ function ApproverView() {
                   <td className="px-4 py-2.5 font-semibold text-gray-800">{a.student_name ?? "—"}</td>
                   <td className="px-4 py-2.5 text-gray-600">{a.student_roll ?? "—"}</td>
                   <td className="px-4 py-2.5">{a.degree_level}</td>
-                  <td className="px-4 py-2.5"><ComprehensiveExamStatusBadge status={a.status} /></td>
+                  <td className="px-4 py-2.5"><ComprehensiveExamStatusBadge status={a.status} />{a.needs_my_signature && <span className="ml-2 px-2 py-0.5 rounded bg-amber-100 text-amber-700 text-xs font-semibold">Awaiting your signature</span>}</td>
                   <td className="px-4 py-2.5">
                     <button onClick={() => setOpenId(a.id)} className="flex items-center gap-1.5 px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold hover:bg-[#178F8F]">
                       <Eye size={13} /> View Details

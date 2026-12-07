@@ -454,9 +454,34 @@ async def t_report_uses_hod_fixed_date_not_result_date():
     assert "ZZTESTCEMA_Y" in text.replace(" ", "").upper() or "ZZTEST" in text
 
 
+async def _titles(key) -> list[str]:
+    rows = (await _call("GET", "/notifications", TOK[key])).json()
+    return [n["title"] for n in rows if n["entity_id"] == S["APP_PG"]]
+
+
+async def _mine(key):
+    return next((a for a in (await _call("GET", "/comprehensive-exam/applications", TOK[key])).json() if a["id"] == S["APP_PG"]), None)
+
+
+async def _pdf_text(url, key) -> str:
+    from io import BytesIO
+    from pypdf import PdfReader
+    r = await _call("GET", url, TOK[key])
+    assert r.status_code == 200, r.text
+    return "\n".join(p.extract_text() or "" for p in PdfReader(BytesIO(r.content)).pages)
+
+
 async def t_committee_and_gate_single_signature_insufficient():
+    for key in ("s_pg", "mem1", "mem1b"):
+        assert "Comprehensive Examination Viva scheduled" in await _titles(key), f"{key} is told the Viva date"
+    assert await _mine("mem1") is None, "a committee member has nothing to do before the Major Advisor submits the report"
     r = await _call("POST", f"/comprehensive-exam/viva-reports/{S['REPORT_PG']}/submit", TOK["ma_y"])
     assert r.status_code == 200 and r.json()["status"] == "committee_pending", r.text
+    for key in ("mem1", "mem1b"):
+        assert "Viva Report awaiting your signature" in await _titles(key), key
+        row = await _mine(key)
+        assert row and row["needs_my_signature"], f"the report reaches {key}'s list"
+    assert await _mine("fac_unrelated") is None
     r = await _call("POST", f"/comprehensive-exam/viva-reports/{S['REPORT_PG']}/committee-sign", TOK["mem1"])
     assert r.status_code == 200 and r.json()["status"] == "committee_pending", "one signature must not complete the AND-gate alone"
 
@@ -475,6 +500,10 @@ async def t_viva_report_hod_incharge_dpgs_chain():
     assert r.status_code == 200 and r.json()["status"] == "dpgs_pending", r.text
     r = await _call("POST", f"/comprehensive-exam/viva-reports/{S['REPORT_PG']}/approve", TOK["dpgs"])
     assert r.status_code == 200 and r.json()["status"] == "approved", r.text
+    text = await _pdf_text(f"/comprehensive-exam/viva-reports/{S['REPORT_PG']}/document", "ma_y")
+    assert "Pending" not in text and text.count("Signed") >= 6, text       # MA + 2 members + HOD + Incharge + DPGS
+    app_text = await _pdf_text(f"/comprehensive-exam/applications/{S['APP_PG']}/document", "s_pg")
+    assert "Pending" not in app_text and "Incharge Academic Cell" in app_text, app_text
 
 
 async def t_pg_terminal_state_no_external_panel():

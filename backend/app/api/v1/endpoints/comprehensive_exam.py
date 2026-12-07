@@ -34,7 +34,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, field_validator
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
@@ -61,6 +61,7 @@ from app.models.comprehensive_exam import (
 from app.models.course import Course, CourseOffering
 from app.models.enrollment import StudentEnrollment
 from app.models.external_examiner import ExternalExaminer
+from app.models.audit import Notification
 from app.models.grading import GradeEntry
 from app.models.research import AdvisoryCommittee, CommitteeMember
 from app.models.user import Program, User, UserRole
@@ -408,9 +409,33 @@ def _application_pdf_context(app_row: ComprehensiveExamApplication, student: Use
         "hod_approved_at": app_row.hod_approved_at.strftime("%d/%m/%Y") if app_row.hod_approved_at else None,
         "dpgs_approved": bool(app_row.dpgs_approved_at),
         "dpgs_approved_at": app_row.dpgs_approved_at.strftime("%d/%m/%Y") if app_row.dpgs_approved_at else None,
+        "incharge_approved": bool(app_row.incharge_approved_at),
+        "incharge_approved_at": app_row.incharge_approved_at.strftime("%d/%m/%Y") if app_row.incharge_approved_at else None,
         "status": app_row.status,
         "generated_at": app_row.generated_at.strftime("%d/%m/%Y") if app_row.generated_at else None,
     }
+
+
+async def _approver_names(record, db: AsyncSession) -> dict:
+    """Names printed beside each signature on the generated PDFs."""
+    names = {}
+    for key in ("hod", "incharge", "dpgs"):
+        uid = getattr(record, f"{key}_approved_by")
+        u = await db.get(User, uid) if uid else None
+        names[f"{key}_name"] = u.full_name if u else None
+    return names
+
+
+def _notify(db: AsyncSession, user_ids, title: str, message: str, application_id) -> None:
+    for uid in {u for u in user_ids if u}:
+        db.add(Notification(user_id=uid, type="workflow", title=title, message=message,
+                            entity_type="comprehensive_exam_application", entity_id=str(application_id)))
+
+
+async def _notify_signers(db: AsyncSession, report, application_id, student_id, label: str) -> None:
+    student = await db.get(User, student_id)
+    _notify(db, [s.faculty_id for s in report.signatures if s.status == "pending"], f"{label} awaiting your signature",
+            f"The {label} of {student.full_name if student else 'a student'} (Comprehensive Examination) is waiting for your approval.", application_id)
 
 
 # ── Application ───────────────────────────────────────────────────────────────────────────────
@@ -483,7 +508,16 @@ async def list_applications(db: AsyncSession = Depends(get_db), user: User = Dep
     if role == UserRole.STUDENT:
         q = q.where(ComprehensiveExamApplication.student_id == user.id)
     elif role == UserRole.FACULTY:
-        q = q.where(ComprehensiveExamApplication.ma_id == user.id)
+        # The Major Advisor's students, plus any application whose Viva Report / External Viva Report names the caller as a committee signer.
+        q = q.where(or_(ComprehensiveExamApplication.ma_id == user.id, ComprehensiveExamApplication.id.in_(
+            select(ComprehensiveExamViva.application_id).join(ComprehensiveExamVivaReport, ComprehensiveExamVivaReport.viva_id == ComprehensiveExamViva.id)
+            .join(ComprehensiveExamVivaReportSignature, ComprehensiveExamVivaReportSignature.report_id == ComprehensiveExamVivaReport.id)
+            .where(ComprehensiveExamVivaReport.status != "generated", ComprehensiveExamVivaReportSignature.faculty_id == user.id)
+        ), ComprehensiveExamApplication.id.in_(
+            select(ComprehensiveExamExternalVivaReport.application_id)
+            .join(ComprehensiveExamExternalReportSignature, ComprehensiveExamExternalReportSignature.report_id == ComprehensiveExamExternalVivaReport.id)
+            .where(ComprehensiveExamExternalVivaReport.status != "uploaded", ComprehensiveExamExternalReportSignature.faculty_id == user.id)
+        )))
     elif role == UserRole.HOD:
         if not user.active_department_id:
             return []
@@ -504,7 +538,18 @@ async def list_applications(db: AsyncSession = Depends(get_db), user: User = Dep
         return []
     result = await db.execute(q.order_by(ComprehensiveExamApplication.created_at.desc()))
     rows = result.scalars().all()
+    to_sign: set = set()
+    if role == UserRole.FACULTY:
+        for report, sig, app_col in (
+            (ComprehensiveExamVivaReport, ComprehensiveExamVivaReportSignature, ComprehensiveExamViva.application_id),
+            (ComprehensiveExamExternalVivaReport, ComprehensiveExamExternalReportSignature, ComprehensiveExamExternalVivaReport.application_id),
+        ):
+            sq = select(app_col).select_from(report).join(sig, sig.report_id == report.id)
+            if report is ComprehensiveExamVivaReport:
+                sq = sq.join(ComprehensiveExamViva, ComprehensiveExamViva.id == report.viva_id)
+            to_sign.update((await db.execute(sq.where(report.status == "committee_pending", sig.faculty_id == user.id, sig.status == "pending"))).scalars().all())
     return [{
+        "needs_my_signature": a.id in to_sign,
         "id": str(a.id), "application_label": "APPLICATION FOR HOLDING COMPREHENSIVE EXAMINATION",
         "degree_level": a.degree_level, "status": a.status,
         "student_name": a.student.full_name if a.student else None,
@@ -597,7 +642,11 @@ async def download_application_document(application_id: UUID, db: AsyncSession =
     await _authorize_view_application(app_row, user, db)
     if not app_row.stored_filename:
         raise HTTPException(404, "Document not found.")
-    data = _read_stored("applications", app_row.id, app_row.stored_filename)
+    # Rendered on every download: the copy made at submission time can never carry the approvals given afterwards.
+    student = await _load_student(app_row.student_id, db)
+    ma_user = await db.get(User, app_row.ma_id) if app_row.ma_id else None
+    context = {**_application_pdf_context(app_row, student, ma_user), **await _approver_names(app_row, db)}
+    data = await _render_or_503("comprehensive_exam_application.html", context)
     return _download_response(data, app_row.original_filename or "Comprehensive_Exam_Application.pdf")
 
 
@@ -696,6 +745,10 @@ async def schedule_viva(application_id: UUID, body: VivaScheduleIn, db: AsyncSes
         attempt_number = latest.attempt_number + 1
     viva = ComprehensiveExamViva(application_id=app_row.id, attempt_number=attempt_number, viva_date=body.viva_date, scheduled_by=user.id)
     db.add(viva)
+    student = await db.get(User, app_row.student_id)
+    members = await _committee_members_excluding_ma(app_row.student_id, db)
+    _notify(db, [app_row.student_id, app_row.ma_id, *[m.faculty_id for m in members]], "Comprehensive Examination Viva scheduled",
+            f"The Viva of {student.full_name if student else 'a student'} is fixed for {body.viva_date.strftime('%d/%m/%Y %I:%M %p')}.", app_row.id)
     await db.commit()
     return {"id": str(viva.id), "attempt_number": attempt_number, "message": "Viva scheduled."}
 
@@ -765,6 +818,7 @@ def _viva_report_pdf_context(app_row, viva, report, student: User, ma_user: Opti
             "signed": next((s.status == "signed" for s in report.signatures if s.committee_member_id == m.id), False),
         } for m in members],
         "hod_approved": bool(report.hod_approved_at), "hod_approved_at": report.hod_approved_at.strftime("%d/%m/%Y") if report.hod_approved_at else None,
+        "incharge_approved": bool(report.incharge_approved_at), "incharge_approved_at": report.incharge_approved_at.strftime("%d/%m/%Y") if report.incharge_approved_at else None,
         "dpgs_approved": bool(report.dpgs_approved_at), "dpgs_approved_at": report.dpgs_approved_at.strftime("%d/%m/%Y") if report.dpgs_approved_at else None,
         "status": report.status, "version_number": report.version_number,
         "generated_at": report.generated_at.strftime("%d/%m/%Y") if report.generated_at else None,
@@ -794,6 +848,7 @@ async def submit_viva_report(report_id: UUID, db: AsyncSession = Depends(get_db)
         raise HTTPException(400, "This report is not awaiting submission.")
     report.ma_acted_at = _now()
     report.status = "committee_pending" if report.signatures else "hod_pending"
+    await _notify_signers(db, report, app_row.id, app_row.student_id, "Viva Report")
     await db.commit()
     return {"message": "Submitted.", "status": report.status}
 
@@ -889,7 +944,15 @@ async def download_viva_report_document(report_id: UUID, db: AsyncSession = Depe
     await _authorize_view_application(app_row, user, db)
     if not report.stored_filename:
         raise HTTPException(404, "Document not found.")
-    data = _read_stored("viva-reports", report.id, report.stored_filename)
+    # Rendered on every download, so every signature and approval given since generation is on it.
+    student = await _load_student(app_row.student_id, db)
+    ma_user = await db.get(User, app_row.ma_id) if app_row.ma_id else None
+    members = (await db.execute(
+        select(CommitteeMember).options(selectinload(CommitteeMember.faculty))
+        .where(CommitteeMember.id.in_([s.committee_member_id for s in report.signatures if s.committee_member_id]))
+    )).scalars().all()
+    context = {**_viva_report_pdf_context(app_row, report.viva, report, student, ma_user, list(members)), **await _approver_names(report, db)}
+    data = await _render_or_503("comprehensive_exam_viva_report.html", context)
     return _download_response(data, report.original_filename or "Comprehensive_Exam_Internal_Viva_Report.pdf")
 
 
@@ -1335,6 +1398,7 @@ async def submit_external_report(report_id: UUID, db: AsyncSession = Depends(get
         raise HTTPException(400, "This report is not awaiting submission.")
     report.submitted_at = _now()
     report.status = "committee_pending" if report.signatures else "hod_pending"
+    await _notify_signers(db, report, app_row.id, app_row.student_id, "External Viva Report")
     await db.commit()
     return {"message": "Submitted.", "status": report.status}
 

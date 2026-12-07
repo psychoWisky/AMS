@@ -87,11 +87,15 @@
         <td>{% if d.ma_signed %}<span class="signed">&#10003; Signed</span> {{ d.ma_signed_at }}{% else %}<span class="st-pending">Pending</span>{% endif %}</td>
       </tr>
       <tr>
-        <td>HOD</td>
+        <td>HOD{% if d.hod_name %} ({{ d.hod_name }}){% endif %}</td>
         <td>{% if d.hod_approved %}<span class="signed">&#10003; Signed</span> {{ d.hod_approved_at }}{% else %}<span class="st-pending">Pending</span>{% endif %}</td>
       </tr>
       <tr>
-        <td>DPGS</td>
+        <td>Incharge Academic Cell{% if d.incharge_name %} ({{ d.incharge_name }}){% endif %}</td>
+        <td>{% if d.incharge_approved %}<span class="signed">&#10003; Signed</span> {{ d.incharge_approved_at }}{% else %}<span class="st-pending">Pending</span>{% endif %}</td>
+      </tr>
+      <tr>
+        <td>DPGS{% if d.dpgs_name %} ({{ d.dpgs_name }}){% endif %}</td>
         <td>{% if d.dpgs_approved %}<span class="signed">&#10003; Signed</span> {{ d.dpgs_approved_at }}{% else %}<span class="st-pending">Pending</span>{% endif %}</td>
       </tr>
     </tbody>

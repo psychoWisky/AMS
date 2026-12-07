@@ -69,12 +69,17 @@
 
   <p class="sign-line">
     {% if d.hod_approved %}<span class="signed">&#10003; Signed</span> {{ d.hod_approved_at }}{% else %}<span class="st-pending">Pending</span>{% endif %}<br>
-    <b>Signature of the Head</b>
+    <b>Signature of the Head</b>{% if d.hod_name %} ({{ d.hod_name }}){% endif %}
+  </p>
+
+  <p class="sign-line">
+    {% if d.incharge_approved %}<span class="signed">&#10003; Signed</span> {{ d.incharge_approved_at }}{% else %}<span class="st-pending">Pending</span>{% endif %}<br>
+    <b>Signature of the Incharge Academic Cell</b>{% if d.incharge_name %} ({{ d.incharge_name }}){% endif %}
   </p>
 
   <p class="sign-line">
     {% if d.dpgs_approved %}<span class="signed">&#10003; Signed</span> {{ d.dpgs_approved_at }}{% else %}<span class="st-pending">Pending</span>{% endif %}<br>
-    <b>Signature of the D.P.G.S</b>
+    <b>Signature of the D.P.G.S</b>{% if d.dpgs_name %} ({{ d.dpgs_name }}){% endif %}
   </p>
 
   <p class="footer-note">
