@@ -8,7 +8,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
   return (
     <QueryClientProvider client={qc}>
       {children}
-      <Toaster richColors position="top-right" />
+      <Toaster richColors position="bottom-center" />
     </QueryClientProvider>
   );
 }

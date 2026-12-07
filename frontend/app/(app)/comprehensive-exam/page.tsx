@@ -121,6 +121,9 @@ function StudentView() {
 
 const _PANEL_ROLES = ["hod", ...INCHARGE_ROLES, "dpgs", "vice_chancellor"];
 
+const _REPORT_ROLES = ["hod", ...INCHARGE_ROLES, "dpgs", "super_admin"];
+const _REPORT_STAGES = ["hod_pending", "incharge_pending", "dpgs_pending", "approved"];
+
 function ApproverView() {
   const role = useRole();
   const [openId, setOpenId] = useState<string | null>(null);
@@ -133,6 +136,8 @@ function ApproverView() {
     queryFn: async () => (await api.get("/comprehensive-exam/external-panel/pending-approvals")).data,
     enabled: _PANEL_ROLES.includes(role ?? ""),
   });
+
+  const vivaReports = applications.filter((a) => _REPORT_STAGES.includes(a.viva_report_status ?? ""));
 
   return (
     <div className="p-6 w-full space-y-8">
@@ -165,6 +170,36 @@ function ApproverView() {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {_REPORT_ROLES.includes(role ?? "") && !isLoading && (
+        <div className="space-y-3">
+          <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2"><ClipboardCheck size={20} className="text-[#0D6E6E]" />Internal Viva Reports</h2>
+          {vivaReports.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-gray-200 p-10 text-center text-gray-500">No Internal Viva Reports are currently available.</div>
+          ) : (
+            <div className="bg-white rounded-2xl border border-gray-200 overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-gray-50 border-b border-gray-200"><tr>{["Student", "Roll No.", "Degree", "Report Status", "Action"].map((h) => <th key={h} className="text-left px-4 py-2.5 font-semibold text-gray-600">{h}</th>)}</tr></thead>
+                <tbody>
+                  {vivaReports.map((a) => (
+                    <tr key={a.id} className="border-b border-gray-50 last:border-0">
+                      <td className="px-4 py-2.5 font-semibold text-gray-800">{a.student_name ?? "—"}</td>
+                      <td className="px-4 py-2.5 text-gray-600">{a.student_roll ?? "—"}</td>
+                      <td className="px-4 py-2.5">{a.degree_level}</td>
+                      <td className="px-4 py-2.5"><ComprehensiveExamStatusBadge status={a.viva_report_status!} /></td>
+                      <td className="px-4 py-2.5">
+                        <button onClick={() => setOpenId(a.id)} className="flex items-center gap-1.5 px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold hover:bg-[#178F8F]">
+                          <Eye size={13} /> View Details
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
@@ -282,7 +317,9 @@ function DetailModal({ applicationId, onClose }: { applicationId: string; onClos
   }
 
   const isMA = role === "faculty" && detail?.ma_id === user?.id;
-  const canActOnApplication = ["hod", ...INCHARGE_ROLES, "dpgs", "super_admin"].includes(role ?? "") || isMA;
+  // Approve/Revert only for whoever holds the current stage, so the buttons go once you have acted.
+  const turn: Record<string, boolean> = { ma_pending: isMA, hod_pending: role === "hod", incharge_pending: isIncharge(role), dpgs_pending: role === "dpgs" };
+  const myTurn = (status: string) => status in turn && (turn[status] || role === "super_admin");
   const latestViva = detail?.vivas[detail.vivas.length - 1];
 
   return (
@@ -307,7 +344,7 @@ function DetailModal({ applicationId, onClose }: { applicationId: string; onClos
               {detail.status === "reverted" && detail.revert_remark && <p className="text-sm text-red-600">Revert remark: {detail.revert_remark}</p>}
               <div className="flex flex-wrap gap-2 pt-2">
                 <button onClick={() => viewDoc(`/comprehensive-exam/applications/${detail.id}/document`, "application")} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View / Print</button>
-                {["ma_pending", "hod_pending", "incharge_pending", "dpgs_pending"].includes(detail.status) && canActOnApplication && (
+                {myTurn(detail.status) && (
                   <>
                     <button onClick={() => approveApp.mutate()} disabled={approveApp.isPending} className="flex items-center gap-1 px-3 py-1.5 bg-green-600 text-white rounded-lg text-xs font-semibold hover:bg-green-700 disabled:opacity-50"><CheckCircle2 size={13} /> Approve</button>
                     <button onClick={() => setShowRevertFor({ kind: "application", id: detail.id })} className="flex items-center gap-1 px-3 py-1.5 border border-red-300 text-red-700 rounded-lg text-xs font-semibold hover:bg-red-50"><RotateCcw size={13} /> Revert</button>
@@ -353,7 +390,7 @@ function DetailModal({ applicationId, onClose }: { applicationId: string; onClos
                   {role === "faculty" && !isMA && detail.latest_viva_report.status === "committee_pending" && detail.latest_viva_report.signatures.some((s) => s.faculty_id === user?.id && s.status === "pending") && (
                     <button onClick={() => signReport.mutate()} disabled={signReport.isPending} className="px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold hover:bg-[#178F8F] disabled:opacity-50">Sign</button>
                   )}
-                  {["hod_pending", "incharge_pending", "dpgs_pending"].includes(detail.latest_viva_report.status) && ["hod", ...INCHARGE_ROLES, "dpgs", "super_admin"].includes(role ?? "") && (
+                  {myTurn(detail.latest_viva_report.status) && (
                     <>
                       <button onClick={() => approveReport.mutate()} disabled={approveReport.isPending} className="flex items-center gap-1 px-3 py-1.5 bg-green-600 text-white rounded-lg text-xs font-semibold hover:bg-green-700 disabled:opacity-50"><CheckCircle2 size={13} /> Approve</button>
                       <button onClick={() => setShowRevertFor({ kind: "report", id: detail.latest_viva_report!.id })} className="flex items-center gap-1 px-3 py-1.5 border border-red-300 text-red-700 rounded-lg text-xs font-semibold hover:bg-red-50"><RotateCcw size={13} /> Revert</button>

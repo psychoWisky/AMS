@@ -491,6 +491,7 @@ async def t_committee_and_gate_completes_after_all_sign():
     assert r.status_code == 200, r.text
     detail = await _call("GET", f"/comprehensive-exam/applications/{S['APP_PG']}", TOK["hod_a"])
     assert detail.json()["latest_viva_report"]["status"] == "hod_pending", detail.text
+    assert (await _mine("hod_a"))["viva_report_status"] == "hod_pending", "the list names the report waiting on the HOD"
 
 
 async def t_viva_report_hod_incharge_dpgs_chain():

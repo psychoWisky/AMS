@@ -549,8 +549,16 @@ async def list_applications(db: AsyncSession = Depends(get_db), user: User = Dep
             if report is ComprehensiveExamVivaReport:
                 sq = sq.join(ComprehensiveExamViva, ComprehensiveExamViva.id == report.viva_id)
             to_sign.update((await db.execute(sq.where(report.status == "committee_pending", sig.faculty_id == user.id, sig.status == "pending"))).scalars().all())
+    # Latest Internal Viva Report per application, so the list can show reports in their own section.
+    report_status = dict((await db.execute(
+        select(ComprehensiveExamViva.application_id, ComprehensiveExamVivaReport.status)
+        .join(ComprehensiveExamVivaReport, ComprehensiveExamVivaReport.viva_id == ComprehensiveExamViva.id)
+        .where(ComprehensiveExamViva.application_id.in_([a.id for a in rows]))
+        .order_by(ComprehensiveExamViva.attempt_number, ComprehensiveExamVivaReport.version_number)
+    )).all())
     return await drop_withdrawn(db, [{
         "needs_my_signature": a.id in to_sign,
+        "viva_report_status": report_status.get(a.id),
         "id": str(a.id), "application_label": "APPLICATION FOR HOLDING COMPREHENSIVE EXAMINATION",
         "degree_level": a.degree_level, "status": a.status,
         "student_name": a.student.full_name if a.student else None,
