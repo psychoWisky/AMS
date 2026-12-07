@@ -1,4 +1,4 @@
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_, and_
@@ -7,6 +7,7 @@ from uuid import UUID
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+from app.core.withdrawal import AMS_LOGIN_BLOCKED, FROZEN
 from app.db.base import get_db
 from app.core.config import settings
 from app.core.security import decode_token
@@ -128,6 +129,8 @@ async def get_current_user(
     # AMS token. Checked before the self-heal below so nothing is written for such an account.
     if user.role in SAP_EXCLUSIVE_ROLES:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=SAP_AMS_FORBIDDEN)
+    if user.withdrawn_at:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=AMS_LOGIN_BLOCKED)
 
     # Multi-role/multi-department task. `assignments` and the active
     # assignment are re-derived from the database on EVERY request — never
@@ -395,7 +398,7 @@ async def get_sap_user(
     return user
 
 
-async def get_sap_user_ready(user: User = Depends(get_sap_user)) -> User:
+async def get_sap_user_ready(request: Request, user: User = Depends(get_sap_user)) -> User:
     """`get_sap_user` plus the mandatory-password-change gate: while the account still uses a temporary password
     (`must_change_password`) every SAP route except session housekeeping (`/sap/auth/me|logout|change-password`,
     which use `get_sap_user`) is refused with 403 `password_change_required`."""
@@ -404,6 +407,8 @@ async def get_sap_user_ready(user: User = Depends(get_sap_user)) -> User:
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"code": "password_change_required", "message": "You must change your temporary password before continuing."},
         )
+    if user.withdrawn_at and request.method not in ("GET", "HEAD", "OPTIONS"):      # a withdrawn student's SAP access is read-only
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=FROZEN)
     return user
 
 

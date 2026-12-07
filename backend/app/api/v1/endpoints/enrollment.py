@@ -76,6 +76,7 @@ from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, field_validator
 
+from app.core.withdrawal import drop_withdrawn
 from app.db.base import get_db
 from app.core.request_tracker import log_event
 from app.core.dependencies import get_current_user, require_roles, require_incharge_academic_cell, require_advisory_committee_established, find_role_holder_in_department
@@ -1324,7 +1325,7 @@ async def list_registrations(
             if r.student_id in ma_student_ids or any(i.offering_id in teacher_offering_ids for i in r.items)
         ]
 
-    return [await _registration_dict(r, db) for r in registrations]
+    return await drop_withdrawn(db, [await _registration_dict(r, db) for r in registrations])
 
 
 @router.get("/registrations/{registration_id}")
@@ -1702,7 +1703,7 @@ async def offering_enrollments(
         # isn't owned by one Programme, so individual enrolled students are
         # the correct granularity to scope here.
         rows = [e for e in rows if incharge_can_access_program(incharge_scope_filter, e.student.program if e.student else None)]
-    return [_enroll_dict(e) for e in rows]
+    return await drop_withdrawn(db, [_enroll_dict(e) for e in rows])
 
 
 class _EnrollmentDecisionError(Exception):

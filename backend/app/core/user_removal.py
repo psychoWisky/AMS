@@ -19,6 +19,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.withdrawal import not_withdrawn
 from app.core.dependencies import staff_user_clause
 from app.core.super_admin_guard import count_other_active_super_admins, is_active_super_admin, lock_actor_and_target
 from app.models.audit import AuditLog, Notification
@@ -92,10 +93,11 @@ async def blocking_dependencies(db: AsyncSession, user_id: UUID) -> list[dict]:
     student = User.__table__.alias("student")
     await add(
         "Advisory Committee member / Major Advisor",
-        select(func.count()).select_from(CommitteeMember).where(CommitteeMember.faculty_id == user_id),
+        select(func.count()).select_from(CommitteeMember).join(AdvisoryCommittee, AdvisoryCommittee.id == CommitteeMember.committee_id)
+        .where(CommitteeMember.faculty_id == user_id, not_withdrawn(AdvisoryCommittee.student_id)),
         select(func.concat(student.c.first_name, " ", student.c.last_name))
         .select_from(CommitteeMember).join(AdvisoryCommittee, AdvisoryCommittee.id == CommitteeMember.committee_id)
-        .join(student, student.c.id == AdvisoryCommittee.student_id).where(CommitteeMember.faculty_id == user_id),
+        .join(student, student.c.id == AdvisoryCommittee.student_id).where(CommitteeMember.faculty_id == user_id, student.c.withdrawn_at.is_(None)),
     )
     for model, label in ((SynopsisApprovalStage, "Pending Synopsis approvals"), (ThesisApprovalStage, "Pending Thesis approvals"),
                          (ProgressReportApprovalStage, "Pending Progress Report approvals"),
@@ -216,7 +218,7 @@ async def blocking_in_department(db: AsyncSession, user_id: UUID, department_id:
         select(func.concat(student.c.first_name, " ", student.c.last_name)).select_from(CommitteeMember)
         .join(AdvisoryCommittee, AdvisoryCommittee.id == CommitteeMember.committee_id)
         .join(student, student.c.id == AdvisoryCommittee.student_id)
-        .where(CommitteeMember.faculty_id == user_id, student.c.department_id == department_id)
+        .where(CommitteeMember.faculty_id == user_id, student.c.department_id == department_id, student.c.withdrawn_at.is_(None))
     )).scalars().all()
     if committee:
         out.append({"label": "Advisory Committee member / Major Advisor in this department", "count": len(committee), "details": committee[:10]})

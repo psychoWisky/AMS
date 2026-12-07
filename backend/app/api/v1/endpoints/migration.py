@@ -45,6 +45,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.withdrawal import drop_withdrawn
 from app.core.config import settings
 from app.core.dependencies import get_current_user, require_roles
 from app.db.base import get_db
@@ -280,12 +281,12 @@ async def list_pending_approvals(db: AsyncSession = Depends(get_db), user: User 
         select(MigrationApplication).options(*_LOAD_OPTIONS).where(MigrationApplication.status == "submitted")
         .order_by(MigrationApplication.submitted_at)
     )).scalars().all()
-    return [{
+    return await drop_withdrawn(db, [{
         "id": str(m.id), "student_name": m.student_name_snapshot, "student_roll": m.student_roll_snapshot,
         "degree": m.degree_snapshot, "college": m.college_snapshot,
         "status": m.status, "status_label": _STATUS_LABELS.get(m.status, m.status),
         "submitted_at": m.submitted_at.isoformat() if m.submitted_at else None,
-    } for m in rows]
+    } for m in rows])
 
 
 @router.get("/{application_id}")

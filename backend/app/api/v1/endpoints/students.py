@@ -25,7 +25,7 @@ What a student's fields really are (nothing is duplicated or invented):
     semester" column are derived from Course Registrations and Enrollments,
     which this router never rewrites (they change by registering/enrolling).
 """
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Optional
 from uuid import UUID
 
@@ -56,9 +56,10 @@ router = APIRouter(prefix="/students", tags=["Students"])
 _MANAGE_ROLES = (UserRole.SUPER_ADMIN,)
 # All Student Details (BUSINESS_LOGIC.md AU, 2026-11-27) — read-only bulk access for more roles, each scoped:
 # VC / DPGS / Registrar / Controller of Examinations: all students; Incharge Academic Cell: their programme scope;
-# HOD: their own department. Faculty are NOT here — they see their students through the Advisory Committee section.
+# HOD: their own department. Faculty: students on whose Advisory Committee they sit, until the student is withdrawn.
 _GLOBAL_LIST_ROLES = (UserRole.SUPER_ADMIN, UserRole.VICE_CHANCELLOR, UserRole.DPGS, UserRole.REGISTRAR, UserRole.CONTROLLER_OF_EXAMINATION)
-_LIST_ROLES = (*_GLOBAL_LIST_ROLES, *INCHARGE_SCOPE_ROLES, UserRole.HOD)
+_LIST_ROLES = (*_GLOBAL_LIST_ROLES, *INCHARGE_SCOPE_ROLES, UserRole.HOD, UserRole.FACULTY)
+_WITHDRAW_ROLES = (*INCHARGE_SCOPE_ROLES, UserRole.HOD)
 # Personal fields (mobile, DOB, address, father's name, blood group) — AU.4. ABC ID is never shown to anyone but the student.
 _PERSONAL_ROLES = (UserRole.SUPER_ADMIN, UserRole.VICE_CHANCELLOR, UserRole.DPGS, *INCHARGE_SCOPE_ROLES, UserRole.HOD)
 _PERSONAL_FIELDS = ("mobile", "date_of_birth", "blood_group", "father_name", "address")
@@ -73,6 +74,11 @@ async def _scope_conditions(user: User, db: AsyncSession) -> list:
         return [User.program_id.in_(select(Program.id).where(incharge_scope_clause(incharge_scopes_held(user))))]
     if user.active_role == UserRole.HOD and user.active_department_id:
         return [User.department_id == user.active_department_id]
+    if user.active_role == UserRole.FACULTY:
+        from app.models.research import AdvisoryCommittee, CommitteeMember
+        return [User.withdrawn_at.is_(None), User.id.in_(
+            select(AdvisoryCommittee.student_id).join(CommitteeMember, CommitteeMember.committee_id == AdvisoryCommittee.id)
+            .where(CommitteeMember.faculty_id == user.id, CommitteeMember.accepted == True))]  # noqa: E712
     return [false()]
 
 
@@ -187,6 +193,8 @@ def _student_dict(u: User, latest_semester: Optional[str] = None, college_names:
         "academic_year_id": str(u.academic_year_id) if u.academic_year_id else None,
         "academic_year": u.academic_calendar.academic_year if u.academic_calendar else None,
         "is_active": u.is_active,
+        "withdrawn_at": u.withdrawn_at.isoformat() if u.withdrawn_at else None,
+        "withdrawal_reason": u.withdrawal_reason,
         "session": str(u.admission_year) if u.admission_year else None,   # "Session Year" = admission year (AU.2)
         "must_change_password": u.must_change_password,
         # Derived from Course Registrations / Enrollments, never stored on the student.
@@ -245,8 +253,9 @@ async def _latest_semesters(db: AsyncSession, student_ids: list[UUID]) -> dict[U
 
 
 async def _conditions(user: User, db: AsyncSession, *, q=None, academic_year_id=None, semester_id=None, department_id=None,
-                      program_id=None, college_id=None, session=None) -> list:
-    conditions = [student_user_clause(), *(await _scope_conditions(user, db))]
+                      program_id=None, college_id=None, session=None, withdrawn: bool = False) -> list:
+    conditions = [student_user_clause(), User.withdrawn_at.is_not(None) if withdrawn else User.withdrawn_at.is_(None),
+                  *(await _scope_conditions(user, db))]
     if department_id:
         conditions.append(User.department_id == department_id)
     if program_id:
@@ -288,6 +297,7 @@ async def list_students(
     session: Optional[int] = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=100),
+    withdrawn: bool = False,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_roles(*_LIST_ROLES)),
 ):
@@ -296,7 +306,7 @@ async def list_students(
     are the student's own columns; semester = students with a Course Registration OR an Enrollment in it. `q`
     searches name, email and roll number. ABC ID is never searched or returned here."""
     conditions = await _conditions(user, db, q=q, academic_year_id=academic_year_id, semester_id=semester_id,
-                                   department_id=department_id, program_id=program_id, college_id=college_id, session=session)
+                                   department_id=department_id, program_id=program_id, college_id=college_id, session=session, withdrawn=withdrawn)
     total = (await db.execute(select(func.count()).select_from(User).where(*conditions))).scalar_one()
     students = (await db.execute(
         select(User).where(*conditions).options(*_LOAD).order_by(*_ORDER).offset((page - 1) * page_size).limit(page_size)
@@ -344,7 +354,8 @@ async def filter_options(db: AsyncSession = Depends(get_db), user: User = Depend
 async def export_students(
     q: Optional[str] = None, academic_year_id: Optional[UUID] = None, semester_id: Optional[UUID] = None,
     department_id: Optional[UUID] = None, program_id: Optional[UUID] = None, college_id: Optional[UUID] = None,
-    session: Optional[int] = None, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_LIST_ROLES)),
+    session: Optional[int] = None, withdrawn: bool = False,
+    db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_LIST_ROLES)),
 ):
     """The current filtered list as .xlsx (AU.5) — same scope, filters and order as the list, all pages."""
     import io
@@ -352,7 +363,7 @@ async def export_students(
     from openpyxl import Workbook
     from openpyxl.styles import Font
     conditions = await _conditions(user, db, q=q, academic_year_id=academic_year_id, semester_id=semester_id,
-                                   department_id=department_id, program_id=program_id, college_id=college_id, session=session)
+                                   department_id=department_id, program_id=program_id, college_id=college_id, session=session, withdrawn=withdrawn)
     students = (await db.execute(select(User).where(*conditions).options(*_LOAD).order_by(*_ORDER))).scalars().all()
     latest = await _latest_semesters(db, [u.id for u in students])
     names = await _college_names(db)
@@ -435,8 +446,10 @@ async def student_overview(student_id: UUID, db: AsyncSession = Depends(get_db),
     label = lambda v: v.replace("_", " ").capitalize() if v else None  # noqa: E731
     return {
         **profile,
+        **await _academic_record(db, student, user),
+        "can_withdraw": user.active_role in _WITHDRAW_ROLES,
         "committee": None if not committee else {
-            "status": committee.status, "status_label": label(committee.status), "research_title": committee.research_title,
+            "status": committee.status, "status_label": "Released" if student.withdrawn_at else label(committee.status), "research_title": committee.research_title,
             "members": [{"role": m.role.replace("_", " ").title(),
                          "name": m.faculty.full_name if m.faculty else m.external_name,
                          "department": m.faculty.department.name if m.faculty and m.faculty.department else m.external_institute,
@@ -450,6 +463,66 @@ async def student_overview(student_id: UUID, db: AsyncSession = Depends(get_db),
             {"module": "Progress Report", "status": label(report.status) if report else None},
         ],
     }
+
+
+async def _academic_record(db: AsyncSession, student: User, viewer: User) -> dict:
+    """Course registrations by semester, published results and every request's approval history."""
+    from app.api.v1.endpoints.requests import _STATE_LABEL, _Ctx, _name
+    from app.core import request_tracker as rt
+    from app.core.result_service import gpa_text
+    from app.models.course import Course
+    from app.models.grading import StudentSemesterResult
+    rows = (await db.execute(
+        select(Semester.name, Course.course_number, Course.title, StudentEnrollment.status)
+        .select_from(StudentEnrollment).join(CourseOffering, CourseOffering.id == StudentEnrollment.offering_id)
+        .join(Course, Course.id == CourseOffering.course_id).join(Semester, Semester.id == CourseOffering.semester_id)
+        .where(StudentEnrollment.student_id == student.id).order_by(Semester.start_date, Course.course_number))).all()
+    results = (await db.execute(select(StudentSemesterResult).where(
+        StudentSemesterResult.student_id == student.id, StudentSemesterResult.status == "published"))).scalars().all()
+    requests = [t for t in await rt.all_requests(db) if t.student_id == student.id]
+    ids = {e.actor_id for t in requests for e in t.events if e.actor_id}
+    people = {u.id: u for u in (await db.execute(select(User).where(User.id.in_(ids)))).scalars().all()} if ids else {}
+    ctx = _Ctx(viewer, people, set())
+    return {
+        "registrations": [{"semester": s, "course_number": n, "title": title, "status": status} for s, n, title, status in rows],
+        "results": [{"semester": r.semester_name, "gpa": gpa_text(r), "result_status": r.result_status} for r in results],
+        "history": [{
+            "module": t.module_label, "title": t.title,
+            "state": _STATE_LABEL["withdrawn"] if student.withdrawn_at and t.state in ("in_progress", "revised") else _STATE_LABEL.get(t.state, t.state),
+            "events": [{"at": e.at.isoformat() if e.at else None, "action": e.action, "stage": e.label, "by": _name(ctx, e.actor_id), "remark": e.remark} for e in t.events],
+        } for t in requests],
+    }
+
+
+class WithdrawalIn(BaseModel):
+    reason: str = ""
+
+
+async def _set_withdrawn(db: AsyncSession, student_id: UUID, actor: User, reason: str, withdraw: bool) -> dict:
+    student = await _get_student(db, student_id, actor)      # 404 outside the HOD's department / Incharge's programmes
+    if bool(student.withdrawn_at) == withdraw:
+        raise HTTPException(409, "This student is already withdrawn." if withdraw else "This student is not withdrawn.")
+    old_reason = student.withdrawal_reason
+    student.withdrawn_at = datetime.now(timezone.utc) if withdraw else None
+    student.withdrawn_by = actor.id if withdraw else None
+    student.withdrawal_reason = reason if withdraw else None
+    db.add(AuditLog(user_id=actor.id, action="student.withdrawn" if withdraw else "student.restored", entity_type="user", entity_id=str(student.id),
+                    role_context=actor.active_role.value, new_value={"reason": reason or None, "withdrawal_reason": old_reason}))
+    await db.commit()
+    return {"message": "Student marked as withdrawn." if withdraw else "Student restored."}
+
+
+@router.post("/{student_id}/withdraw")
+async def withdraw_student(student_id: UUID, body: WithdrawalIn, db: AsyncSession = Depends(get_db), actor: User = Depends(require_roles(*_WITHDRAW_ROLES))):
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(400, "Enter the reason for withdrawal.")
+    return await _set_withdrawn(db, student_id, actor, reason, True)
+
+
+@router.post("/{student_id}/restore")
+async def restore_student(student_id: UUID, body: WithdrawalIn, db: AsyncSession = Depends(get_db), actor: User = Depends(require_roles(*_WITHDRAW_ROLES))):
+    return await _set_withdrawn(db, student_id, actor, body.reason.strip(), False)
 
 
 @router.patch("/{student_id}")

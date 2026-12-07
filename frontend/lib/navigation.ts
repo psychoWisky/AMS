@@ -162,7 +162,7 @@ export const NAV: NavItem[] = [
   // All Student Details (BUSINESS_LOGIC.md AU): Super Admin edits; VC/DPGS/Registrar/CoE read all; Incharge reads
   // their programme scope; HOD their department (the backend scopes every request). Faculty see their students only
   // through the Advisory Committee section. Distinct from "/student-management", a student's OWN profile page.
-  { label: "Students",        icon: GraduationCap,   href: "/students",     roles: ["super_admin","vice_chancellor","dpgs","registrar","controller_of_examination",...INCHARGE_ROLES,"hod"] },
+  { label: "Student Profile", icon: GraduationCap,   href: "/students",     roles: ["super_admin","vice_chancellor","dpgs","registrar","controller_of_examination",...INCHARGE_ROLES,"hod","faculty"] },
   { label: "Administration",  icon: ShieldCheck,     href: "/admin",        roles: ["super_admin"] },
   { label: "Notifications",   icon: Bell,            href: "/notifications",roles: [] },
 ];

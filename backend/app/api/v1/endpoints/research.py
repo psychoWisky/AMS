@@ -41,6 +41,7 @@ from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, model_validator
 
+from app.core.withdrawal import drop_withdrawn
 from app.db.base import get_db
 from app.core.request_tracker import log_event
 from app.core.revisions import mark_completed, mark_resubmitted, pending_work_for_student, require_editing
@@ -1215,7 +1216,7 @@ async def list_committees(db: AsyncSession = Depends(get_db), user: User = Depen
         for d, c in zip(data, committees):
             mine = next((m for m in c.members if m.faculty_id == user.id), None)
             d["my_role"] = mine.role if mine else None
-    return data
+    return await drop_withdrawn(db, data)
 
 
 @router.get("/committees/student/{student_id}")

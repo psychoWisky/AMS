@@ -40,6 +40,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.withdrawal import drop_withdrawn
 from app.core.config import settings
 from app.core.master_otp import is_master_otp
 from app.core.dependencies import get_current_user, require_roles
@@ -699,7 +700,7 @@ async def list_pending_approvals(db: AsyncSession = Depends(get_db), user: User 
             "cycle_number": cycle.cycle_number if cycle else None, "submitted_at": _iso(cycle.submitted_at) if cycle else None,
         })
     rows.sort(key=lambda x: x["submitted_at"] or "")
-    return rows
+    return await drop_withdrawn(db, rows)
 
 
 @router.get("/all")

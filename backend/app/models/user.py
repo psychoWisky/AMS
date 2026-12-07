@@ -293,6 +293,10 @@ class User(Base):
     # calendar — `delete_calendar` refuses to delete a year students are assigned to.
     academic_year_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_academic_calendars.id"), index=True)
     is_active: Mapped[bool]    = mapped_column(Boolean, default=True)
+    # Student withdrawal (app/core/withdrawal.py) — separate from is_active because a withdrawn student keeps read-only SAP access.
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    withdrawn_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="SET NULL"))
+    withdrawal_reason: Mapped[str | None] = mapped_column(Text)
     is_verified: Mapped[bool]  = mapped_column(Boolean, default=False)
     profile_photo: Mapped[str | None] = mapped_column(String(500))
     # Student Self-Service profile fields (BUSINESS_LOGIC.md K.1) — student-editable

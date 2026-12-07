@@ -13,6 +13,7 @@ from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, EmailStr, field_validator, model_validator
 import openpyxl
 
+from app.core.withdrawal import AMS_LOGIN_BLOCKED
 from app.db.base import get_db
 from app.core.demo_guard import is_blocked_demo_login
 from app.core.security import verify_password, hash_password, create_access_token, create_refresh_token, decode_token, verify_token
@@ -503,6 +504,8 @@ async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depe
         raise HTTPException(status_code=401, detail="Incorrect email or password.")   # demo accounts never log in on production
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account deactivated.")
+    if user.withdrawn_at:
+        raise HTTPException(status_code=403, detail=AMS_LOGIN_BLOCKED)
     # SAP Phase 1 — a SAP Administrator signs in only through the SAP portal. Refused (after the credentials were verified,
     # so this reveals nothing to a stranger) BEFORE any session row is created.
     _excl = await _sap_exclusive_role_of(user, db)
@@ -524,6 +527,8 @@ async def login_verify(payload: LoginOtpRequest, request: Request, db: AsyncSess
     )).scalar_one_or_none()
     if not user or not user.is_active:
         raise HTTPException(status_code=403, detail="Account deactivated.")
+    if user.withdrawn_at:
+        raise HTTPException(status_code=403, detail=AMS_LOGIN_BLOCKED)
     _excl = await _sap_exclusive_role_of(user, db)
     if _excl is not None:
         raise HTTPException(status_code=403, detail=_sap_ams_login_detail(_excl))
@@ -554,6 +559,8 @@ async def refresh(payload: RefreshRequest, request: Request, db: AsyncSession = 
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=401, detail="User not found.")
+    if user.withdrawn_at:
+        raise HTTPException(status_code=403, detail=AMS_LOGIN_BLOCKED)
     _excl = await _sap_exclusive_role_of(user, db)
     if _excl is not None:
         raise HTTPException(status_code=403, detail=_sap_ams_login_detail(_excl))

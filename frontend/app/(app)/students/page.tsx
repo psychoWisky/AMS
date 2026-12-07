@@ -25,7 +25,7 @@ interface Student {
   department_id: string | null; department_name: string | null;
   college_id: string | null; college_name: string | null;
   academic_year_id: string | null; academic_year: string | null;
-  is_active: boolean; latest_semester: string | null; session: string | null;
+  is_active: boolean; latest_semester: string | null; session: string | null; withdrawn_at: string | null;
 }
 interface FilterOptions {
   colleges: Opt[]; academic_years: Opt[]; sessions: string[]; semesters: (Opt & { academic_year_id: string })[];
@@ -78,6 +78,7 @@ function toForm(s: Student): Form {
 export default function StudentsPage() {
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
+  const [withdrawn, setWithdrawn] = useState(false);   // the separate "Withdrawn Students" list
   const [q, setQ] = useState("");
   const [draft, setDraft] = useState<Filters>(NO_FILTERS);       // the filter panel
   const [applied, setApplied] = useState<Filters | null>(null);  // set by "Get Students"; null = not fetched yet
@@ -148,13 +149,13 @@ export default function StudentsPage() {
   const relationChanged = form.college_id !== initial.college_id || form.program_id !== initial.program_id;
   const pairNotMapped = !!(offeredProgrammeIds && form.program_id && !offeredProgrammeIds.has(form.program_id));
 
-  const filterParams = Object.fromEntries(Object.entries({ ...(applied ?? NO_FILTERS), q }).filter(([, v]) => v));
+  const filterParams = { ...Object.fromEntries(Object.entries({ ...(applied ?? NO_FILTERS), q }).filter(([, v]) => v)), ...(withdrawn ? { withdrawn: true } : {}) };
   const params = { ...filterParams, page, page_size: PAGE_SIZE };
   const { data, isLoading, isError, isFetching } = useQuery<StudentPage>({
     queryKey: ["ams-students", params],
     queryFn: async () => (await api.get("/students", { params })).data,
     placeholderData: (previous) => previous,
-    enabled: applied !== null,
+    enabled: applied !== null || !!q || withdrawn,   // a roll number search or the withdrawn list needs no filters
   });
 
   async function exportExcel() {
@@ -249,10 +250,24 @@ export default function StudentsPage() {
   return (
     <div className="p-6 w-full">
       <div className="mb-6">
-        <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><GraduationCap size={24} className="text-[#0D6E6E]" />Students</h1>
+        <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><GraduationCap size={24} className="text-[#0D6E6E]" />Student Profile</h1>
         <p className="text-gray-700 text-base mt-1">
           {canEdit ? "All students — search, filter, view details and edit profiles" : "Student details for your account's scope — choose filters and get the list"}
         </p>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3 mb-4">
+        <div className="flex gap-2" role="tablist" aria-label="Student list">
+          {([[false, "Students"], [true, "Withdrawn Students"]] as const).map(([k, label]) => (
+            <button key={label} role="tab" aria-selected={withdrawn === k} onClick={() => { setWithdrawn(k); setPage(1); }}
+              className={`px-4 py-2 rounded-xl text-sm font-semibold border ${withdrawn === k ? "bg-[#0D6E6E] text-white border-[#0D6E6E]" : "border-gray-300 text-gray-700 hover:bg-gray-50"}`}>{label}</button>
+          ))}
+        </div>
+        <div className="relative">
+          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search roll no., name, email…" aria-label="Search students"
+            className="pl-9 pr-3 py-2.5 border border-gray-200 rounded-xl text-base w-72 focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
+        </div>
       </div>
 
       <section className="bg-white rounded-2xl border border-gray-200 p-5 mb-5">
@@ -273,18 +288,13 @@ export default function StudentsPage() {
         </button>
       </section>
 
-      {applied === null ? (
+      {applied === null && !q && !withdrawn ? (
         <p className="text-center text-gray-600 py-10">Choose filters (all optional) and select <span className="font-semibold">Get Students</span>.</p>
       ) : (
       <>
       <div className="flex flex-wrap items-center gap-3 mb-4">
-        <div className="relative">
-          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, roll no., email…"
-            className="pl-9 pr-3 py-2.5 border border-gray-200 rounded-xl text-base w-72 focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
-        </div>
-        {!options?.department_fixed && filterSelect("Department", applied.department_id, setResultFilter("department_id"), (options?.departments ?? []).map((d) => ({ value: d.id, label: d.name })))}
-        {filterSelect("Programme", applied.program_id, setResultFilter("program_id"), (options?.programmes ?? []).map((p) => ({ value: p.id, label: p.name })))}
+        {!options?.department_fixed && filterSelect("Department", (applied ?? NO_FILTERS).department_id, setResultFilter("department_id"), (options?.departments ?? []).map((d) => ({ value: d.id, label: d.name })))}
+        {filterSelect("Programme", (applied ?? NO_FILTERS).program_id, setResultFilter("program_id"), (options?.programmes ?? []).map((p) => ({ value: p.id, label: p.name })))}
         <button onClick={exportExcel} disabled={exporting || total === 0}
           className="ml-auto flex items-center gap-2 px-4 py-2.5 bg-green-700 text-white rounded-xl text-sm font-semibold hover:bg-green-800 disabled:opacity-50">
           {exporting ? <Loader2 size={16} className="animate-spin" /> : <FileSpreadsheet size={16} />} Export to Excel
@@ -320,7 +330,7 @@ export default function StudentsPage() {
                   <td className="px-3 py-3">
                     <button onClick={() => setOverview({ student: s, committeeOnly: true })} className="text-[#0D6E6E] font-semibold hover:underline whitespace-nowrap">View Committee</button>
                   </td>
-                  <td className="px-3 py-3"><span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${s.is_active ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-600"}`}>{s.is_active ? "Active" : "Inactive"}</span></td>
+                  <td className="px-3 py-3"><span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${s.is_active ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-600"}`}>{s.withdrawn_at ? "Withdrawn" : s.is_active ? "Active" : "Inactive"}</span></td>
                   <td className="px-3 py-3 whitespace-nowrap">
                     <button onClick={() => setOverview({ student: s, committeeOnly: false })} className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#0D6E6E] text-[#0D6E6E] rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">
                       <Eye size={13} /> View Details

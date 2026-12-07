@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
 
+from app.core.withdrawal import drop_withdrawn
 from app.api.v1.endpoints.synopsis import UNIVERSITY_NAME
 from app.core.config import settings
 from app.core.dependencies import get_current_user, require_roles, require_incharge_academic_cell
@@ -548,13 +549,13 @@ async def list_applications(db: AsyncSession = Depends(get_db), user: User = Dep
             if report is ComprehensiveExamVivaReport:
                 sq = sq.join(ComprehensiveExamViva, ComprehensiveExamViva.id == report.viva_id)
             to_sign.update((await db.execute(sq.where(report.status == "committee_pending", sig.faculty_id == user.id, sig.status == "pending"))).scalars().all())
-    return [{
+    return await drop_withdrawn(db, [{
         "needs_my_signature": a.id in to_sign,
         "id": str(a.id), "application_label": "APPLICATION FOR HOLDING COMPREHENSIVE EXAMINATION",
         "degree_level": a.degree_level, "status": a.status,
         "student_name": a.student.full_name if a.student else None,
         "student_roll": a.student.student_roll if a.student else None,
-    } for a in rows]
+    } for a in rows])
 
 
 @router.get("/applications/{application_id}")
@@ -1128,7 +1129,7 @@ async def list_external_panel_pending_approvals(
             "submitted_at": c.submitted_at.isoformat() if c.submitted_at else None,
         })
     rows.sort(key=lambda r: r["submitted_at"] or "")
-    return rows
+    return await drop_withdrawn(db, rows)
 
 
 @router.get("/external-panel/{cycle_id}")

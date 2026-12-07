@@ -21,7 +21,7 @@ import io
 import shutil
 import sys
 import uuid
-from datetime import date
+from datetime import date, datetime, timezone
 
 from app.models.academic import AcademicCalendar, Semester
 from app.models.course import Course, CourseOffering
@@ -1943,6 +1943,56 @@ async def t_oversight_list_super_admin_and_vc():
     assert (await _call("POST", f"/thesis/{TH['s1']}/approval/approve", TOK["vc"], json={})).status_code == 403, "read-only"
 
 
+async def t_student_withdrawal():
+    """Withdrawal freezes the student's records everywhere (here: a Thesis waiting at the Incharge) without changing them; Restore undoes it."""
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.core.dependencies import get_sap_user_ready
+    sid, student, base = TH["s_lib2"], U["s_lib2"], f"/students/{U['s_lib2']}"
+    assert (await _row(sid)).status == "incharge_pending"
+    inbox = lambda: _call("GET", "/thesis/pending-approvals", TOK["incharge"])
+    assert any(x["thesis_id"] == sid for x in (await inbox()).json())
+
+    assert (await _call("POST", f"{base}/withdraw", TOK["ma1"], json={"reason": "x"})).status_code == 403, "only HOD / Incharge"
+    assert (await _call("POST", f"{base}/withdraw", TOK["hod2"], json={"reason": "x"})).status_code == 404, "another department"
+    assert (await _call("POST", f"{base}/withdraw", TOK["incharge"], json={"reason": " "})).status_code == 400
+    assert (await _call("GET", f"{base}/overview", TOK["ma1"])).status_code == 200, "faculty see their advisee"
+    r = await _call("POST", f"{base}/withdraw", TOK["incharge"], json={"reason": "ZZTEST left the programme"})
+    assert r.status_code == 200, r.text
+    assert (await _call("POST", f"{base}/withdraw", TOK["hod1"], json={"reason": "again"})).status_code == 409
+
+    assert not any(x["thesis_id"] == sid for x in (await inbox()).json())
+    r = await _call("POST", f"/thesis/{sid}/approval/approve", TOK["incharge"], json={})
+    assert r.status_code == 409 and "withdrawn" in r.json()["detail"], r.text
+    assert (await _call("POST", f"/thesis/{sid}/approval/revert", TOK["incharge"], json={"remark": "no"})).status_code == 409
+    assert (await _row(sid)).status == "incharge_pending", "frozen, not changed"
+    r = await _call("GET", f"/thesis/{sid}", TOK["s_lib2"])
+    assert r.status_code == 403 and "withdrawn" in r.json()["detail"], r.text
+
+    listed = lambda extra: _call("GET", f"/students?page_size=100&q=ZZTEST{extra}", TOK["incharge"])
+    assert str(student) not in [x["id"] for x in (await listed("")).json()["items"]]
+    assert str(student) in [x["id"] for x in (await listed("&withdrawn=true")).json()["items"]]
+    o = (await _call("GET", f"{base}/overview", TOK["incharge"])).json()
+    assert o["committee"]["status_label"] == "Released" and o["can_withdraw"] and o["withdrawal_reason"]
+    assert any(h["module"] == "Initial Thesis" and h["state"] == "Student withdrawn" and h["events"] for h in o["history"]), o["history"]
+    assert (await _call("GET", f"/requests/thesis/{sid}", TOK["incharge"])).json()["state_label"] == "Student withdrawn"
+    assert (await _call("GET", f"{base}/overview", TOK["ma1"])).status_code == 404, "the released advisor loses access"
+
+    # SAP: reading stays, writing is refused
+    gone = SimpleNamespace(must_change_password=False, withdrawn_at=datetime.now(timezone.utc))
+    assert await get_sap_user_ready(SimpleNamespace(method="GET"), gone) is gone
+    try:
+        await get_sap_user_ready(SimpleNamespace(method="POST"), gone)
+        raise AssertionError("a withdrawn student could write in SAP")
+    except HTTPException as exc:
+        assert exc.status_code == 403
+
+    assert (await _call("POST", f"{base}/restore", TOK["hod1"], json={})).status_code == 200, "restore reason is optional"
+    assert any(x["thesis_id"] == sid for x in (await inbox()).json())
+    await _approve(sid, TOK["incharge"])
+    assert (await _row(sid)).status == "dpgs_pending"
+
+
 async def _submit_final(thesis_id: str, token: str, expect=200):
     r = await _call("POST", f"/thesis/{thesis_id}/submit", token)
     assert r.status_code == expect, (r.status_code, r.text)
@@ -1984,6 +2034,7 @@ async def main() -> None:
             "VIVA multi-signer committee: Faculty Pending view scoped to real membership only": t_viva_committee_pending_view_and_multi_signer,
             "VIVA MA ACADEMIC YEAR/SEMESTER FILTER: genuinely derived from real CourseRegistration data, not fabricated": t_viva_ma_academic_year_semester_filter,
             "FINAL THESIS SUBMISSION GATE + MAIN CHAIN: every prerequisite checked individually; MA->HOD->Librarian->Incharge->DPGS with NO External Examiner and NO Certificate I": t_final_thesis_submission_gate_and_main_chain,
+            "STUDENT WITHDRAWAL: sign-in blocked, records frozen, queues cleared, profile and restore": t_student_withdrawal,
             "OVERSIGHT: Super Admin / VC read-only list of submitted Initial + Final theses; others 403": t_oversight_list_super_admin_and_vc,
         }.items():
             await _run(name, fn)

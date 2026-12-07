@@ -43,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
 
+from app.core.withdrawal import drop_withdrawn
 from app.api.v1.endpoints.ppw import _PPW_LOAD_OPTIONS, _ppw_dict
 from app.core.config import settings
 from app.core.dependencies import get_current_user, require_roles
@@ -685,7 +686,7 @@ async def list_pending_approvals(db: AsyncSession = Depends(get_db), user: User 
             "submitted_at": _iso(cycle.submitted_at) if cycle else None,
         })
     rows.sort(key=lambda r: r["submitted_at"] or "")
-    return rows
+    return await drop_withdrawn(db, rows)
 
 
 @router.get("/{synopsis_id}")

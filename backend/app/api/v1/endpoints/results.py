@@ -25,6 +25,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.withdrawal import not_withdrawn
 from app.core.dependencies import get_current_user, require_roles, student_user_clause
 from app.core.document_render import pdf_response, render_template
 from app.core.grading_calc import compute_gpa, format_gpa
@@ -321,7 +322,7 @@ async def coe_semesters(db: AsyncSession = Depends(get_db), user: User = Depends
     rows = (await db.execute(
         select(Semester).options(selectinload(Semester.calendar)).where(Semester.id.in_(
             select(CourseOffering.semester_id).join(StudentEnrollment, StudentEnrollment.offering_id == CourseOffering.id)
-            .where(StudentEnrollment.status == "approved", CourseOffering.professional_year.is_(None))     # UG offerings never enter semester result compilation
+            .where(StudentEnrollment.status == "approved", CourseOffering.professional_year.is_(None), not_withdrawn(StudentEnrollment.student_id))     # UG offerings never enter semester result compilation
         ), Semester.sem_type != "ug").order_by(Semester.start_date.desc())
     )).scalars().all()
     return [{"semester_id": str(s.id), "name": s.name, "calendar_id": str(s.calendar_id), "academic_year": s.calendar.academic_year if s.calendar else None} for s in rows]
@@ -341,7 +342,7 @@ async def coe_semester_students(semester_id: UUID, db: AsyncSession = Depends(ge
             selectinload(StudentEnrollment.student).selectinload(User.program), selectinload(StudentEnrollment.student).selectinload(User.department),
             selectinload(StudentEnrollment.student).selectinload(User.college), selectinload(StudentEnrollment.offering).selectinload(CourseOffering.course),
         ).join(CourseOffering, CourseOffering.id == StudentEnrollment.offering_id)
-        .where(CourseOffering.semester_id == semester_id, StudentEnrollment.status == "approved", CourseOffering.professional_year.is_(None))
+        .where(CourseOffering.semester_id == semester_id, StudentEnrollment.status == "approved", CourseOffering.professional_year.is_(None), not_withdrawn(StudentEnrollment.student_id))
     )).scalars().all()
     finalized = await _finalized_entries(db, list({e.offering_id for e in enrollments}))
     standings = await standings_for_semester(db, list({e.student_id for e in enrollments}), semester_id)       # SAP-mapped, in-scope students only

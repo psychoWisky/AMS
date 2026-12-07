@@ -32,6 +32,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.withdrawal import not_withdrawn
 from app.core import gradesheet_flow as flow
 from app.core import ug, ug_calc
 from app.core.document_render import pdf_response, render_template
@@ -96,7 +97,7 @@ def _sheet_students(sheet: GradeSheet) -> list:
 async def _offering_students(db: AsyncSession, offering: CourseOffering) -> list:
     return (await db.execute(select(User).options(selectinload(User.program)).join(
         StudentEnrollment, StudentEnrollment.student_id == User.id).where(
-        StudentEnrollment.offering_id == offering.id, StudentEnrollment.status == "approved"))).scalars().all()
+        StudentEnrollment.offering_id == offering.id, StudentEnrollment.status == "approved", not_withdrawn(StudentEnrollment.student_id)))).scalars().all()
 
 
 # ── Schemas ──────────────────────────────────────────────────────────────────
@@ -402,7 +403,7 @@ async def _college_degree(db: AsyncSession, offering: CourseOffering) -> tuple[O
         .join(User, User.id == StudentEnrollment.student_id)
         .outerjoin(College, College.id == User.college_id)
         .outerjoin(Program, Program.id == User.program_id)
-        .where(StudentEnrollment.offering_id == offering.id, StudentEnrollment.status == "approved")
+        .where(StudentEnrollment.offering_id == offering.id, StudentEnrollment.status == "approved", not_withdrawn(StudentEnrollment.student_id))
         .distinct()
     )).all()
     colleges = sorted({r[0] for r in rows if r[0]})
@@ -660,7 +661,7 @@ async def assigned_courses(
     offerings = (await db.execute(q.order_by(CourseOffering.created_at.desc()))).scalars().all()
     ids = [o.id for o in offerings]
     students = dict((await db.execute(
-        select(StudentEnrollment.offering_id, func.count()).where(StudentEnrollment.offering_id.in_(ids), StudentEnrollment.status == "approved")
+        select(StudentEnrollment.offering_id, func.count()).where(StudentEnrollment.offering_id.in_(ids), StudentEnrollment.status == "approved", not_withdrawn(StudentEnrollment.student_id))
         .group_by(StudentEnrollment.offering_id))).all()) if ids else {}
     sheets = dict((await db.execute(
         select(GradeSheet.offering_id, func.count()).where(GradeSheet.offering_id.in_(ids)).group_by(GradeSheet.offering_id))).all()) if ids else {}
@@ -708,7 +709,7 @@ async def sheets_for_offering(offering_id: UUID, db: AsyncSession = Depends(get_
         raise HTTPException(404, "Course offering not found.")
     access = await _authorize_offering_view(db, offering, user)
     total = (await db.execute(select(func.count()).select_from(StudentEnrollment).where(
-        StudentEnrollment.offering_id == offering_id, StudentEnrollment.status == "approved"))).scalar_one()
+        StudentEnrollment.offering_id == offering_id, StudentEnrollment.status == "approved", not_withdrawn(StudentEnrollment.student_id)))).scalar_one()
     sheets = (await db.execute(
         select(GradeSheet).options(
             selectinload(GradeSheet.creator), selectinload(GradeSheet.cycles),
@@ -729,10 +730,10 @@ async def sheets_for_offering(offering_id: UUID, db: AsyncSession = Depends(get_
                      "new_sheet_id": str(covered[u.id][0]) if u.id in covered else None, "new_sheet_status": covered[u.id][1] if u.id in covered else None}
                     for u in (await db.execute(
             select(User).join(StudentEnrollment, StudentEnrollment.student_id == User.id)
-            .where(StudentEnrollment.offering_id == offering_id, StudentEnrollment.status == "approved").order_by(User.student_roll, User.first_name)
+            .where(StudentEnrollment.offering_id == offering_id, StudentEnrollment.status == "approved", not_withdrawn(StudentEnrollment.student_id)).order_by(User.student_roll, User.first_name)
         )).scalars().all()]
     n_covered = (await db.execute(select(func.count()).select_from(StudentEnrollment).where(
-        StudentEnrollment.offering_id == offering_id, StudentEnrollment.status == "approved", StudentEnrollment.student_id.in_(list(covered) or [UUID(int=0)])))).scalar_one()
+        StudentEnrollment.offering_id == offering_id, StudentEnrollment.status == "approved", not_withdrawn(StudentEnrollment.student_id), StudentEnrollment.student_id.in_(list(covered) or [UUID(int=0)])))).scalar_one()
     return {
         "offering": {"id": str(offering.id), **(await _course_info(db, offering)), "total_students": total, "professional_year": offering.professional_year},
         "new_coverage": {"total": total, "covered": n_covered, "remaining": total - n_covered},
@@ -781,7 +782,7 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
         # same course run one after the other, so each one sees the students the previous one took. (Nothing the client sends is trusted for this.)
         await db.execute(select(CourseOffering.id).where(CourseOffering.id == offering.id).with_for_update())
     enrollments = (await db.execute(select(StudentEnrollment).where(
-        StudentEnrollment.offering_id == offering.id, StudentEnrollment.status == "approved"))).scalars().all()
+        StudentEnrollment.offering_id == offering.id, StudentEnrollment.status == "approved", not_withdrawn(StudentEnrollment.student_id)))).scalars().all()
     covered = await _new_sheet_coverage(db, offering.id) if is_new else {}
     if is_new and enrollments and all(e.student_id in covered for e in enrollments):
         raise HTTPException(409, "Every registered student already has a New gradesheet for this course. Use Repeat / Revised / Make up for further sheets.")

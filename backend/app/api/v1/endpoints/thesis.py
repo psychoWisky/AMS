@@ -47,6 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
 
+from app.core.withdrawal import drop_withdrawn
 from app.api.v1.endpoints.synopsis import UNIVERSITY_NAME, _ADVISORY_LABELS, _ADVISORY_ORDER
 from app.core.config import settings
 from app.core.dependencies import get_current_user, require_roles, require_incharge_academic_cell
@@ -1035,7 +1036,7 @@ async def list_pending_approvals(db: AsyncSession = Depends(get_db), user: User 
             "cycle_number": cycle.cycle_number if cycle else None, "submitted_at": _iso(cycle.submitted_at) if cycle else None,
         })
     rows.sort(key=lambda r: r["submitted_at"] or "")
-    return rows
+    return await drop_withdrawn(db, rows)
 
 
 @router.get("/all")
@@ -1521,7 +1522,7 @@ async def list_pg25_ma(db: AsyncSession = Depends(get_db), user: User = Depends(
     for i, t in enumerate(theses, start=1):
         cert = await _get_certificate(t.id, db)
         rows.append(_pg25_row(t, cert, i))
-    return rows
+    return await drop_withdrawn(db, rows)
 
 
 @router.post("/{thesis_id}/pg25/satisfactory", status_code=201)
@@ -1748,7 +1749,7 @@ async def pg25_pending(db: AsyncSession = Depends(get_db), user: User = Depends(
             "seminar_at": _iso(c.seminar_at), "seminar_at_ist": _ist_str(c.seminar_at),
             "status": c.status, "status_label": _PG25_STATUS_LABELS.get(c.status, c.status),
         })
-    return rows
+    return await drop_withdrawn(db, rows)
 
 
 @router.post("/pg25/{certificate_id}/sign")
@@ -2043,7 +2044,7 @@ async def list_viva_ma(
             "can_submit": bool(cert and cert.status == "generated"),
             "can_regenerate": bool(cert and cert.status == "reverted"),
         })
-    return rows
+    return await drop_withdrawn(db, rows)
 
 
 @router.post("/{thesis_id}/viva/satisfactory", status_code=201)
@@ -2345,7 +2346,7 @@ async def finalcert_pending(kind: Optional[str] = None, db: AsyncSession = Depen
             "event_at": _iso(c.event_at), "event_at_ist": _ist_str(c.event_at),
             "status": c.status, "status_label": _FINAL_CERT_STATUS_LABELS.get(c.status, c.status),
         })
-    return rows
+    return await drop_withdrawn(db, rows)
 
 
 @router.get("/finalcert/ma-pending")
@@ -2356,11 +2357,11 @@ async def finalcert_ma_pending(db: AsyncSession = Depends(get_db), user: User = 
             selectinload(FinalCertificate.thesis).selectinload(Thesis.student),
         ).where(FinalCertificate.ma_id == user.id, FinalCertificate.status == "ma_pending", FinalCertificate.kind == "pg25a")
     )).unique().scalars().all()
-    return [{
+    return await drop_withdrawn(db, [{
         "sl_no": i, "certificate_id": str(c.id), "thesis_id": str(c.thesis_id),
         "student_roll": c.thesis.student.student_roll, "student_name": c.thesis.student.full_name,
         "status": c.status, "status_label": _FINAL_CERT_STATUS_LABELS.get(c.status, c.status),
-    } for i, c in enumerate(certs, start=1)]
+    } for i, c in enumerate(certs, start=1)])
 
 
 @router.get("/finalcert/hod")

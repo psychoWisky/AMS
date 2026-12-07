@@ -28,7 +28,7 @@ router = APIRouter(prefix="/requests", tags=["Request Tracker"])
 
 TABS = ("new", "pending", "approved", "revised", "rejected", "history")
 _STATE_LABEL = {"in_progress": "In progress", "revised": "Returned for revision", "approved": "Approved",
-                "rejected": "Rejected", "cancelled": "Cancelled"}
+                "rejected": "Rejected", "cancelled": "Cancelled", "withdrawn": "Student withdrawn"}
 _ROLE_TOKEN = {rt.DPGS: UserRole.DPGS, rt.LIBRARIAN: UserRole.LIBRARIAN, rt.VC: UserRole.VICE_CHANCELLOR,
                rt.COE: UserRole.CONTROLLER_OF_EXAMINATION, rt.REGISTRAR: UserRole.REGISTRAR, rt.SUPER_ADMIN: UserRole.SUPER_ADMIN}
 
@@ -113,13 +113,17 @@ async def _context(db: AsyncSession, user: User):
     ids.discard(None)
     people = {u.id: u for u in (await db.execute(select(User).options(selectinload(User.program)).where(User.id.in_(ids)))).scalars().all()} if ids else {}
     seen = {(m, r) for m, r in (await db.execute(select(RequestView.module, RequestView.request_id).where(RequestView.user_id == user.id))).all()}
+    for t in items:
+        student = people.get(t.student_id)
+        if student and student.withdrawn_at and t.state in ("in_progress", "revised"):
+            t.state = "withdrawn"      # holders stay, so whoever could see the request still does
     ctx = _Ctx(user, people, seen)
     return [t for t in items if ctx.visible(t)], ctx
 
 
 def _row(t: rt.Tracked, ctx: _Ctx) -> dict:
     st = ctx.student(t)
-    holders = sorted(n for n in (_name(ctx, u) for u in t.holder_users) if n)
+    holders = [] if t.state == "withdrawn" else sorted(n for n in (_name(ctx, u) for u in t.holder_users) if n)
     return {
         "module": t.module, "module_label": t.module_label, "id": t.id, "title": t.title,
         "student_name": st.full_name if st else None, "student_roll": st.student_roll if st else None,

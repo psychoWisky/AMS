@@ -26,6 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, field_validator
 
+from app.core.withdrawal import drop_withdrawn
 from app.db.base import get_db
 from app.core.revisions import mark_completed, mark_resubmitted
 from app.core.config import settings
@@ -871,7 +872,7 @@ async def list_pending_approvals(
                 "department_name": department.name if department else None,
                 "program_name": program.name if program else None,
             })
-    return rows
+    return await drop_withdrawn(db, rows)
 
 
 @router.get("/{ppw_id}")
