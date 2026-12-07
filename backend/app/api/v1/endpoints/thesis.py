@@ -867,7 +867,7 @@ async def _thesis_dict(t: Thesis, viewer: User, db: AsyncSession) -> dict:
         body["can_send_viva"] = (not is_final and t.status == "approved" and not viva_sent and viewer.active_role in INCHARGE_SCOPE_ROLES)
         body["viva_sent"] = viva_sent
         body.update(_external_report_section(t, viewer, viva_sent))
-        if viewer.active_role in (UserRole.DPGS, UserRole.SUPER_ADMIN) and not is_final and not t.evaluations:
+        if viewer.active_role in (UserRole.DPGS, UserRole.SUPER_ADMIN, *INCHARGE_SCOPE_ROLES) and not is_final and not t.evaluations:
             # No evaluation rows exist until DPGS approves and sends the thesis for evaluation, so show the examiner(s) the VC has already selected (active assignments).
             picked = (await db.execute(
                 select(ExternalExaminerAssignment).options(selectinload(ExternalExaminerAssignment.examiner).selectinload(ExternalExaminer.user))

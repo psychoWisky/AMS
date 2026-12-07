@@ -164,7 +164,7 @@ export default function ExternalExaminersPage() {
             {detail.revert_info && <RevertNotice info={detail.revert_info} />}
             <div>
               <p className="text-sm font-semibold text-gray-700 mb-2">Proposed examiners</p>
-              <ProposalTable proposals={detail.proposals} />
+              <ProposalTable proposals={detail.proposals} selected={new Set(detail.selected_proposal_ids ?? [])} />
             </div>
             <div>
               <p className="text-sm font-semibold text-gray-700 mb-2">Approval progress</p>

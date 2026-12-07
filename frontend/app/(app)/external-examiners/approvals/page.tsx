@@ -34,9 +34,11 @@ export default function ExternalExaminerApprovalsPage() {
   const [editForm, setEditForm] = useState<Record<string, string>>({});
   const [vcPicks, setVcPicks] = useState<Set<string>>(new Set());
 
+  const [scope, setScope] = useState<"pending" | "completed">("pending");
+  const seesSelected = isInchargeRole(role) || role === "dpgs" || role === "vice_chancellor";   // who the VC picked: Incharge and above
   const { data: pending = [], isLoading } = useQuery<PendingRow[]>({
-    queryKey: ["ams-ee-pending"],
-    queryFn: async () => (await api.get("/external-examiners/pending-approvals")).data,
+    queryKey: ["ams-ee-pending", scope],
+    queryFn: async () => (await api.get(scope === "completed" ? "/external-examiners/completed" : "/external-examiners/pending-approvals")).data,
   });
   const { data: detail } = useQuery<SelectionDetail>({
     queryKey: ["ams-ee-detail", selectedId],
@@ -99,12 +101,20 @@ export default function ExternalExaminerApprovalsPage() {
       <div>
         <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><ClipboardCheck size={24} className="text-[#0D6E6E]" />External Examiner Approvals</h1>
         <p className="text-gray-600 text-base mt-1">External Examiner selections awaiting your action in your current role.</p>
+        {seesSelected && (
+          <div className="flex gap-2 mt-3" role="tablist" aria-label="Selection list scope">
+            {([["pending", "Awaiting my action"], ["completed", "Completed"]] as const).map(([k, label]) => (
+              <button key={k} role="tab" aria-selected={scope === k} onClick={() => setScope(k)}
+                className={`px-4 py-2 rounded-xl text-sm font-semibold border ${scope === k ? "bg-[#0D6E6E] text-white border-[#0D6E6E]" : "border-gray-300 text-gray-700 hover:bg-gray-50"}`}>{label}</button>
+            ))}
+          </div>
+        )}
       </div>
 
       {isLoading ? (
         <div className="flex justify-center py-16"><Loader2 className="animate-spin text-gray-600" /></div>
       ) : pending.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-gray-200 p-12 text-center text-gray-500">Nothing pending your action right now.</div>
+        <div className="bg-white rounded-2xl border border-gray-200 p-12 text-center text-gray-500">{scope === "completed" ? "No completed selections yet." : "Nothing pending your action right now."}</div>
       ) : (
         <div className="bg-white rounded-2xl border border-gray-200 overflow-auto max-h-[65vh]">
           <table className="w-full text-sm">
@@ -168,7 +178,7 @@ export default function ExternalExaminerApprovalsPage() {
                       {detail.proposals.map((p) => (
                         <tr key={p.id} className="border-b border-gray-50 last:border-0">
                           <td className="px-4 py-2.5">{p.slot_number}</td>
-                          <td className="px-4 py-2.5 font-semibold text-gray-800">{p.name}{p.edited && <span className="ml-1.5 text-xs font-normal text-amber-700">(edited)</span>}</td>
+                          <td className="px-4 py-2.5 font-semibold text-gray-800">{p.name}{p.edited && <span className="ml-1.5 text-xs font-normal text-amber-700">(edited)</span>}{detail.selected_proposal_ids?.includes(p.id) && <span className="ml-1.5 text-xs font-semibold text-green-700">✓ Selected</span>}</td>
                           <td className="px-4 py-2.5">{p.specialization}</td>
                           <td className="px-4 py-2.5">{p.designation}</td>
                           <td className="px-4 py-2.5">{p.email}</td>

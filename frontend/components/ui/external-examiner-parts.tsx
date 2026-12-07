@@ -107,7 +107,7 @@ export function ProposalTable({ proposals, selectable, selected, onToggle, maxSe
                   </td>
                 )}
                 <td className="px-4 py-2.5">{p.slot_number}</td>
-                <td className="px-4 py-2.5 font-semibold text-gray-800">{p.name}{p.is_reused_examiner && <span className="ml-1.5 text-xs font-normal text-teal-700">(known examiner)</span>}{p.edited && <span className="ml-1.5 text-xs font-normal text-amber-700">(edited)</span>}</td>
+                <td className="px-4 py-2.5 font-semibold text-gray-800">{p.name}{p.is_reused_examiner && <span className="ml-1.5 text-xs font-normal text-teal-700">(known examiner)</span>}{p.edited && <span className="ml-1.5 text-xs font-normal text-amber-700">(edited)</span>}{!selectable && isSelected && <span className="ml-1.5 text-xs font-semibold text-green-700">✓ Selected</span>}</td>
                 <td className="px-4 py-2.5">{p.specialization}</td>
                 <td className="px-4 py-2.5">{p.designation}</td>
                 <td className="px-4 py-2.5">{p.email}</td>

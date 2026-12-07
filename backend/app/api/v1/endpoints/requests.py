@@ -96,8 +96,12 @@ class _Ctx:
         return out
 
 
-def _name(people: dict, uid) -> Optional[str]:
-    u = people.get(uid)
+def _name(ctx: "_Ctx", uid) -> Optional[str]:
+    u = ctx.people.get(uid)
+    # Which External Examiner was selected is known only from the Incharge upwards (the examiner sees their own name).
+    if u and u.role == UserRole.EXTERNAL_EXAMINER and u.id != ctx.user.id and ctx.role not in (
+            UserRole.SUPER_ADMIN, UserRole.VICE_CHANCELLOR, UserRole.DPGS, *INCHARGE_SCOPE_ROLES):
+        return "External Examiner"
     return " ".join(p for p in (u.title, u.full_name) if p) if u else None
 
 
@@ -115,11 +119,11 @@ async def _context(db: AsyncSession, user: User):
 
 def _row(t: rt.Tracked, ctx: _Ctx) -> dict:
     st = ctx.student(t)
-    holders = sorted(n for n in (_name(ctx.people, u) for u in t.holder_users) if n)
+    holders = sorted(n for n in (_name(ctx, u) for u in t.holder_users) if n)
     return {
         "module": t.module, "module_label": t.module_label, "id": t.id, "title": t.title,
         "student_name": st.full_name if st else None, "student_roll": st.student_roll if st else None,
-        "initiated_by": _name(ctx.people, t.initiator_id),
+        "initiated_by": _name(ctx, t.initiator_id),
         "state": t.state, "state_label": _STATE_LABEL.get(t.state, t.state), "resubmitted": t.resubmitted,
         "current_stage": t.stage_label if t.state == "in_progress" else None,
         "current_holders": holders, "waiting_for_me": t.state == "in_progress" and ctx.holds(t),
@@ -173,6 +177,6 @@ async def get_request(module: str, request_id: str, db: AsyncSession = Depends(g
     row = _row(t, ctx)
     row["timeline"] = [{
         "at": e.at.isoformat() if e.at else None, "action": e.action, "stage": e.label,
-        "by": _name(ctx.people, e.actor_id), "remark": e.remark,
+        "by": _name(ctx, e.actor_id), "remark": e.remark,
     } for e in t.events]
     return row

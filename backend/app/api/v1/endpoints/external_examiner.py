@@ -433,7 +433,7 @@ async def _department_names(db: AsyncSession) -> dict:
 
 async def _selection_dict(s: ExternalExaminerSelection, viewer: User, db: AsyncSession) -> dict:
     """Role-scoped detail. The `selection_result`/`selected_proposal_ids` field is
-    only ever ADDED for DPGS/VC/Super Admin — every other authorized viewer gets
+    only ever ADDED for the Incharge, DPGS, VC and Super Admin — everyone below the Incharge gets
     `selection_completed` alone, with the field genuinely absent (never null/empty),
     so field presence itself cannot leak the answer (Section 6/27 of the confirmed
     rules)."""
@@ -491,7 +491,7 @@ async def _selection_dict(s: ExternalExaminerSelection, viewer: User, db: AsyncS
             "stages": [_stage_dict(st, dept_names) for st in c.stages],
         } for c in s.cycles],
     }
-    if latest and latest.vc_selection_completed_at and viewer.active_role in (UserRole.DPGS, UserRole.VICE_CHANCELLOR, UserRole.SUPER_ADMIN):
+    if latest and latest.vc_selection_completed_at and viewer.active_role in (UserRole.DPGS, UserRole.VICE_CHANCELLOR, UserRole.SUPER_ADMIN, *INCHARGE_SCOPE_ROLES):
         body["selected_proposal_ids"] = sorted(str(r.proposal_id) for r in latest.results)
     return body
 
@@ -659,6 +659,28 @@ async def list_pending_approvals(db: AsyncSession = Depends(get_db), user: User 
             "submitted_at": _iso(cycle.submitted_at) if cycle else None,
         })
     rows.sort(key=lambda r: r["submitted_at"] or "")
+    return rows
+
+
+@router.get("/completed")
+async def list_completed(db: AsyncSession = Depends(get_db),
+                         user: User = Depends(require_roles(*INCHARGE_SCOPE_ROLES, UserRole.DPGS, UserRole.VICE_CHANCELLOR, UserRole.SUPER_ADMIN))):
+    """Finished selections, so the Incharge and above can see who the Vice Chancellor selected after it has left their inbox."""
+    ids = (await db.execute(select(ExternalExaminerSelection.id).where(ExternalExaminerSelection.status == "approved"))).scalars().all()
+    rows = []
+    for sid in ids:
+        s = await _get_selection(sid, db)
+        if user.active_role in INCHARGE_SCOPE_ROLES and not incharge_can_access_program(incharge_scopes_held(user), await resolve_student_program(s.student_id, db)):
+            continue
+        cycle = _latest_cycle(s)
+        rows.append({
+            "selection_id": str(s.id), "student_name": s.student.full_name, "student_roll": s.student.student_roll,
+            "program_name": s.student.program.name if s.student.program else None,
+            "department_name": s.student.department.name if s.student.department else None,
+            "degree_level": s.degree_level, "status": s.status, "status_label": _STATUS_LABELS.get(s.status, s.status),
+            "acting_as": "Completed", "submitted_at": _iso(cycle.submitted_at) if cycle else None,
+        })
+    rows.sort(key=lambda r: r["submitted_at"] or "", reverse=True)
     return rows
 
 

@@ -1181,6 +1181,10 @@ async def t_confidentiality_external_report():
         body = await _detail(sid2, tok)
         assert "external_report" not in body
     assert [r["can_submit"] for r in (await _detail(sid2, TOK["incharge"]))["external_report"]] == [True]
+    # the tracker names the pending examiner only from the Incharge upwards
+    for who, named in (("s_examx", False), ("ma1", False), ("hod1", False), ("dpgs", True)):
+        holders = (await _call("GET", f"/requests/thesis/{sid2}", TOK[who])).json()["current_holders"]
+        assert (holders != ["External Examiner"]) is named, (who, holders)
     # DPGS always sees the full list, even pending
     body = await _detail(sid2, TOK["dpgs"])
     assert "external_report" in body and len(body["external_report"]) == 1 and body["external_report"][0]["status"] == "pending"

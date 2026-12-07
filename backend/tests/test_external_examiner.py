@@ -476,13 +476,19 @@ async def t_happy_path_pg_and_confidentiality():
         outbox = (await db.execute(select(EmailOutbox).where(EmailOutbox.recipient == _email("shared")))).scalars().all()
     assert len(outbox) == 1 and "Assignment for Thesis Evaluation" in outbox[0].subject and "Temporary Password" in outbox[0].body
 
-    # confidentiality after VC selection: MA/HOD/Incharge see completion only, never the result
-    for tok in (TOK["ma1"], TOK["hod1"], TOK["incharge"]):
+    # confidentiality after VC selection: below the Incharge (MA/HOD) sees completion only, never the result
+    for tok in (TOK["ma1"], TOK["hod1"]):
         body = await _detail(sid, tok)
         assert body["selection_completed"] is True
         assert "selected_proposal_ids" not in body, body.keys()
-    # DPGS/VC/Super Admin see exactly which proposal(s) were chosen
-    for tok in (TOK["dpgs"], TOK["vc"], S["SA"]):
+    # ...and can find it again once it has left their inbox; nobody below the Incharge can use that list
+    for tok in (TOK["incharge"], TOK["dpgs"], TOK["vc"]):
+        r = await _call("GET", "/external-examiners/completed", tok)
+        assert r.status_code == 200 and any(x["selection_id"] == str(sid) for x in r.json()), r.text
+    for tok in (TOK["ma1"], TOK["hod1"]):
+        assert (await _call("GET", "/external-examiners/completed", tok)).status_code == 403
+    # the Incharge, DPGS, VC and Super Admin see exactly which proposal(s) were chosen
+    for tok in (TOK["incharge"], TOK["dpgs"], TOK["vc"], S["SA"]):
         body = await _detail(sid, tok)
         assert body.get("selected_proposal_ids") == [chosen], body
 

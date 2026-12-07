@@ -426,6 +426,10 @@ class WithdrawalDecisionIn(BaseModel):
     remark: Optional[str] = None
 
 
+def _is_examiner(user) -> bool:
+    return bool(user) and user.role == UserRole.EXTERNAL_EXAMINER
+
+
 def _enroll_dict(e: StudentEnrollment, registration: Optional[CourseRegistration] = None) -> dict:
     # Withdrawal-request task: surface the MOST RECENT request (relationship
     # is already ordered newest-first) so the frontend can show "Withdrawal
@@ -470,8 +474,9 @@ def _enroll_dict(e: StudentEnrollment, registration: Optional[CourseRegistration
         # for every Research Course offering. Null for every non-Research
         # Course enrollment. Every caller below now eager-loads
         # `StudentEnrollment.instructor`.
-        "research_instructor_id": str(e.instructor_id) if e.instructor_id else None,
-        "research_instructor_name": e.instructor.full_name if e.instructor else None,
+        # A selected External Examiner is never named here (students, advisors and HODs read this); the Incharge and above have the examiner screens.
+        "research_instructor_id": str(e.instructor_id) if e.instructor_id and not _is_examiner(e.instructor) else None,
+        "research_instructor_name": ("External Examiner" if _is_examiner(e.instructor) else e.instructor.full_name) if e.instructor else None,
         # Major/Minor/Supporting discipline task (this revision) —
         # `classification` is the new per-selection field (see
         # StudentEnrollment.classification's docstring); `department_id`
