@@ -464,7 +464,12 @@ async def create_application(
 
     credits = await _completed_credits_by_classification(user.id, db)
     major_total, minor_total = credits["major"]["total"], credits["minor"]["total"]
-    if major_total < MAJOR_CREDITS_REQUIRED or minor_total < MINOR_CREDITS_REQUIRED:
+    short = major_total < MAJOR_CREDITS_REQUIRED or minor_total < MINOR_CREDITS_REQUIRED
+    if short and settings.COMPREHENSIVE_EXAM_CREDIT_CHECK_BYPASS and program.level == "PhD":
+        # TESTING ONLY (config flag, default off): the credit check is skipped for a PhD student; the snapshot below still records the TRUE credits.
+        logger.warning("COMPREHENSIVE_EXAM_CREDIT_CHECK_BYPASS is ON: credit requirement skipped for student %s (Major %s/%s, Minor %s/%s).",
+                       user.id, major_total, MAJOR_CREDITS_REQUIRED, minor_total, MINOR_CREDITS_REQUIRED)
+    elif short:
         raise HTTPException(
             400,
             f"You do not yet meet the Comprehensive Examination credit requirement "

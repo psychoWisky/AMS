@@ -206,17 +206,22 @@ async def _setup() -> None:
     await _mk_user("s_phd2", UserRole.STUDENT, d1, program=phd, college=college, roll=f"ZZCE-phd2-{_TAG}", student_profile=True)
     await _mk_user("s_low", UserRole.STUDENT, d1, program=pg, college=college, roll=f"ZZCE-low-{_TAG}", student_profile=True)
     await _mk_user("s_noma", UserRole.STUDENT, d1, program=pg, college=college, roll=f"ZZCE-noma-{_TAG}", student_profile=True)
+    for k in ("p_low", "p_fail", "p_noma", "p_dup"):   # PhD students for the credit-check bypass tests
+        await _mk_user(k, UserRole.STUDENT, d1, program=phd, college=college, roll=f"ZZCE-{k}-{_TAG}", student_profile=True)
     await _mk_user("s_deptb", UserRole.STUDENT, d2, program=pg, college=college, roll=f"ZZCE-deptb-{_TAG}", student_profile=True)
 
     await _mk_committee("s_pg", "ma_y", ["mem1", "mem1b"])
     await _mk_committee("s_phd", "ma_x", ["mem2"])
     await _mk_committee("s_phd2", "ma_x", ["mem2"])
     await _mk_committee("s_low", "ma_y")
+    for k in ("p_low", "p_fail", "p_dup"):
+        await _mk_committee(k, "ma_x")
+    # p_noma: intentionally no committee.
     await _mk_committee("s_deptb", "ma_y")
     # s_noma: intentionally no committee.
 
     for k in ("hod_a", "hod_b", "ma_x", "ma_y", "mem1", "mem1b", "mem2", "fac_unrelated", "incharge", "dpgs", "vc",
-              "s_pg", "s_phd", "s_phd2", "s_low", "s_noma", "s_deptb"):
+              "s_pg", "s_phd", "s_phd2", "s_low", "s_noma", "s_deptb", "p_low", "p_fail", "p_noma", "p_dup"):
         TOK[k] = await _session(U[k])
     TOK["sa"] = await _session(admin_id)
 
@@ -241,6 +246,9 @@ async def _setup() -> None:
     await _mk_course("lowmaj", d1, 5)
     await _mk_offering("lowmaj", "lowmaj", d1)
     await _mk_enrollment("s_low", "lowmaj", "major")
+    for k in ("p_low", "p_noma", "p_dup"):   # PhD students far below 20 / 8
+        await _mk_enrollment(k, "lowmaj", "major")
+    await _mk_enrollment("p_fail", "majfail", "major", failing=True)   # only an F-grade enrolment
 
 
 async def _teardown() -> None:
@@ -325,6 +333,70 @@ async def t_major_below_20_rejected():
     async with AsyncSessionLocal() as db:
         leftover = (await db.execute(select(ComprehensiveExamApplication).where(ComprehensiveExamApplication.student_id == U["s_low"]))).scalar_one_or_none()
     assert leftover is None
+
+
+async def _create_with_bypass(flag: bool, key: str):
+    old = settings.COMPREHENSIVE_EXAM_CREDIT_CHECK_BYPASS
+    settings.COMPREHENSIVE_EXAM_CREDIT_CHECK_BYPASS = flag
+    try:
+        return await _call("POST", "/comprehensive-exam/applications", TOK[key])
+    finally:
+        settings.COMPREHENSIVE_EXAM_CREDIT_CHECK_BYPASS = old
+
+
+async def t_bypass_default_is_off_and_credit_check_applies_to_phd():
+    assert settings.COMPREHENSIVE_EXAM_CREDIT_CHECK_BYPASS is False
+    r = await _call("POST", "/comprehensive-exam/applications", TOK["p_low"])
+    assert r.status_code == 400 and "credit requirement" in r.text, r.text
+    r = await _call("POST", "/comprehensive-exam/applications", TOK["p_fail"])
+    assert r.status_code == 400, r.text
+
+
+async def t_bypass_on_insufficient_credits_do_not_block_and_snapshot_is_true():
+    r = await _create_with_bypass(True, "p_low")
+    assert r.status_code == 201, r.text
+    d = (await _call("GET", f"/comprehensive-exam/applications/{r.json()['id']}", TOK["p_low"])).json()
+    assert d["major_credits_completed"] == 5 and d["minor_credits_completed"] == 0, d
+    assert d["status"] == "ma_pending", d["status"]   # normal approval workflow still starts at the Major Advisor
+
+
+async def t_bypass_on_f_grade_check_skipped_only_via_this_workflow():
+    r = await _create_with_bypass(True, "p_fail")
+    assert r.status_code == 201, r.text
+    d = (await _call("GET", f"/comprehensive-exam/applications/{r.json()['id']}", TOK["p_fail"])).json()
+    assert d["major_credits_completed"] == 0, d   # the F-graded course is still not counted
+    # The flag is restored: a PG student with a low-credit record is rejected again.
+    r = await _call("POST", "/comprehensive-exam/applications", TOK["s_low"])
+    assert r.status_code == 400, r.text
+
+
+async def t_bypass_on_other_checks_still_reject():
+    r = await _create_with_bypass(True, "p_noma")                      # no accepted Major Advisor
+    assert r.status_code in (400, 403), r.text
+    r = await _create_with_bypass(True, "p_low")                       # duplicate (created above)
+    assert r.status_code == 409, r.text
+    r = await _create_with_bypass(True, "s_low")                       # PG student: bypass is PhD-only
+    assert r.status_code == 400, r.text
+    async with AsyncSessionLocal() as db:
+        n = (await db.execute(select(func.count()).select_from(ComprehensiveExamApplication).where(
+            ComprehensiveExamApplication.student_id.in_([U["p_noma"], U["s_low"]])))).scalar_one()
+    assert n == 0
+
+
+async def t_bypass_does_not_touch_thesis_workflow():
+    import inspect
+    from app.api.v1.endpoints import thesis
+    assert "COMPREHENSIVE_EXAM_CREDIT_CHECK_BYPASS" not in inspect.getsource(thesis)
+    # Thesis creation behaves identically with the flag on or off (no title -> same 400).
+    old = settings.COMPREHENSIVE_EXAM_CREDIT_CHECK_BYPASS
+    try:
+        codes = []
+        for flag in (False, True):
+            settings.COMPREHENSIVE_EXAM_CREDIT_CHECK_BYPASS = flag
+            codes.append((await _call("POST", "/thesis", TOK["p_dup"], json={})).status_code)
+    finally:
+        settings.COMPREHENSIVE_EXAM_CREDIT_CHECK_BYPASS = old
+    assert codes[0] == codes[1], codes
 
 
 async def t_student_without_major_advisor_rejected():
@@ -804,6 +876,11 @@ async def main() -> None:
             "Credit snapshot correct: research and failing grade excluded": t_credit_snapshot_correct_and_research_excluded,
             "Frozen snapshot survives a later enrollment change": t_frozen_snapshot_survives_later_enrollment_change,
             "Major < 20 rejected, no row created": t_major_below_20_rejected,
+            "Bypass flag defaults off; credit check applies to PhD": t_bypass_default_is_off_and_credit_check_applies_to_phd,
+            "Bypass on: insufficient credits do not block, snapshot stays true": t_bypass_on_insufficient_credits_do_not_block_and_snapshot_is_true,
+            "Bypass on: F-grade check skipped for this workflow only": t_bypass_on_f_grade_check_skipped_only_via_this_workflow,
+            "Bypass on: no-MA / duplicate / non-PhD still rejected": t_bypass_on_other_checks_still_reject,
+            "Bypass does not touch the Thesis workflow": t_bypass_does_not_touch_thesis_workflow,
             "Student without accepted Major Advisor rejected": t_student_without_major_advisor_rejected,
             "Duplicate application rejected": t_duplicate_application_rejected,
             "Student cannot view another student's application (IDOR)": t_student_cannot_view_another_students_application,

@@ -96,6 +96,10 @@ class Settings(BaseSettings):
     # (SAP admin -> Integration readiness) shows no unresolved semester mappings.
     SAP_STANDING_ENFORCED: bool = False        # SAP eligibility / apply / confirm REFUSE a Master's / PhD student whose F-grade standing is repeat or unavailable
     SAP_REGISTRATION_GATE_ENABLED: bool = False  # AMS course registration requires a confirmed SAP admission for subsequent semesters (Master's / PhD only)
+    # TESTING ONLY - NEVER ENABLE IN PRODUCTION. When true, creating a PhD Comprehensive Examination application skips ONLY the minimum Major (20) / Minor (8) credit check
+    # (and so the F-grade exclusion that feeds it). Every other eligibility rule, approval chain and examiner requirement is unchanged. Default OFF; it is never switched
+    # on by environment or account - set COMPREHENSIVE_EXAM_CREDIT_CHECK_BYPASS=true explicitly, for a controlled test only, and set it back to false afterwards.
+    COMPREHENSIVE_EXAM_CREDIT_CHECK_BYPASS: bool = False
 
     @field_validator("ENVIRONMENT", mode="before")
     @classmethod
