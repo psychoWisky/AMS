@@ -489,6 +489,27 @@ async def t_hod_schedules_viva_for_pg():
     S["VIVA_PG_DATE"] = viva_date
 
 
+async def t_only_super_admin_can_change_pending_viva_date():
+    new = (datetime.now(timezone.utc) + timedelta(days=14)).replace(microsecond=0)
+    url = f"/comprehensive-exam/vivas/{S['VIVA_PG']}/date"
+    for k in ("hod_a", "ma_y", "s_pg"):
+        r = await _call("PATCH", url, TOK[k], json={"viva_date": new.isoformat()})
+        assert r.status_code in (403, 404), (k, r.status_code, r.text)
+    r = await _call("PATCH", url, TOK["sa"], json={"viva_date": new.isoformat()})
+    assert r.status_code == 200, r.text
+    async with AsyncSessionLocal() as db:
+        v = await db.get(ComprehensiveExamViva, uuid.UUID(S["VIVA_PG"]))
+    assert v.viva_date == new, v.viva_date
+    S["VIVA_PG_1"] = S["VIVA_PG"]
+    S["VIVA_PG_DATE"] = new.isoformat()   # later tests compare the report against the (now corrected) date
+
+
+async def t_viva_date_locked_once_result_recorded():
+    r = await _call("PATCH", f"/comprehensive-exam/vivas/{S['VIVA_PG_1']}/date", TOK["sa"],
+                    json={"viva_date": datetime.now(timezone.utc).isoformat()})
+    assert r.status_code == 400, r.text
+
+
 async def t_hod_dept_b_cannot_schedule_viva_for_dept_a():
     r = await _call("POST", f"/comprehensive-exam/applications/{S['APP_PG']}/viva", TOK["hod_b"], json={"viva_date": datetime.now(timezone.utc).isoformat()})
     assert r.status_code == 404, r.text
@@ -896,8 +917,10 @@ async def main() -> None:
             "Full revert-to-reverted for PhD application (never silently approved)": t_revert_full_chain_for_phd,
             "HOD schedules Viva for PG": t_hod_schedules_viva_for_pg,
             "HOD Dept B cannot schedule Viva for Dept A student (IDOR)": t_hod_dept_b_cannot_schedule_viva_for_dept_a,
+            "Only Super Admin can change a pending Viva date": t_only_super_admin_can_change_pending_viva_date,
             "Only the actual Major Advisor can record a Viva result": t_only_actual_ma_can_record_result,
             "Unsatisfactory allows a new (unlimited) Viva attempt": t_ma_marks_unsatisfactory_allows_new_attempt,
+            "Viva date is locked once a result is recorded": t_viva_date_locked_once_result_recorded,
             "Satisfactory generates the Viva Report": t_ma_marks_satisfactory_generates_report,
             "Viva Report uses the HOD-fixed date, not the result-recording date": t_report_uses_hod_fixed_date_not_result_date,
             "Committee AND-gate: one signature is not enough": t_committee_and_gate_single_signature_insufficient,

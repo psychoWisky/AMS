@@ -157,7 +157,7 @@ export const NAV: NavItem[] = [
   // Comprehensive Examination — one page serves the student's own application and every
   // approver role in the confirmed chain (Major Advisor/HOD/Incharge Academic Cell/DPGS), plus
   // the Vice Chancellor for the PhD External Panel's final selection stage.
-  { label: "Comprehensive Exam", icon: ClipboardCheck, href: "/comprehensive-exam", roles: ["student","hod","faculty",...INCHARGE_ROLES,"dpgs","vice_chancellor"] },
+  { label: "Comprehensive Exam", icon: ClipboardCheck, href: "/comprehensive-exam", roles: ["student","hod","faculty",...INCHARGE_ROLES,"dpgs","vice_chancellor","super_admin"] },
   { label: "Users",           icon: Users,           href: "/users",        roles: ["super_admin"] },
   // All Student Details (BUSINESS_LOGIC.md AU): Super Admin edits; VC/DPGS/Registrar/CoE read all; Incharge reads
   // their programme scope; HOD their department (the backend scopes every request). Faculty see their students only

@@ -767,6 +767,27 @@ async def schedule_viva(application_id: UUID, body: VivaScheduleIn, db: AsyncSes
     return {"id": str(viva.id), "attempt_number": attempt_number, "message": "Viva scheduled."}
 
 
+@router.patch("/vivas/{viva_id}/date")
+async def reschedule_viva(viva_id: UUID, body: VivaScheduleIn, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.SUPER_ADMIN))):
+    """Super Admin only: correct or move (postpone / prepone) the date of a viva whose result has NOT yet been recorded. Once a result exists the
+    date is fixed (a Viva Report may be generated from it); a new attempt after an Unsatisfactory result is scheduled normally by the HOD."""
+    viva = await db.get(ComprehensiveExamViva, viva_id)
+    if not viva:
+        raise _not_found()
+    if viva.result != "pending":
+        raise HTTPException(400, "The date can be changed only while the Viva result is still pending.")
+    app_row = await _get_application(viva.application_id, db)
+    old = viva.viva_date
+    viva.viva_date = body.viva_date
+    student = await db.get(User, app_row.student_id)
+    members = await _committee_members_excluding_ma(app_row.student_id, db)
+    _notify(db, [app_row.student_id, app_row.ma_id, *[m.faculty_id for m in members]], "Comprehensive Examination Viva date changed",
+            f"The Viva of {student.full_name if student else 'a student'} has been moved from {old.strftime('%d/%m/%Y %I:%M %p')} to {body.viva_date.strftime('%d/%m/%Y %I:%M %p')}.", app_row.id)
+    logger.warning("Viva %s date changed by super admin %s: %s -> %s", viva.id, user.id, old.isoformat(), body.viva_date.isoformat())
+    await db.commit()
+    return {"id": str(viva.id), "viva_date": viva.viva_date.isoformat(), "message": "Viva date updated."}
+
+
 @router.post("/vivas/{viva_id}/result")
 async def record_viva_result(viva_id: UUID, body: VivaResultIn, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.FACULTY, UserRole.SUPER_ADMIN))):
     """Only the application's actual accepted Major Advisor (never a bare FACULTY check) may

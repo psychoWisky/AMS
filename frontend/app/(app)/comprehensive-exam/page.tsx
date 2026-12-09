@@ -279,6 +279,11 @@ function DetailModal({ applicationId, onClose }: { applicationId: string; onClos
     onSuccess: () => { toast.success("Viva scheduled."); setVivaDate(""); invalidate(); },
     onError: (e) => toast.error(apiErrorMessage(e, "Failed to schedule Viva.")),
   });
+  const changeVivaDate = useMutation({
+    mutationFn: (vivaId: string) => api.patch(`/comprehensive-exam/vivas/${vivaId}/date`, { viva_date: new Date(vivaDate).toISOString() }),
+    onSuccess: () => { toast.success("Viva date updated."); setVivaDate(""); invalidate(); },
+    onError: (e) => toast.error(apiErrorMessage(e, "Failed to update Viva date.")),
+  });
   const recordResult = useMutation({
     mutationFn: (result: "satisfactory" | "unsatisfactory") => {
       const latestViva = detail?.vivas[detail.vivas.length - 1];
@@ -360,10 +365,16 @@ function DetailModal({ applicationId, onClose }: { applicationId: string; onClos
                 {detail.vivas.map((v) => (
                   <p key={v.id} className="text-sm text-gray-600">Attempt {v.attempt_number}: {formatDate(v.viva_date)} — {v.result}</p>
                 ))}
-                {role === "hod" && (!latestViva || latestViva.result === "unsatisfactory") && (
+                {(role === "hod" || role === "super_admin") && (!latestViva || latestViva.result === "unsatisfactory") && (
                   <div className="flex items-center gap-2 pt-2">
                     <input type="datetime-local" value={vivaDate} onChange={(e) => setVivaDate(e.target.value)} className="border border-gray-300 rounded-lg px-2 py-1.5 text-sm" />
                     <button onClick={() => scheduleViva.mutate()} disabled={!vivaDate || scheduleViva.isPending} className="px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold hover:bg-[#178F8F] disabled:opacity-50">Schedule Viva</button>
+                  </div>
+                )}
+                {role === "super_admin" && latestViva && latestViva.result === "pending" && (
+                  <div className="flex items-center gap-2 pt-2">
+                    <input type="datetime-local" value={vivaDate} onChange={(e) => setVivaDate(e.target.value)} className="border border-gray-300 rounded-lg px-2 py-1.5 text-sm" />
+                    <button onClick={() => changeVivaDate.mutate(latestViva.id)} disabled={!vivaDate || changeVivaDate.isPending} className="px-3 py-1.5 bg-amber-600 text-white rounded-lg text-xs font-semibold hover:bg-amber-700 disabled:opacity-50">Change Viva Date</button>
                   </div>
                 )}
                 {isMA && latestViva && latestViva.result === "pending" && (
