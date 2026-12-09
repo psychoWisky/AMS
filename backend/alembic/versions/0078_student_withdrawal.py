@@ -14,6 +14,8 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # 0071 inserts a user; in the same transaction its deferred triggers must fire before ams_users can be altered.
+    op.execute("SET CONSTRAINTS ALL IMMEDIATE")
     op.add_column("ams_users", sa.Column("withdrawn_at", sa.DateTime(timezone=True), nullable=True))
     op.add_column("ams_users", sa.Column("withdrawn_by", postgresql.UUID(as_uuid=True), sa.ForeignKey("ams_users.id", ondelete="SET NULL"), nullable=True))
     op.add_column("ams_users", sa.Column("withdrawal_reason", sa.Text(), nullable=True))
