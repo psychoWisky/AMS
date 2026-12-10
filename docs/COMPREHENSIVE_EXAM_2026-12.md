@@ -25,3 +25,10 @@ None asked yet.
 - Q-D. Approvers see the receipt: "yes view only for everyone in the approval chain".
 - Q-E. Credits: "like thesis, for comprehensive student have to have 12 and 6 credit for getting eligible for comprehensive in PhD only" (PG unchanged).
 - Q-F. Submit blocked until the receipt is uploaded: yes.
+
+## Round 4 (2026-12-10): Comprehensive tab in the External Examiner pages
+- **External Examiners** (Major Advisor) and **Examiner Approvals** (HOD / Incharge / DPGS / VC) now have tabs **Thesis | Comprehensive**. The Comprehensive tab lists the PhD panels for the caller (proposal-ready students, or panels waiting on them); View Details opens the same screen as the Comprehensive page (`components/ui/comprehensive-exam-detail.tsx`, moved out of the page unchanged). No backend change.
+
+### Questions & decisions
+- Q-A. What should be in the Comprehensive tab? — "all things can be done from there ... without going deep" (list students there; View Details gives the whole job).
+- Q-B. Keep the flow as is? — "keep everything as it is, just show things in the place where it should show" (the external examiner still has no AMS login for Comprehensive; the Major Advisor still uploads the External Viva Report).
