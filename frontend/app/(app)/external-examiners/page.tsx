@@ -10,6 +10,7 @@ import {
   apiErrorMessage, type SelectionDetail,
 } from "@/components/ui/external-examiner-parts";
 import { levelLabel } from "@/lib/utils";
+import { ComprehensivePanelTab, ThesisComprehensiveTabs } from "@/components/ui/comprehensive-panel-tab";
 
 // Major Advisor's own page. There is NO student route/page for this module at all — the student has
 // zero visibility (confirmed requirement); the Major Advisor prepares the list on their behalf. The
@@ -29,7 +30,7 @@ interface MySelectionRow {
 const REQUIRED = { PG: 3, PhD: 5 } as const;
 const EMPTY_PROPOSAL = { name: "", specialization: "", designation: "", email: "", phone: "", institution: "" };
 
-export default function ExternalExaminersPage() {
+function ThesisExaminersView() {
   const qc = useQueryClient();
   const me = useUser();
   const [studentId, setStudentId] = useState("");
@@ -178,5 +179,15 @@ export default function ExternalExaminersPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function ExternalExaminersPage() {
+  const [tab, setTab] = useState<"thesis" | "comprehensive">("thesis");
+  return (
+    <>
+      <div className="px-6 pt-6"><ThesisComprehensiveTabs tab={tab} onChange={setTab} /></div>
+      {tab === "thesis" ? <ThesisExaminersView /> : <div className="p-6"><ComprehensivePanelTab mode="propose" /></div>}
+    </>
   );
 }

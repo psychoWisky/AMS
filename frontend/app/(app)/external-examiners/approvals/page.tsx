@@ -10,6 +10,7 @@ import {
   apiErrorMessage, formatDateTime, type ExaminerProposal, type SelectionDetail,
 } from "@/components/ui/external-examiner-parts";
 import { isIncharge as isInchargeRole } from "@/lib/utils";
+import { ComprehensivePanelTab, ThesisComprehensiveTabs } from "@/components/ui/comprehensive-panel-tab";
 
 // Approver inbox for HOD / Faculty (as Major Advisor) / Incharge Academic Cell / DPGS / Vice
 // Chancellor — follows the PPW/Synopsis approvals-page pattern exactly. There is no student variant.
@@ -22,7 +23,7 @@ interface PendingRow {
 
 const EDIT_FIELDS = ["name", "specialization", "designation", "email", "phone", "institution"] as const;
 
-export default function ExternalExaminerApprovalsPage() {
+function ThesisApprovalsView() {
   const qc = useQueryClient();
   const role = useRole();
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -297,5 +298,15 @@ export default function ExternalExaminerApprovalsPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function ExternalExaminerApprovalsPage() {
+  const [tab, setTab] = useState<"thesis" | "comprehensive">("thesis");
+  return (
+    <>
+      <div className="px-6 pt-6"><ThesisComprehensiveTabs tab={tab} onChange={setTab} /></div>
+      {tab === "thesis" ? <ThesisApprovalsView /> : <div className="p-6"><ComprehensivePanelTab mode="approve" /></div>}
+    </>
   );
 }
