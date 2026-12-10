@@ -621,7 +621,8 @@ async def get_application(application_id: UUID, db: AsyncSession = Depends(get_d
             "cycle_id": str(latest_cycle.id) if latest_cycle else None,
             "cycle_status": latest_cycle.status if latest_cycle else None,
             "current_stage": _panel_current_stage(latest_cycle) if latest_cycle and latest_cycle.status == "active" else None,
-            "selected_proposal_id": str(latest_cycle.result.proposal_id) if latest_cycle and latest_cycle.result else None,
+            "selected_proposal_id": str(latest_cycle.result.proposal_id) if latest_cycle and latest_cycle.result and _sees_selection(user) else None,
+            "vc_selection_completed": bool(latest_cycle and latest_cycle.vc_selection_completed_at),
         }
     external_report = (await db.execute(
         select(ComprehensiveExamExternalVivaReport).options(selectinload(ComprehensiveExamExternalVivaReport.signatures))
@@ -1148,6 +1149,10 @@ async def _get_panel_cycle(cycle_id: UUID, db: AsyncSession) -> ComprehensiveExa
     return cycle
 
 
+def _sees_selection(user: User) -> bool:
+    return user.active_role in (UserRole.VICE_CHANCELLOR, UserRole.DPGS, UserRole.SUPER_ADMIN, *INCHARGE_SCOPE_ROLES)
+
+
 def _panel_current_stage(cycle: ComprehensiveExamExternalPanelCycle) -> str:
     """The single pending-stage indicator the frontend needs to show the right role's actions
     and status label — derived from the same fields `approve_external_panel`/
@@ -1287,9 +1292,10 @@ async def get_external_panel(cycle_id: UUID, db: AsyncSession = Depends(get_db),
             "id": str(p.id), "slot_number": p.slot_number, "name": p.name_snapshot, "specialization": p.specialization_snapshot,
             "designation": p.designation_snapshot, "email": p.email_snapshot, "phone": p.phone_snapshot, "institution": p.institution_snapshot,
         } for p in cycle.proposals],
-        "selected_proposal_id": str(cycle.result.proposal_id) if cycle.result else None,
+        # Who the VC picked is shared only with the VC, DPGS and Incharge Academic Cell (the HOD, Major Advisor, committee and student are not told).
+        "selected_proposal_id": str(cycle.result.proposal_id) if cycle.result and _sees_selection(user) else None,
         "vc_selection_completed": bool(cycle.vc_selection_completed_at),
-        "email_sent_at": cycle.result.email_sent_at.isoformat() if cycle.result and cycle.result.email_sent_at else None,
+        "email_sent_at": cycle.result.email_sent_at.isoformat() if cycle.result and cycle.result.email_sent_at and _sees_selection(user) else None,
         "required_selection_count": COMPREHENSIVE_EXAM_EXTERNAL_SELECTION_COUNT,
     }
 

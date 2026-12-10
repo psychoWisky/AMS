@@ -360,7 +360,7 @@ function ExternalPanelSection({
         </div>
       )}
 
-      {selectedExaminer && (
+      {(selectedExaminer || panel?.vc_selection_completed) && (
         <ExternalReportWorkflow
           applicationId={applicationId} isMA={isMA} role={role} userId={userId}
           report={externalReport} onChanged={onChanged} viewDoc={viewDoc}

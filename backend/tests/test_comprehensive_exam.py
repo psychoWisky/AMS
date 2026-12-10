@@ -758,6 +758,16 @@ async def t_second_selection_is_idempotent_not_a_new_selection():
     assert r.json()["selected_proposal_id"] == S["SELECTED_PROPOSAL"], "a repeated selection call must not change the already-selected examiner"
 
 
+async def t_selection_visible_only_to_vc_dpgs_incharge():
+    for key, sees in (("vc", True), ("dpgs", True), ("incharge", True), ("sa", True), ("hod_a", False), ("ma_x", False), ("s_phd2", False)):
+        r = await _call("GET", f"/comprehensive-exam/external-panel/{S['PANEL']}", TOK[key])
+        assert r.status_code == 200, (key, r.text)
+        assert (r.json()["selected_proposal_id"] == S["SELECTED_PROPOSAL"]) is sees, key
+        assert r.json()["vc_selection_completed"] is True
+    app = (await _call("GET", f"/comprehensive-exam/applications/{S['APP_PHD2']}", TOK["hod_a"])).json()
+    assert app["external_panel"]["selected_proposal_id"] is None and app["external_panel"]["vc_selection_completed"] is True
+
+
 async def t_panel_cleared_from_pending_approvals_after_selection():
     for tok_key in ("hod_a", "incharge", "dpgs", "vc"):
         r = await _call("GET", "/comprehensive-exam/external-panel/pending-approvals", TOK[tok_key])
@@ -969,6 +979,7 @@ async def main() -> None:
             "HOD reverts the External Viva Report with a remark": t_hod_reverts_external_report_with_remark,
             "External Viva Report upload version 2 preserves version 1 (row and file)": t_external_report_upload_version2_preserves_v1,
             "RECEIPT: required, validated, viewable by student and approvers": t_receipt_required_and_viewable,
+            "SELECTION PRIVACY: only VC, DPGS and Incharge see who the VC picked": t_selection_visible_only_to_vc_dpgs_incharge,
             "External Viva Report full approval chain (wrong-role/stage blocked at each step, no signature payload required)": t_external_report_full_approval_chain,
             "Unrelated faculty cannot download the External Viva Report document (IDOR)": t_unrelated_faculty_cannot_download_external_report_document,
         }.items():
