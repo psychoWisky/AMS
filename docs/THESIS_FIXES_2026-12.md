@@ -19,3 +19,7 @@
 
 ## HOD blocker — not reproduced
 Order is committee members -> Major Advisor (Certificate I) -> HOD. HOD inbox needs the student's `department_id` to equal the HOD's active department; if either is empty the HOD sees nothing. The new "pending with" line shows an empty name list if no HOD holds that department.
+
+## Remuneration bill: appointment number (2026-12-10)
+- The Incharge Academic Cell types each examiner's **Appointment No.** in the External Report table (Thesis Approvals); it prints on the bill as "Appointment No. X, dated <date>". `PATCH /thesis/{id}/evaluations/{eid}/appointment-no` (Incharge only, programme scope checked), column `appointment_no` (migration `0082_eval_appointment_no`). Until typed, the bill shows "—".
+- Q. Where does the number come from? — "entered manually by the IC academic".
