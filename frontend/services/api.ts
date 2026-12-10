@@ -1,4 +1,5 @@
 import axios from "axios";
+import { toast } from "sonner";
 import { AMS_STORAGE_KEY, AMS_TOKENS_ROTATED_EVENT, createAmsRefresher, readAmsTokens } from "@/lib/ams-refresh";
 
 export const api = axios.create({
@@ -53,7 +54,9 @@ api.interceptors.response.use(
 // tab, preserving the existing "opens in a new tab to view/print" UX exactly. Reuse this for
 // every View/Print action instead of building a raw URL — never re-introduce the broken pattern.
 export async function viewFileInNewTab(path: string, params?: Record<string, string>): Promise<void> {
-  const res = await api.get(path, { params, responseType: "blob" });
+  const loading = toast.loading("Opening document…");
+  let res;
+  try { res = await api.get(path, { params, responseType: "blob" }); } finally { toast.dismiss(loading); }
   const url = window.URL.createObjectURL(res.data);
   window.open(url, "_blank");
   // Revoked well after the new tab has had time to load the blob — revoking immediately can

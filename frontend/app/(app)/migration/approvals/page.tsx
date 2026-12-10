@@ -119,7 +119,7 @@ export default function MigrationApprovalsPage() {
             <div className="bg-white rounded-2xl border border-gray-200 p-5 flex items-center justify-between">
               <p className="text-sm font-semibold text-gray-700">Payment Receipt</p>
               {detail.receipt ? (
-                <button onClick={downloadReceipt} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View Receipt</button>
+                <button onClick={downloadReceipt} className="px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">View Receipt</button>
               ) : <p className="text-xs text-gray-400">Not uploaded</p>}
             </div>
 

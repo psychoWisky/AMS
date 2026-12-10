@@ -203,7 +203,7 @@ export default function MigrationManagementPage() {
                 {detail.receipt ? <p className="text-xs text-gray-500">{detail.receipt.original_filename}</p> : <p className="text-xs text-gray-400">Not uploaded yet</p>}
               </div>
               <div className="flex gap-2">
-                {detail.receipt && <button onClick={downloadReceipt} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View Receipt</button>}
+                {detail.receipt && <button onClick={downloadReceipt} className="px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">View Receipt</button>}
                 {detail.can_edit && (
                   <label className="flex items-center gap-1.5 px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold cursor-pointer hover:bg-[#178F8F]">
                     <Upload size={12} /> {detail.receipt ? "Replace" : "Upload"}

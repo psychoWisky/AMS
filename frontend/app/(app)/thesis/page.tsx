@@ -240,7 +240,7 @@ export default function ThesisManagementPage() {
                   {detail.documents.thesis_file ? <p className="text-xs text-gray-500">{detail.documents.thesis_file.original_filename}</p> : <p className="text-xs text-gray-400">Not uploaded yet</p>}
                 </div>
                 <div className="flex gap-2">
-                  {detail.documents.thesis_file && <button onClick={() => download(detail.documents.thesis_file!.id)} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View Thesis File</button>}
+                  {detail.documents.thesis_file && <button onClick={() => download(detail.documents.thesis_file!.id)} className="px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">View Thesis File</button>}
                   {detail.can_edit && (
                     <>
                       <input ref={(el) => { fileInputs.current.thesis_file = el; }} type="file" accept={detail.thesis_type === "final" ? ".pdf,application/pdf" : ".docx"} hidden
@@ -343,7 +343,7 @@ export default function ThesisManagementPage() {
                         {detail.can_edit && !systemGenerated && <p className="text-[11px] text-gray-400">Accepted: {acceptLabel}</p>}
                       </div>
                       <div className="flex gap-2">
-                        {doc && <button onClick={() => download(doc.id)} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">{printable ? "View / Print" : "View"}</button>}
+                        {doc && <button onClick={() => download(doc.id)} className="px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">{printable ? "View / Print" : "View"}</button>}
                         {detail.can_edit && isDeclaration && (
                           <button onClick={() => generateDeclaration.mutate()} disabled={generateDeclaration.isPending}
                             className="flex items-center gap-1 px-3 py-1.5 bg-gray-700 text-white rounded-lg text-xs font-semibold hover:bg-gray-800 disabled:opacity-50">

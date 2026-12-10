@@ -182,7 +182,7 @@ export default function ProgressReportApprovalsPage() {
               <p className="text-sm font-semibold text-gray-700">Proceedings of the Advisory Committee Meeting</p>
               <div className="flex items-center gap-2">
                 {detail.proceedings ? (
-                  <button onClick={downloadProceedings} className="flex items-center gap-1.5 px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50"><FileText size={13} /> View Proceedings ({detail.proceedings.original_filename})</button>
+                  <button onClick={downloadProceedings} className="flex items-center gap-1.5 px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]"><FileText size={13} /> View Proceedings ({detail.proceedings.original_filename})</button>
                 ) : <p className="text-xs text-gray-400">Not uploaded yet</p>}
                 {isMajorAdvisor && (
                   <label className="flex items-center gap-1.5 px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold cursor-pointer hover:bg-[#178F8F]">

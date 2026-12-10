@@ -1,18 +1,17 @@
 "use client";
+import { levelLabel } from "@/lib/utils";
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
-import { Eye, Loader2, Plus } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Eye, Loader2 } from "lucide-react";
 import { api } from "@/services/api";
-import { ComprehensiveExamStatusBadge, PANEL_STAGE_LABELS, apiErrorMessage, type PanelPendingRow } from "@/components/ui/comprehensive-exam-parts";
+import { ComprehensiveExamStatusBadge, PANEL_STAGE_LABELS, type PanelPendingRow } from "@/components/ui/comprehensive-exam-parts";
 import { DetailModal } from "@/components/ui/comprehensive-exam-detail";
+import { PanelProposalForm } from "@/components/ui/comprehensive-panel-form";
 
 interface MineRow { application_id: string; student_name: string | null; student_roll: string | null; status: string; status_label: string; can_propose: boolean }
 
 export type PanelTabMode = "propose" | "approve";
 
-const EMPTY = { name: "", specialization: "", designation: "", email: "", phone: "", institution: "" };
-const FIELDS = ["name", "specialization", "designation", "email", "phone", "institution"] as const;
 const BADGE: Record<string, string> = { approved: "bg-green-100 text-green-700", pending: "bg-amber-100 text-amber-800", reverted: "bg-red-100 text-red-700" };
 
 // Comprehensive Examination's PhD external examiner panel, laid out like the Thesis side: "Your students" table, then the proposal form.
@@ -22,21 +21,13 @@ export function ComprehensivePanelTab({ mode }: { mode: PanelTabMode }) {
 }
 
 function ProposeView() {
-  const qc = useQueryClient();
   const [openId, setOpenId] = useState<string | null>(null);
   const [appId, setAppId] = useState("");
-  const [proposals, setProposals] = useState(Array.from({ length: 5 }, () => ({ ...EMPTY })));
   const { data: rows = [], isLoading } = useQuery<MineRow[]>({
     queryKey: ["ams-comp-exam-panel-mine"],
     queryFn: async () => (await api.get("/comprehensive-exam/external-panel/mine")).data,
   });
   const choices = rows.filter((r) => r.can_propose);
-  const submit = useMutation({
-    mutationFn: () => api.post("/comprehensive-exam/external-panel", { application_id: appId, proposals }),
-    onSuccess: () => { toast.success("External Examiner panel submitted for approval."); setAppId(""); setProposals(Array.from({ length: 5 }, () => ({ ...EMPTY }))); qc.invalidateQueries({ queryKey: ["ams-comp-exam-panel-mine"] }); },
-    onError: (e) => toast.error(apiErrorMessage(e, "Could not submit the External Examiner panel.")),
-  });
-  const ready = !!appId && proposals.every((p) => Object.values(p).every((v) => v.trim()));
   return (
     <div className="max-w-5xl space-y-6">
       <p className="text-gray-700 text-base">Propose 5 External Examiners for a PhD student&apos;s Comprehensive Examination, as their Major Advisor.</p>
@@ -72,31 +63,7 @@ function ProposeView() {
           </select>
           {choices.length === 0 && <p className="text-xs text-gray-500 mt-1">No student is ready yet: the first Internal Viva Report must be fully approved, and no panel may be under approval or approved.</p>}
         </div>
-        {appId && (
-          <>
-            <p className="text-sm text-gray-600">Exactly <b>5</b> examiners are required. The Vice Chancellor will later select 1 of them.</p>
-            <div className="space-y-4">
-              {proposals.map((p, i) => (
-                <div key={i} className="border border-gray-200 rounded-xl p-4">
-                  <p className="text-sm font-bold text-gray-800 mb-2">Examiner {i + 1}</p>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    {FIELDS.map((f) => (
-                      <div key={f}>
-                        <label className="block text-xs font-semibold text-gray-600 mb-1 capitalize">{f}</label>
-                        <input value={p[f]} onChange={(e) => setProposals((prev) => prev.map((x, idx) => (idx === i ? { ...x, [f]: e.target.value } : x)))}
-                          className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-            <button onClick={() => submit.mutate()} disabled={!ready || submit.isPending}
-              className="flex items-center gap-2 px-5 py-2.5 bg-[#0D6E6E] text-white rounded-xl font-semibold hover:bg-[#178F8F] disabled:opacity-50">
-              {submit.isPending ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />} Submit for Approval
-            </button>
-          </>
-        )}
+        {appId && <PanelProposalForm key={appId} applicationId={appId} onDone={() => setAppId("")} />}
       </section>
       {openId && <DetailModal applicationId={openId} onClose={() => setOpenId(null)} />}
     </div>
@@ -132,7 +99,7 @@ function ApproveView() {
                   <td className="px-4 py-2.5 font-semibold text-gray-800">{r.student_name ?? "—"}</td>
                   <td className="px-4 py-2.5 text-gray-600">{r.student_roll ?? "—"}</td>
                   <td className="px-4 py-2.5">{r.department_name ?? "—"}</td>
-                  <td className="px-4 py-2.5">{r.degree_level}</td>
+                  <td className="px-4 py-2.5">{levelLabel(r.degree_level)}</td>
                   <td className="px-4 py-2.5"><ComprehensiveExamStatusBadge status={r.current_stage} label={PANEL_STAGE_LABELS[r.current_stage]} /></td>
                   <td className="px-4 py-2.5"><button onClick={() => setOpenId(r.application_id)} className="flex items-center gap-1.5 px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold hover:bg-[#178F8F]"><Eye size={13} /> {scope === "pending" ? "Review" : "View"}</button></td>
                 </tr>

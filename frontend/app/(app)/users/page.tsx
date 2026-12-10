@@ -500,7 +500,7 @@ export default function UsersPage() {
                 <select value={editForm.program_id} onChange={(e) => setEditForm((f) => ({ ...f, program_id: e.target.value }))}
                   className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]">
                   <option value="">None</option>
-                  {programs.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.level})</option>)}
+                  {programs.map((p) => <option key={p.id} value={p.id}>{p.name} ({levelLabel(p.level)})</option>)}
                 </select>
               </div>
               <div>

@@ -105,7 +105,7 @@ function ThesisExaminersView() {
                   <tr key={r.selection_id} className="border-b border-gray-50 last:border-0">
                     <td className="px-4 py-2.5 font-semibold text-gray-800">{r.student_name}</td>
                     <td className="px-4 py-2.5 text-gray-600">{r.student_roll ?? "—"}</td>
-                    <td className="px-4 py-2.5">{r.degree_level}</td>
+                    <td className="px-4 py-2.5">{levelLabel(r.degree_level)}</td>
                     <td className="px-4 py-2.5"><SelectionStatusBadge status={r.status} label={r.status_label} /></td>
                     <td className="px-4 py-2.5"><button onClick={() => setOpenSelectionId(r.selection_id)} className="px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold hover:bg-[#178F8F]">View</button></td>
                   </tr>

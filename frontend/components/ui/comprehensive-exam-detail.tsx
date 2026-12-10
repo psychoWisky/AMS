@@ -1,5 +1,7 @@
 "use client";
 import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { AsyncButton } from "@/components/ui/async-button";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, blobErrorMessage, viewFileInNewTab } from "@/services/api";
 import { useRole, useUser } from "@/stores/auth.store";
@@ -10,7 +12,7 @@ import {
   PanelDetail, PANEL_STAGE_LABELS, ExternalReportDetail, EXTERNAL_REPORT_STAGE_LABELS,
 } from "@/components/ui/comprehensive-exam-parts";
 import { ProposalTable, type ExaminerProposal } from "@/components/ui/external-examiner-parts";
-import { isIncharge } from "@/lib/utils";
+import { isIncharge, levelLabel } from "@/lib/utils";
 
 // ── Shared Detail modal (application + viva + internal report + external panel/report) ────
 
@@ -110,18 +112,18 @@ export function DetailModal({ applicationId, onClose }: { applicationId: string;
             {/* Application */}
             <div className="bg-gray-50 rounded-xl p-4 space-y-2">
               <div className="flex items-center justify-between">
-                <p className="font-semibold text-gray-800">Application — {detail.degree_level}</p>
+                <p className="font-semibold text-gray-800">Application — {levelLabel(detail.degree_level)}</p>
                 <ComprehensiveExamStatusBadge status={detail.status} />
               </div>
               <p className="text-sm text-gray-600">Major: {detail.major_credits_completed}/{detail.major_credits_required} credits · Minor: {detail.minor_credits_completed}/{detail.minor_credits_required} credits</p>
               {detail.receipt_filename && (
                 <p className="text-sm text-gray-600">Payment Receipt: {detail.receipt_filename}{" "}
-                  <button onClick={() => viewDoc(`/comprehensive-exam/applications/${applicationId}/receipt`, "payment receipt")} className="ml-1 text-[#0D6E6E] font-semibold hover:underline">View</button>
+                  <AsyncButton onClick={() => viewDoc(`/comprehensive-exam/applications/${applicationId}/receipt`, "payment receipt")} className="ml-1 text-[#0D6E6E] font-semibold hover:underline">View</AsyncButton>
                 </p>
               )}
               {detail.status === "reverted" && detail.revert_remark && <p className="text-sm text-red-600">Revert remark: {detail.revert_remark}</p>}
               <div className="flex flex-wrap gap-2 pt-2">
-                <button onClick={() => viewDoc(`/comprehensive-exam/applications/${detail.id}/document`, "application")} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View / Print</button>
+                <AsyncButton onClick={() => viewDoc(`/comprehensive-exam/applications/${detail.id}/document`, "application")} className="px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">View / Print</AsyncButton>
                 {myTurn(detail.status) && (
                   <>
                     <button onClick={() => approveApp.mutate()} disabled={approveApp.isPending} className="flex items-center gap-1 px-3 py-1.5 bg-green-600 text-white rounded-lg text-xs font-semibold hover:bg-green-700 disabled:opacity-50"><CheckCircle2 size={13} /> Approve</button>
@@ -167,7 +169,7 @@ export function DetailModal({ applicationId, onClose }: { applicationId: string;
                   <ComprehensiveExamStatusBadge status={detail.latest_viva_report.status} />
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <button onClick={() => viewDoc(`/comprehensive-exam/viva-reports/${detail.latest_viva_report!.id}/document`, "Viva Report")} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View / Print</button>
+                  <AsyncButton onClick={() => viewDoc(`/comprehensive-exam/viva-reports/${detail.latest_viva_report!.id}/document`, "Viva Report")} className="px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">View / Print</AsyncButton>
                   {isMA && detail.latest_viva_report.status === "generated" && (
                     <button onClick={() => submitReport.mutate()} disabled={submitReport.isPending} className="px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold hover:bg-[#178F8F] disabled:opacity-50">Submit</button>
                   )}
@@ -230,8 +232,8 @@ function ExternalPanelSection({
   onChanged: () => void; viewDoc: (path: string, label: string) => void;
 }) {
   const qc = useQueryClient();
-  const [showPropose, setShowPropose] = useState(false);
-  const [proposals, setProposals] = useState(Array.from({ length: 5 }, () => ({ name: "", specialization: "", designation: "", email: "", phone: "", institution: "" })));
+  const router = useRouter();
+  const goPropose = () => router.push(`/comprehensive-exam/propose-panel/${applicationId}`);
   const [showRevertPanel, setShowRevertPanel] = useState(false);
   const [panelRemark, setPanelRemark] = useState("");
   const [vcPick, setVcPick] = useState<string | null>(null);
@@ -250,11 +252,6 @@ function ExternalPanelSection({
     onChanged();
   }
 
-  const propose = useMutation({
-    mutationFn: () => api.post("/comprehensive-exam/external-panel", { application_id: applicationId, proposals }),
-    onSuccess: () => { toast.success("External Panel proposed."); setShowPropose(false); invalidatePanel(); },
-    onError: (e) => toast.error(apiErrorMessage(e, "Failed to propose External Panel.")),
-  });
   const approvePanel = useMutation({
     mutationFn: () => api.post(`/comprehensive-exam/external-panel/${cycleId}/approve`),
     onSuccess: () => { toast.success("Approved."); invalidatePanel(); },
@@ -270,10 +267,6 @@ function ExternalPanelSection({
     onSuccess: () => { toast.success("External Examiner selected and notified."); setVcPick(null); invalidatePanel(); },
     onError: (e) => toast.error(apiErrorMessage(e, "Failed to select the External Examiner.")),
   });
-
-  function updateProposal(idx: number, field: string, value: string) {
-    setProposals((prev) => prev.map((p, i) => (i === idx ? { ...p, [field]: value } : p)));
-  }
 
   const canApproveHere =
     (panel?.current_stage === "hod" && role === "hod") ||
@@ -297,7 +290,7 @@ function ExternalPanelSection({
       </div>
 
       {!externalPanel && isMA && (
-        <button onClick={() => setShowPropose(true)} className="px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold hover:bg-[#178F8F]">Propose 5 External Examiners</button>
+        <button onClick={goPropose} className="px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold hover:bg-[#178F8F]">Propose 5 External Examiners</button>
       )}
       {externalPanel && !cycleId && (
         <p className="text-sm text-gray-500">External Panel status: {externalPanel.selection_status}.</p>
@@ -309,7 +302,7 @@ function ExternalPanelSection({
             <p className="text-sm text-red-600">Revert remark: {panel.revert_remark}</p>
           )}
           {isMA && panel.status === "reverted" && (
-            <button onClick={() => setShowPropose(true)} className="px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold hover:bg-[#178F8F]">Propose a New Panel</button>
+            <button onClick={goPropose} className="px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold hover:bg-[#178F8F]">Propose a New Panel</button>
           )}
 
           <ProposalTable proposals={asExaminerProposals} selectable={isVcTurn} selected={vcPick ? new Set([vcPick]) : new Set()} onToggle={(id) => setVcPick(id)} maxSelectable={panel.required_selection_count} />
@@ -367,32 +360,6 @@ function ExternalPanelSection({
         />
       )}
 
-      {showPropose && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[60] p-4" onClick={() => setShowPropose(false)}>
-          <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[85vh] overflow-y-auto p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-gray-900">Propose 5 External Examiners</h3>
-              <button onClick={() => setShowPropose(false)} aria-label="Close"><X size={20} className="text-gray-400 hover:text-gray-700" /></button>
-            </div>
-            {proposals.map((p, idx) => (
-              <div key={idx} className="border border-gray-200 rounded-xl p-3 grid grid-cols-2 gap-2">
-                <p className="col-span-2 text-xs font-semibold text-gray-500">Examiner {idx + 1}</p>
-                {(["name", "specialization", "designation", "email", "phone", "institution"] as const).map((field) => (
-                  <input key={field} placeholder={field[0].toUpperCase() + field.slice(1)} value={p[field]}
-                    onChange={(e) => updateProposal(idx, field, e.target.value)}
-                    className="border border-gray-300 rounded-lg px-2 py-1.5 text-sm" />
-                ))}
-              </div>
-            ))}
-            <div className="flex justify-end gap-3">
-              <button onClick={() => setShowPropose(false)} className="px-4 py-2 border border-gray-200 rounded-xl text-sm font-semibold text-gray-700 hover:bg-gray-50">Cancel</button>
-              <button onClick={() => propose.mutate()} disabled={propose.isPending} className="px-4 py-2 bg-[#0D6E6E] text-white rounded-xl text-sm font-semibold hover:bg-[#178F8F] disabled:opacity-50">
-                {propose.isPending ? "Submitting…" : "Submit Panel"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -461,16 +428,16 @@ function ExternalReportWorkflow({
       </div>
 
       {isMA && (
-        <button onClick={() => viewDoc(`/comprehensive-exam/applications/${applicationId}/external-viva-report/blank-document`, "blank External Viva Report")} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">
+        <AsyncButton onClick={() => viewDoc(`/comprehensive-exam/applications/${applicationId}/external-viva-report/blank-document`, "blank External Viva Report")} className="px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">
           Generate / Print Report for Signatures
-        </button>
+        </AsyncButton>
       )}
 
       {report && (
         <div className="space-y-2">
-          <button onClick={() => viewDoc(`/comprehensive-exam/external-viva-reports/${report.id}/document`, "External Viva Report")} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">
+          <AsyncButton onClick={() => viewDoc(`/comprehensive-exam/external-viva-reports/${report.id}/document`, "External Viva Report")} className="px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">
             View / Print Uploaded Signed Report
-          </button>
+          </AsyncButton>
 
           {report.status === "reverted" && report.revert_remark && (
             <p className="text-sm text-red-600">Revert remark: {report.revert_remark}</p>

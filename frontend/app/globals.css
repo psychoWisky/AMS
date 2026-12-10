@@ -19,3 +19,9 @@ body {
   font-size: 16px;
   line-height: 1.6;
 }
+
+/* Every button: pointer when usable, "not allowed" when disabled, a smooth hover and a visible keyboard focus ring. */
+button:not(:disabled), [role="button"]:not([aria-disabled="true"]) { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+button { transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease; }
+button:focus-visible { outline: 2px solid #0D6E6E; outline-offset: 2px; }

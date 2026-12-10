@@ -186,7 +186,7 @@ export default function FinalApprovalsPage() {
                       <td className="px-4 py-2.5"><span className="px-2 py-0.5 rounded bg-amber-100 text-amber-700 text-xs font-semibold">{r.status_label}</span></td>
                       <td className="px-4 py-2.5">
                         <div className="flex gap-1.5">
-                          <button onClick={() => setViewCertId(r.certificate_id)} className="px-2.5 py-1 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View</button>
+                          <button onClick={() => setViewCertId(r.certificate_id)} className="px-2.5 py-1 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">View</button>
                           <button onClick={() => maApprove.mutate(r.certificate_id)} disabled={maApprove.isPending} className="px-2.5 py-1 bg-green-600 text-white rounded-lg text-xs font-semibold hover:bg-green-700 disabled:opacity-50">Approve</button>
                         </div>
                       </td>
@@ -346,7 +346,7 @@ function InboxTable({ rows, onView, onApprove, onRevert }: { rows: InboxRow[]; o
               <td className="px-4 py-2.5"><span className="px-2 py-0.5 rounded bg-amber-100 text-amber-700 text-xs font-semibold">{r.status_label}</span></td>
               <td className="px-4 py-2.5">
                 <div className="flex gap-1.5">
-                  <button onClick={() => onView(r.certificate_id)} className="flex items-center gap-1 px-2.5 py-1 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50"><Eye size={12} /> View</button>
+                  <button onClick={() => onView(r.certificate_id)} className="flex items-center gap-1 px-2.5 py-1 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]"><Eye size={12} /> View</button>
                   {onApprove && <button onClick={() => onApprove(r.certificate_id)} className="px-2.5 py-1 bg-green-600 text-white rounded-lg text-xs font-semibold hover:bg-green-700">Approve</button>}
                   {onRevert && <button onClick={() => onRevert(r.certificate_id)} className="px-2.5 py-1 border border-red-300 text-red-700 rounded-lg text-xs font-semibold hover:bg-red-50">Revert</button>}
                 </div>

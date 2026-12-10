@@ -9,7 +9,7 @@ import {
   ProposalTable, RevertNotice, SelectionStatusBadge, StageTimeline, StudentInfoCard,
   apiErrorMessage, formatDateTime, type ExaminerProposal, type SelectionDetail,
 } from "@/components/ui/external-examiner-parts";
-import { isIncharge as isInchargeRole } from "@/lib/utils";
+import { isIncharge as isInchargeRole, levelLabel } from "@/lib/utils";
 import { ComprehensivePanelTab, ThesisComprehensiveTabs } from "@/components/ui/comprehensive-panel-tab";
 
 // Approver inbox for HOD / Faculty (as Major Advisor) / Incharge Academic Cell / DPGS / Vice
@@ -129,7 +129,7 @@ function ThesisApprovalsView() {
                 <tr key={row.selection_id} className="border-b border-gray-50 last:border-0 hover:bg-gray-50/60">
                   <td className="px-4 py-2.5 font-semibold text-gray-800">{row.student_name}</td>
                   <td className="px-4 py-2.5 text-gray-600">{row.student_roll ?? "—"}</td>
-                  <td className="px-4 py-2.5">{row.degree_level}</td>
+                  <td className="px-4 py-2.5">{levelLabel(row.degree_level)}</td>
                   <td className="px-4 py-2.5 text-gray-600">{row.department_name ?? "—"} / {row.program_name ?? "—"}</td>
                   <td className="px-4 py-2.5"><span className="px-2 py-0.5 rounded bg-amber-100 text-amber-700 text-xs font-semibold">{row.acting_as}</span></td>
                   <td className="px-4 py-2.5 text-gray-500">{formatDateTime(row.submitted_at)}</td>

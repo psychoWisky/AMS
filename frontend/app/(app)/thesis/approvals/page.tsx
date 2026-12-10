@@ -214,8 +214,8 @@ export default function ThesisApprovalsPage() {
               <p className="text-sm font-semibold text-gray-700">Thesis Title</p>
               <p className="text-gray-900">{detail.title || "—"}</p>
               <div className="flex items-center gap-2 pt-2">
-                {detail.documents.thesis_file && <button onClick={() => download(detail.documents.thesis_file!.id)} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View Thesis File</button>}
-                {detail.documents.plagiarism_student_report && <button onClick={() => download(detail.documents.plagiarism_student_report!.id)} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View Student Plagiarism Report</button>}
+                {detail.documents.thesis_file && <button onClick={() => download(detail.documents.thesis_file!.id)} className="px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">View Thesis File</button>}
+                {detail.documents.plagiarism_student_report && <button onClick={() => download(detail.documents.plagiarism_student_report!.id)} className="px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">View Student Plagiarism Report</button>}
               </div>
             </div>
 
@@ -227,10 +227,10 @@ export default function ThesisApprovalsPage() {
               )}
               <div className="flex flex-wrap gap-2">
                 {detail.documents.plagiarism_library_report && (
-                  <button onClick={() => download(detail.documents.plagiarism_library_report!.id)} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View Original Plagiarism Report</button>
+                  <button onClick={() => download(detail.documents.plagiarism_library_report!.id)} className="px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">View Original Plagiarism Report</button>
                 )}
                 {detail.documents.plagiarism_library_avfu_report && (
-                  <button onClick={() => download(detail.documents.plagiarism_library_avfu_report!.id)} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View Library Plagiarism Report (Annexure-V)</button>
+                  <button onClick={() => download(detail.documents.plagiarism_library_avfu_report!.id)} className="px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">View Library Plagiarism Report (Annexure-V)</button>
                 )}
               </div>
               {isLibrarian && (
@@ -264,7 +264,7 @@ export default function ThesisApprovalsPage() {
                 <p className="text-sm font-semibold text-gray-700 mb-2">Other Student Documents</p>
                 <div className="flex flex-wrap gap-2">
                   {Object.entries(detail.thesis_type === "final" ? FINAL_DOCUMENT_LABELS : STUDENT_DOCUMENT_LABELS).filter(([t]) => t !== "thesis_file" && t !== "plagiarism_student_report" && detail.documents[t]).map(([t, label]) => (
-                    <button key={t} onClick={() => download(detail.documents[t]!.id)} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">{label}</button>
+                    <button key={t} onClick={() => download(detail.documents[t]!.id)} className="px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">{label}</button>
                   ))}
                 </div>
               </div>
@@ -294,7 +294,7 @@ export default function ThesisApprovalsPage() {
                   {detail.has_final_gradesheet ? ` — ${detail.final_marks?.toFixed(2)} out of 100` : " — the average of the examiners' marks, sent to DPGS."}
                 </p>
                 {detail.has_final_gradesheet ? (
-                  <button onClick={() => openThesisDocument(`/thesis/${detail.id}/final-gradesheet`)} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View Final Gradesheet</button>
+                  <button onClick={() => openThesisDocument(`/thesis/${detail.id}/final-gradesheet`)} className="px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">View Final Gradesheet</button>
                 ) : (
                   <button onClick={() => createFinal.mutate()} disabled={createFinal.isPending} className="px-4 py-2 bg-[#0D6E6E] text-white rounded-xl text-sm font-semibold hover:bg-[#178F8F] disabled:opacity-50">
                     {createFinal.isPending ? "Creating…" : "Create Final Gradesheet"}
@@ -311,7 +311,7 @@ export default function ThesisApprovalsPage() {
                 </p>
                 <div className="flex items-center gap-2">
                   {detail.documents.certificate_i_pg27 && (
-                    <button onClick={() => download(detail.documents.certificate_i_pg27!.id)} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View Certificate I</button>
+                    <button onClick={() => download(detail.documents.certificate_i_pg27!.id)} className="px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">View Certificate I</button>
                   )}
                   {!certificateIReady && (
                     <button onClick={() => generateCertificateI.mutate()} disabled={generateCertificateI.isPending}

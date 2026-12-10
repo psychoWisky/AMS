@@ -1,4 +1,5 @@
 "use client";
+import { levelLabel } from "@/lib/utils";
 // Shared building blocks for the External Examiner Selection pages (Major Advisor propose page +
 // the shared approver inbox). Everything shown here is returned by the backend; nothing is derived
 // or trusted client-side, and there is deliberately NO student-facing variant of any of this.
@@ -67,7 +68,7 @@ export function StageBadge({ stage }: { stage: ExaminerStage }) {
 export function StudentInfoCard({ student, degreeLevel }: { student: SelectionDetail["student"]; degreeLevel: string }) {
   const rows: [string, string | null][] = [
     ["Name of the student", student.name], ["Roll No", student.roll_no],
-    ["Programme", student.program_name], ["Degree Level", degreeLevel],
+    ["Programme", student.program_name], ["Degree Level", levelLabel(degreeLevel)],
     ["Department", student.department_name], ["College", student.college_name],
   ];
   return (

@@ -199,7 +199,7 @@ export default function Pg25Page() {
                       <td className="px-4 py-2.5"><span className="px-2 py-0.5 rounded bg-amber-100 text-amber-700 text-xs font-semibold">{r.status_label}</span></td>
                       <td className="px-4 py-2.5">
                         <div className="flex gap-1.5">
-                          <button onClick={() => setViewCertId(r.certificate_id)} className="px-2.5 py-1 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View</button>
+                          <button onClick={() => setViewCertId(r.certificate_id)} className="px-2.5 py-1 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">View</button>
                           <button onClick={() => hodApprove.mutate(r.certificate_id)} disabled={hodApprove.isPending}
                             className="px-2.5 py-1 bg-green-600 text-white rounded-lg text-xs font-semibold hover:bg-green-700 disabled:opacity-50">Approve</button>
                           <button onClick={() => setRevertTarget(r.certificate_id)} className="px-2.5 py-1 border border-red-300 text-red-700 rounded-lg text-xs font-semibold hover:bg-red-50">Revert</button>
@@ -234,7 +234,7 @@ export default function Pg25Page() {
                       <td className="px-4 py-2.5 font-semibold text-gray-800">{r.student_name}</td>
                       <td className="px-4 py-2.5">{r.student_roll ?? "—"}</td>
                       <td className="px-4 py-2.5"><span className="px-2 py-0.5 rounded bg-green-100 text-green-700 text-xs font-semibold">{r.status_label}</span></td>
-                      <td className="px-4 py-2.5"><button onClick={() => setViewCertId(r.certificate_id)} className="flex items-center gap-1 px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50"><Eye size={12} /> View</button></td>
+                      <td className="px-4 py-2.5"><button onClick={() => setViewCertId(r.certificate_id)} className="flex items-center gap-1 px-3 py-1.5 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]"><Eye size={12} /> View</button></td>
                     </tr>
                   ))}
                   {homeRows.length === 0 && <tr><td colSpan={5} className="px-4 py-6 text-center text-gray-500">No approved certificates yet.</td></tr>}
@@ -260,7 +260,7 @@ export default function Pg25Page() {
                       <td className="px-4 py-2.5 text-gray-400 text-xs">Pending your approval</td>
                       <td className="px-4 py-2.5">
                         <div className="flex gap-1.5">
-                          <button onClick={() => setViewCertId(r.certificate_id)} className="px-2.5 py-1 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View</button>
+                          <button onClick={() => setViewCertId(r.certificate_id)} className="px-2.5 py-1 border border-[#0D6E6E] text-[#0D6E6E] bg-white rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">View</button>
                           <button onClick={() => sign.mutate(r.certificate_id)} disabled={sign.isPending} className="px-2.5 py-1 bg-green-600 text-white rounded-lg text-xs font-semibold hover:bg-green-700 disabled:opacity-50">Approve</button>
                           <button onClick={() => setRevertTarget(r.certificate_id)} className="px-2.5 py-1 border border-red-300 text-red-700 rounded-lg text-xs font-semibold hover:bg-red-50">Revert</button>
                         </div>

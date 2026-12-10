@@ -1,4 +1,5 @@
 "use client";
+import { levelLabel } from "@/lib/utils";
 import { useState, useEffect } from "react";
 import axios from "axios";
 
@@ -295,7 +296,7 @@ export default function ApplyPage() {
                   <select value={form.program_id} onChange={(e) => set("program_id", e.target.value)} className={sel}>
                     <option value="">-- Select Program --</option>
                     {programs.map((p) => (
-                      <option key={p.id} value={p.id}>{p.name} ({p.code}) — {p.level}{p.department_name ? ` | ${p.department_name}` : ""}</option>
+                      <option key={p.id} value={p.id}>{p.name} ({p.code}) — {levelLabel(p.level)}{p.department_name ? ` | ${p.department_name}` : ""}</option>
                     ))}
                   </select>
                 </Field>
