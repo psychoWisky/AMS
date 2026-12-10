@@ -81,6 +81,18 @@ def _text(v: str) -> str:
     return v[:4000]
 
 
+class AppointmentNoIn(BaseModel):
+    appointment_no: str = Field(min_length=1, max_length=100)
+
+    @field_validator("appointment_no")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Enter the appointment number.")
+        return v
+
+
 class EvaluationIn(BaseModel):
     acceptance: Literal["accepted", "revise", "rejected"]
     publication: Literal["fit", "not_fit"]
@@ -240,6 +252,19 @@ def _pdf(data: bytes, name: str) -> Response:
     return Response(data, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}.pdf"'})
 
 
+@router.patch("/{thesis_id}/evaluations/{evaluation_id}/appointment-no")
+async def set_appointment_no(
+    thesis_id: UUID, evaluation_id: UUID, body: AppointmentNoIn, request: Request,
+    db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*INCHARGE_SCOPE_ROLES)),
+):
+    """The examiner's appointment number for the remuneration bill — typed in by the Incharge Academic Cell (their programme scope is checked by `_authorize_view`)."""
+    _, ev = await _evaluation_for_actor(thesis_id, evaluation_id, user, db, pending=False)
+    ev.appointment_no = body.appointment_no
+    _audit(db, request, user, "thesis.evaluation_appointment_no_set", ev.id)
+    await db.commit()
+    return {"message": "Appointment number saved.", "appointment_no": ev.appointment_no}
+
+
 @router.get("/{thesis_id}/evaluations/{evaluation_id}/documents/{kind}")
 async def evaluation_document(
     thesis_id: UUID, evaluation_id: UUID, kind: Literal["report", "gradesheet", "bill"],
@@ -267,7 +292,7 @@ async def evaluation_document(
         o = outcome(ev.marks)
         d.update(marks=f"{ev.marks:.2f}", grade=o["grade_text"], remark=o["remark"], final=False)
     else:
-        d.update(**ev.bill, rate=BILL_RATES.get(d["level"], BILL_RATES["PG"]), particulars="Ph.D Thesis Evaluation" if d["level"] == "PhD" else "Masters Thesis Evaluation")
+        d.update(**ev.bill, appointment_no=ev.appointment_no or "—", rate=BILL_RATES.get(d["level"], BILL_RATES["PG"]), particulars="Ph.D Thesis Evaluation" if d["level"] == "PhD" else "Masters Thesis Evaluation")
     return _pdf(await T._render_or_503(f"thesis_evaluation_{kind}.html", d), f"Thesis_Evaluation_{kind}")
 
 

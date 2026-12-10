@@ -272,7 +272,8 @@ export default function ThesisApprovalsPage() {
 
             {detail.signature_table && <SignatureTable rows={detail.signature_table} />}
             {detail.stages && <StageTimeline stages={detail.stages} />}
-            {detail.external_report && <ExternalReportTable thesisId={detail.id} rows={detail.external_report} onEnter={setEntering} />}
+            {detail.external_report && <ExternalReportTable thesisId={detail.id} rows={detail.external_report} onEnter={setEntering}
+              onAppointment={(r, v) => api.patch(`/thesis/${detail.id}/evaluations/${r.id}/appointment-no`, { appointment_no: v }).then(() => { toast.success("Appointment number saved."); refreshDetail(); }).catch((e) => toast.error(apiErrorMessage(e, "Could not save the appointment number.")))} />}
             {entering && (
               <EvaluationFormModal thesisId={detail.id} evaluationId={entering.id} examinerName={entering.name} onBehalf onClose={() => setEntering(null)} onDone={refreshDetail} />
             )}

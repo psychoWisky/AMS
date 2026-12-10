@@ -1031,7 +1031,14 @@ async def t_multi_examiner_phd():
     async with AsyncSessionLocal() as db:
         (await db.get(ThesisExternalEvaluation, ev_b.id)).entered_by = typed_by
         await db.commit()
+    # Appointment number: typed in by the Incharge only, then printed on the bill
+    ap = f"{base}/{ev_a.id}/appointment-no"
+    for who in ("dpgs", "hod1", "ma1", "ex_phd_b"):
+        assert (await _call("PATCH", ap, TOK[who], json={"appointment_no": "X"})).status_code == 403, who
+    assert (await _call("PATCH", ap, TOK["incharge"], json={"appointment_no": "   "})).status_code == 422
+    assert (await _call("PATCH", ap, TOK["incharge"], json={"appointment_no": " AVFU/EXT/2026/17 "})).status_code == 200
     bill = await _pdf_of(f"{base}/{ev_a.id}/documents/bill", TOK["dpgs"])
+    assert "AVFU/EXT/2026/17" in bill, "appointment number printed on the bill"
     assert "Rs. 3000" in bill and "30252302863" in bill and "SBIN0003776" in bill
     for kind in ("gradesheet", "bill", "report"):
         for who in ("hod1", "ma1", "s_phd"):

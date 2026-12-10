@@ -1,4 +1,5 @@
 "use client";
+import { useState } from "react";
 import { openThesisDocument } from "@/components/ui/thesis-evaluation";
 // Shared building blocks for Thesis Management (Initial AND Final — the student's own page +
 // the shared approver inbox). Everything shown here is returned by the backend; nothing is
@@ -19,6 +20,7 @@ export interface ExternalReportRow {
   id: string; name: string; status: string; report_available: boolean; submitted_at: string | null; dpgs_approved_at: string | null; has_form?: boolean; has_report_file?: boolean;
   // only for the examiner, Incharge, DPGS and Super Admin:
   designation?: string | null; address?: string | null; has_thesis?: boolean; marks?: number | null; can_submit?: boolean; has_bill?: boolean;
+  appointment_no?: string | null; can_set_appointment?: boolean;
 }
 export interface Pg25Summary {
   id: string; status: string; status_label: string;
@@ -200,12 +202,23 @@ export function RevertNotice({ info }: { info: RevertInfo }) {
   );
 }
 
-export function ExternalReportTable({ thesisId, rows, onEnter }: { thesisId: string; rows: ExternalReportRow[]; onEnter?: (row: ExternalReportRow) => void }) {
+function AppointmentNoInput({ row, onSave }: { row: ExternalReportRow; onSave: (row: ExternalReportRow, value: string) => void }) {
+  const [value, setValue] = useState(row.appointment_no ?? "");
+  return (
+    <div className="flex gap-1">
+      <input value={value} onChange={(e) => setValue(e.target.value)} maxLength={100} placeholder="Appointment No." className="w-36 border border-gray-300 rounded-lg px-2 py-1 text-xs" />
+      <button type="button" disabled={!value.trim() || value.trim() === (row.appointment_no ?? "")} onClick={() => onSave(row, value.trim())}
+        className="px-2 py-1 rounded-lg text-xs font-semibold bg-[#0D6E6E] text-white disabled:opacity-40">Save</button>
+    </div>
+  );
+}
+
+export function ExternalReportTable({ thesisId, rows, onEnter, onAppointment }: { thesisId: string; rows: ExternalReportRow[]; onEnter?: (row: ExternalReportRow) => void; onAppointment?: (row: ExternalReportRow, value: string) => void }) {
   const details = rows.some((r) => r.has_thesis !== undefined);   // sent to student/advisor/HOD only after "Send for Viva Voce"
   const staff = rows.some((r) => r.marks !== undefined);          // gradesheet and bill: Incharge, DPGS, Super Admin
   const canEnter = !!onEnter && rows.some((r) => r.can_submit);
   const heads = ["#SL NO", "Name", ...(details ? ["Designation", "Address", "Evaluated Thesis"] : []), ...(staff ? ["Gradesheet"] : []), "Evaluation Report",
-    ...(staff ? ["Remuneration Bill"] : []), "Status", ...(canEnter ? ["On examiner's behalf"] : [])];
+    ...(staff ? ["Appointment No.", "Remuneration Bill"] : []), "Status", ...(canEnter ? ["On examiner's behalf"] : [])];
   const link = (show: boolean | undefined, text: string, path: string) => show
     ? <button type="button" onClick={() => openThesisDocument(path)} className="text-[#0D6E6E] font-semibold underline">{text}</button>
     : <span className="text-gray-500">N/A</span>;
@@ -229,6 +242,7 @@ export function ExternalReportTable({ thesisId, rows, onEnter }: { thesisId: str
                 <td className="px-4 py-2.5 space-x-2">
                   {r.has_form ? link(r.report_available, "Report", `${base}/documents/report`) : link(r.has_report_file && r.report_available, "Report", `${base}/report`)}
                 </td>
+                {staff && <td className="px-4 py-2.5">{r.can_set_appointment && onAppointment ? <AppointmentNoInput row={r} onSave={onAppointment} /> : (r.appointment_no ?? "—")}</td>}
                 {staff && <td className="px-4 py-2.5">{link(r.has_bill, "Bill", `${base}/documents/bill`)}</td>}
                 <td className="px-4 py-2.5">
                   <span className={`font-semibold ${r.status === "approved" || r.status === "submitted" ? "text-green-700" : "text-gray-600"}`}>

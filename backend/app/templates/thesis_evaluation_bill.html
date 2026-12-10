@@ -2,7 +2,7 @@
 {% block title %}Remuneration Bill{% endblock %}
 {% block body %}
   <p class="doc-title">Remuneration Bill</p>
-  <p>Remuneration Bill of <b>{{ d.examiner_name }}</b>, Appointment dated <b>{{ d.appointed }}</b>. My remuneration as Examiner for Thesis Evaluation in respect of
+  <p>Remuneration Bill of <b>{{ d.examiner_name }}</b>, Appointment No. <b>{{ d.appointment_no }}</b>, dated <b>{{ d.appointed }}</b>. My remuneration as Examiner for Thesis Evaluation in respect of
      Mr./Ms. <b>{{ d.student_name }}</b> ({{ d.student_roll }}) on <b>{{ d.date }}</b> at Department of <b>{{ d.department }}</b>, Faculty of {{ d.faculty }} Science.</p>
   <table>
     <tr><th>Particulars of the examination</th><th>No. of students examined</th><th>Rate</th><th>Remarks</th></tr>

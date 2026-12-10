@@ -325,6 +325,7 @@ class ThesisExternalEvaluation(Base):
     report_form: Mapped[dict | None] = mapped_column(JSONB)
     marks: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     bill: Mapped[dict | None] = mapped_column(JSONB)
+    appointment_no: Mapped[str | None] = mapped_column(String(100))   # typed in by the Incharge Academic Cell; printed on the bill
     entered_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="SET NULL"))
     thesis_stored_filename: Mapped[str | None] = mapped_column(String(100))      # the examiner's marked-up copy (optional)
     thesis_original_filename: Mapped[str | None] = mapped_column(String(255))

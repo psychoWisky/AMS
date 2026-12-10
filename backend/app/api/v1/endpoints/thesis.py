@@ -774,7 +774,8 @@ def _staff_evaluation_row(ev: ThesisExternalEvaluation, t: Thesis, viewer: User)
     return {**_evaluation_row(ev), "designation": proposal.designation_snapshot if proposal else None,
             "address": proposal.institution_snapshot if proposal else None, "has_thesis": ev.thesis_stored_filename is not None,
             "marks": float(ev.marks) if ev.marks is not None else None,
-            "can_submit": _open_for_submission(ev, t), "has_bill": _can_see_bill(ev, viewer)}
+            "can_submit": _open_for_submission(ev, t), "has_bill": _can_see_bill(ev, viewer),
+            "appointment_no": ev.appointment_no, "can_set_appointment": viewer.active_role in INCHARGE_SCOPE_ROLES}
 
 
 async def _viva_sent(student_id: UUID, db: AsyncSession) -> bool:
@@ -789,7 +790,7 @@ def _external_report_section(t: Thesis, viewer: User, viva_sent: bool) -> dict:
     role = viewer.active_role
     any_approved = any(ev.status == "approved" for ev in t.evaluations)
     if role in _BELOW_INCHARGE:
-        hidden = ("marks", "can_submit", "has_bill")
+        hidden = ("marks", "can_submit", "has_bill", "appointment_no", "can_set_appointment")
         rows = [{k: v for k, v in _staff_evaluation_row(ev, t, viewer).items() if k not in hidden}
                 for ev in t.evaluations if ev.status == "approved"] if viva_sent else []
         return {"external_report": rows} if rows else {"external_evaluation_completed": any_approved}
