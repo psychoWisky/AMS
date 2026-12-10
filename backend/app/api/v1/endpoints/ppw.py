@@ -52,7 +52,7 @@ from app.api.v1.endpoints.research import _student_department_id
 # (see app/core/student_scope.py's docstring for why this lives there).
 from app.core.student_scope import (
     course_levels_for_student, course_open_to_student_level, INCHARGE_SCOPE_ROLES, incharge_scopes_held, incharge_can_access_program,
-    resolve_student_program,
+    resolve_student_program, reject_ug_student,
 )
 # Major/Minor/Supporting discipline validation (this task) — shared with
 # Course Registration (enrollment.py); see its docstring for the full rules.
@@ -499,6 +499,7 @@ async def _get_owned_ppw(ppw_id: UUID, user: User, db: AsyncSession, require_dra
         raise HTTPException(404, "PPW not found.")
     if user.active_role in _ADMIN_ROLES:
         return p
+    await reject_ug_student(user, db)   # PPW is PG/PhD only
     if require_draft:
         _require_owner_and_draft(p, user)  # raises 404 (not owner) or 400 (not draft)
     elif p.student_id != user.id:
@@ -559,6 +560,7 @@ async def list_available_courses(
     `add_ppw_course` never trusts a client-supplied department for
     authorization; it always re-derives the course's actual department from
     the database row itself."""
+    await reject_ug_student(user, db)   # PPW is PG/PhD only
     scope = await _resolve_student_scope(user, db)
     if not scope:
         return []
@@ -639,6 +641,7 @@ async def list_available_courses(
 
 @router.post("", status_code=201)
 async def create_ppw(db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.STUDENT))):
+    await reject_ug_student(user, db)   # PPW is PG/PhD only
     existing = await db.execute(select(Ppw).where(Ppw.student_id == user.id))
     if existing.scalar_one_or_none():
         raise HTTPException(409, "You already have a PPW.")
@@ -670,6 +673,7 @@ async def _full_ppw_dict(p: Ppw, db: AsyncSession, viewer: User) -> dict:
 
 @router.get("/me")
 async def get_my_ppw(db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.STUDENT))):
+    await reject_ug_student(user, db)   # PPW is PG/PhD only
     result = await db.execute(select(Ppw).options(*_PPW_LOAD_OPTIONS).where(Ppw.student_id == user.id))
     p = result.scalar_one_or_none()
     if not p:

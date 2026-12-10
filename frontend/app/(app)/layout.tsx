@@ -71,7 +71,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // account merely holds elsewhere, so an inactive assignment grants nothing.
   // The page component is not mounted at all when denied, so it fires none
   // of its role-restricted requests.
-  const routeAllowed = canAccessRoute(pathname, activeRole);
+  const routeAllowed = canAccessRoute(pathname, activeRole, user?.program_level);
 
   return (
     <div className="min-h-screen bg-[#F5F7FA] text-gray-900">

@@ -4,7 +4,7 @@ endpoints are unchanged from before this revision; edit/deactivate and the
 College/Roles surfaces are new, added to this file rather than a duplicate
 module since Department/Program already lived here."""
 import re
-from typing import List, Optional
+from typing import List, Literal, Optional
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,10 +45,15 @@ class DeptUpdate(BaseModel):
 # schemas below — Program.department_id itself is a dormant legacy column
 # (see models/user.py), never read or written by application code anymore;
 # associations are managed via the dedicated endpoints further down.
+# Program.faculty drives Incharge Academic Cell scope (student_scope.incharge_scope_clause): a programme with no faculty is
+# visible to NO scoped Incharge (fail closed). Same values as the ck_program_faculty constraint.
+ProgramFaculty = Literal["Veterinary", "Fishery"]
+
 class ProgramIn(BaseModel):
     name: str; code: str; level: str = "UG"
     duration_years: int = 4
     research_credits: Optional[int] = Field(None, ge=0, le=200)    # 0 / empty = not enforced
+    faculty: Optional[ProgramFaculty] = None
 
 class ProgramUpdate(BaseModel):
     name: Optional[str] = None
@@ -56,6 +61,7 @@ class ProgramUpdate(BaseModel):
     duration_years: Optional[int] = None
     research_credits: Optional[int] = Field(None, ge=0, le=200)
     is_active: Optional[bool] = None
+    faculty: Optional[ProgramFaculty] = None   # explicit null clears it
 
 class ProgramDepartmentIn(BaseModel):
     department_id: UUID
@@ -156,7 +162,7 @@ async def list_programs(include_inactive: bool = False, db: AsyncSession = Depen
     q = select(Program)
     if not include_inactive: q = q.where(Program.is_active == True)
     result = await db.execute(q.order_by(Program.name))
-    return [{"id": str(p.id), "name": p.name, "code": p.code, "level": p.level,
+    return [{"id": str(p.id), "name": p.name, "code": p.code, "level": p.level, "faculty": p.faculty,
              "duration_years": p.duration_years, "research_credits": p.research_credits, "is_active": p.is_active}
             for p in result.scalars().all()]
 
@@ -180,6 +186,8 @@ async def update_program(
     if not p: raise HTTPException(404, "Program not found.")
     for k, v in body.model_dump(exclude_none=True).items():
         setattr(p, k, (v or None) if k == "research_credits" else v)
+    if "faculty" in body.model_fields_set and body.faculty is None:
+        p.faculty = None
     await db.commit()
     return {"message": "Program updated."}
 

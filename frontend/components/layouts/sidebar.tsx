@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useRole } from "@/stores/auth.store";
+import { useRole, useUser } from "@/stores/auth.store";
 import { cn } from "@/lib/utils";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import Image from "next/image";
@@ -17,7 +17,8 @@ export const SIDEBAR_COLLAPSED_PX = 64;
 export function AMSSidebar({ collapsed, onToggle, onNavigate }: { collapsed: boolean; onToggle: () => void; onNavigate?: () => void }) {
   const pathname = usePathname();
   const role = useRole();
-  const items = visibleNav(role);
+  const user = useUser();
+  const items = visibleNav(role, user?.program_level);
   const counts = useActionItems().countsFor(items.map((i) => i.href));
 
   return (

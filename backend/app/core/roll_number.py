@@ -52,6 +52,23 @@ def extract_year(academic_year_label: Optional[str]) -> int:
     return int(m.group(1))
 
 
+_SESSION_LABEL = re.compile(r"(\d{4})(?:\s*[-/]\s*(\d{2}|\d{4}))?")
+
+
+def admission_year_from_session(label: Optional[str]) -> Optional[int]:
+    """A student's admission year (`User.admission_year`, the "Session Year") from an Orientation academic-year label.
+    Accepted, whole label only: "2026" -> 2026, and an academic session "2025-26" / "2025-2026" / "2025/26" -> 2025
+    (its first year), where the second part must be the following year. Anything else (free text, "2025-27", "26")
+    gives None (session left unset) rather than a guessed year. Same 1950-2100 range as the Student Profile edit."""
+    m = _SESSION_LABEL.fullmatch((label or "").strip())
+    if not m:
+        return None
+    year, end = int(m.group(1)), m.group(2)
+    if end is not None and int(end) != (year + 1 if len(end) == 4 else (year + 1) % 100):
+        return None
+    return year if 1950 <= year <= 2100 else None
+
+
 def normalize_code(code: str) -> str:
     code = (code or "").strip().upper()
     if not CODE_PATTERN.match(code):

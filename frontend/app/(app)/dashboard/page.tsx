@@ -186,6 +186,9 @@ function StudentDashboard({ user }: { user: NonNullable<ReturnType<typeof useUse
     queryFn: async () => (await api.get(`/credit-details/student/${user.id}`)).data,
     retry: false,
   });
+  // Programme level from /auth/me, falling back to the credit-details payload; unknown = PG/PhD view (nothing hidden).
+  const programLevel = user.program_level ?? progress?.student.program_level;
+  const isUg = programLevel === "UG";
 
   const fallback = "—";
   const rollNo = progress?.student.roll_no ?? fallback;
@@ -231,12 +234,13 @@ function StudentDashboard({ user }: { user: NonNullable<ReturnType<typeof useUse
       {/* Course Registration eligibility warning — exact confirmed wording (BUSINESS_LOGIC.md K.2).
           Displayed unconditionally as a placeholder: the exact trigger condition is an
           open business question (see STUDENT_SIDE_IMPLEMENTATION_PLAN.md Section 24). */}
-      <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-2xl p-4 mb-6 text-sm">
+      {/* Not for UG students: their courses are allocated automatically (no registration card), and research credits are PG/PhD only. */}
+      {!isUg && <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-2xl p-4 mb-6 text-sm">
         <span className="font-bold">Course Registration:</span> All students are required to submit their course registration cards. Failure to submit the course registration card will result in ineligibility to appear for examinations.
-      </div>
+      </div>}
 
       {/* Student Research Credit summary */}
-      <div className="bg-white rounded-2xl border border-gray-200 p-5 mb-6">
+      {!isUg && <div className="bg-white rounded-2xl border border-gray-200 p-5 mb-6">
         <h2 className="font-bold text-gray-800 mb-3">Student Research Credit</h2>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
           <div><p className="text-gray-500">Total Credit Taken</p><p className="text-xl font-bold text-[#0D6E6E]">{totalCreditTaken}</p></div>
@@ -244,15 +248,15 @@ function StudentDashboard({ user }: { user: NonNullable<ReturnType<typeof useUse
           <div><p className="text-gray-500">Total</p><p className="text-xl font-bold text-gray-400">{fallback}</p></div>
           <div><p className="text-gray-500">Remaining Credit</p><p className="text-xl font-bold text-gray-400">{fallback}</p></div>
         </div>
-      </div>
+      </div>}
 
       {/* Module tiles — the same items as the sidebar. Section 28.15: an incomplete profile gates every tile except
           the allowlisted ones (same list the layout's route gate uses). */}
       <NeedsAction />
       <RequestSummary />
-      <RevisedRequestsSection />
+      {!isUg && <RevisedRequestsSection />}
       <h2 className="font-bold text-gray-800 mb-3">Modules</h2>
-      <ModuleTiles items={visibleNav("student").filter((n) => n.href !== DASHBOARD_ROUTE)}
+      <ModuleTiles items={visibleNav("student", programLevel).filter((n) => n.href !== DASHBOARD_ROUTE)}
         describe={(n) => STUDENT_DESC[n.href]}
         blocked={(n) => !user.profile_complete && !STUDENT_PROFILE_GATE_ALLOWLIST.some((p) => n.href.startsWith(p))} />
     </div>

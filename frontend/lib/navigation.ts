@@ -11,7 +11,11 @@ import { UG_INCHARGE_ROLES } from "./ug";
 
 export const DASHBOARD_ROUTE = "/dashboard";
 
-export interface NavItem { label: string; icon: LucideIcon; href: string; roles: string[]; hidden?: boolean; }
+// `studentLevels`: for a STUDENT session only, the programme levels the item is for (PG/PhD-only workflows). A student
+// whose level is not (yet) known still sees it — never hide a PG/PhD module by accident. Staff are unaffected.
+export interface NavItem { label: string; icon: LucideIcon; href: string; roles: string[]; hidden?: boolean; studentLevels?: string[]; }
+
+const PG_PHD = ["PG", "PhD"];
 
 // Single source of truth for which ACTIVE role may open which page: the
 // sidebar renders its links from this list and the (app) layout's route guard
@@ -23,7 +27,8 @@ export const NAV: NavItem[] = [
   // Request Tracker (BUSINESS_LOGIC.md AR) — every role; the backend decides which requests each user sees.
   { label: "Request Tracker", icon: ListChecks,      href: "/requests",     roles: [] },
   // Revised Requests (BUSINESS_LOGIC.md AS) — post-approval revisions of Synopsis / PPW / Advisory Committee.
-  { label: "Revised Requests", icon: FilePen,        href: "/revisions",    roles: [] },
+  // Every role; for students PG/PhD only (Synopsis / PPW / Advisory Committee revisions do not exist for UG).
+  { label: "Revised Requests", icon: FilePen,        href: "/revisions",    roles: [], studentLevels: PG_PHD },
   { label: "Academic Calendar",icon: CalendarDays,   href: "/calendar",     roles: ["super_admin","hod","faculty","student"] },
   // "faculty" deliberately excluded here (BUSINESS_LOGIC.md Section N — Faculty
   // has no need for a generic all-courses catalog; their course-relevant view
@@ -67,7 +72,7 @@ export const NAV: NavItem[] = [
   // (BUSINESS_LOGIC.md K.7) instead of the staff-facing "Enrollment" label;
   // the route itself branches on role internally, unchanged.
   { label: "My Courses",      icon: BookOpen,        href: "/enrollment",   roles: ["student"] },
-  { label: "Course Registration",icon: ClipboardCheck,href: "/course-registration", roles: ["student"] },
+  { label: "Course Registration",icon: ClipboardCheck,href: "/course-registration", roles: ["student"], studentLevels: PG_PHD },
   // Incharge Academic Cell / DPGS task (this revision) — both are global
   // roles that approve Course Registration Cards after HOD (Section 12);
   // this page hosts their approval queue exactly like it already does for
@@ -105,7 +110,7 @@ export const NAV: NavItem[] = [
   // the route (/research), page component, and API endpoints are unchanged.
   // Incharge Academic Cell / DPGS task — both approve committees after HOD
   // (Section 23/25/26), global (no department restriction).
-  { label: "Advisory Committee", icon: FlaskConical,  href: "/research",     roles: ["super_admin","hod","faculty","student",...INCHARGE_ROLES,"dpgs"] },
+  { label: "Advisory Committee", icon: FlaskConical,  href: "/research",     roles: ["super_admin","hod","faculty","student",...INCHARGE_ROLES,"dpgs"], studentLevels: PG_PHD },
   // See "Admit Card" comment above — same hiding task, same mechanism.
   { label: "Admissions",      icon: ClipboardCheck,  href: "/admissions",   roles: ["super_admin"], hidden: true },
   { label: "Orientation",     icon: ClipboardCheck,  href: "/orientation",  roles: ["super_admin"] },
@@ -118,13 +123,13 @@ export const NAV: NavItem[] = [
   // later, exactly as AVFU asked. Deliberately excludes "student" — that
   // role already has its own, unchanged "Student Management" page above.
   { label: "My Profile",       icon: IdCard,         href: "/my-profile", roles: ["super_admin","hod","faculty",...INCHARGE_ROLES,"dpgs"] },
-  { label: "PPW",              icon: FileSpreadsheet, href: "/ppw",          roles: ["student"] },
+  { label: "PPW",              icon: FileSpreadsheet, href: "/ppw",          roles: ["student"], studentLevels: PG_PHD },
   // Incharge Academic Cell / DPGS task — both approve PPWs after HOD
   // (Section 19/20), global (no department restriction).
   { label: "PPW Approvals",   icon: ClipboardCheck,  href: "/ppw/approvals", roles: ["hod","faculty",...INCHARGE_ROLES,"dpgs","super_admin"] },
   // Synopsis (First Synopsis) — the student's own page, and the approver inbox for every role that appears in the
   // approval chain. Both are UX gates only; each backend endpoint authorizes independently from the active session.
-  { label: "Synopsis",         icon: ScrollText,      href: "/synopsis",     roles: ["student"] },
+  { label: "Synopsis",         icon: ScrollText,      href: "/synopsis",     roles: ["student"], studentLevels: PG_PHD },
   // External Examiner Selection — the Major Advisor's own proposal page (never a student route:
   // the student has zero access to this module, by confirmed requirement), the shared approver
   // inbox, and the Vice Chancellor's own read-only institutional dashboard.
@@ -136,7 +141,7 @@ export const NAV: NavItem[] = [
   // Initial Thesis / Final Thesis filter buttons for every role in the approval chain (Advisory
   // Committee/Major Advisor/HOD/Librarian/Incharge Academic Cell/DPGS); Super Admin and the Vice
   // Chancellor get the same page as a read-only list of every submitted thesis.
-  { label: "Thesis Management", icon: FileText,        href: "/thesis",        roles: ["student"] },
+  { label: "Thesis Management", icon: FileText,        href: "/thesis",        roles: ["student"], studentLevels: PG_PHD },
   { label: "Thesis Approvals",  icon: ClipboardCheck,  href: "/thesis/approvals", roles: ["hod","faculty","librarian",...INCHARGE_ROLES,"dpgs","super_admin","vice_chancellor"] },
   // Thesis Seminar Certificate (PG 25) — a distinct, pre-submission workflow (Sections 8-17 of
   // the confirmed rules), not part of the post-submission approval chain above. HOD records the
@@ -158,12 +163,12 @@ export const NAV: NavItem[] = [
   // semester, database-enforced) and the shared approver inbox for every role in the
   // confirmed chain (Major Advisor/Committee Member = Faculty, HOD, Incharge Academic
   // Cell, DPGS). Distinct from "/academic-progress", which is unrelated Credit Details.
-  { label: "Progress Report",      icon: ClipboardList, href: "/progress-report",     roles: ["student"] },
+  { label: "Progress Report",      icon: ClipboardList, href: "/progress-report",     roles: ["student"], studentLevels: PG_PHD },
   { label: "Progress Report Approvals", icon: ClipboardCheck, href: "/progress-report/approvals", roles: ["hod","faculty",...INCHARGE_ROLES,"dpgs","super_admin","vice_chancellor"] },
   // Comprehensive Examination — one page serves the student's own application and every
   // approver role in the confirmed chain (Major Advisor/HOD/Incharge Academic Cell/DPGS), plus
   // the Vice Chancellor for the PhD External Panel's final selection stage.
-  { label: "Comprehensive Exam", icon: ClipboardCheck, href: "/comprehensive-exam", roles: ["student","hod","faculty",...INCHARGE_ROLES,"dpgs","vice_chancellor","super_admin"] },
+  { label: "Comprehensive Exam", icon: ClipboardCheck, href: "/comprehensive-exam", roles: ["student","hod","faculty",...INCHARGE_ROLES,"dpgs","vice_chancellor","super_admin"], studentLevels: PG_PHD },
   { label: "Users",           icon: Users,           href: "/users",        roles: ["super_admin"] },
   // All Student Details (BUSINESS_LOGIC.md AU): Super Admin edits; VC/DPGS/Registrar/CoE read all; Incharge reads
   // their programme scope; HOD their department (the backend scopes every request). Faculty see their students only
@@ -175,8 +180,13 @@ export const NAV: NavItem[] = [
 
 // The menu the ACTIVE role sees — the single list behind both the sidebar and the Dashboard tiles, so the two can
 // never drift apart. `hidden` entries stay route-accessible (canAccessRoute below) but are not listed.
-export function visibleNav(role: string | null | undefined): NavItem[] {
-  return NAV.filter((n) => !n.hidden && (n.roles.length === 0 || !role || n.roles.includes(role)));
+export function visibleNav(role: string | null | undefined, programLevel?: string | null): NavItem[] {
+  return NAV.filter((n) => !n.hidden && (n.roles.length === 0 || !role || n.roles.includes(role)) && levelAllows(n, role, programLevel));
+}
+
+// A known student programme level outside the item's `studentLevels` hides it (UG students: no PG/PhD workflows).
+function levelAllows(n: NavItem, role: string | null | undefined, programLevel?: string | null): boolean {
+  return !(role === "student" && programLevel && n.studentLevels && !n.studentLevels.includes(programLevel));
 }
 
 // A student with an incomplete profile may only open these (the layout redirects everything else).
@@ -186,13 +196,13 @@ export const STUDENT_PROFILE_GATE_ALLOWLIST = ["/dashboard", "/student-managemen
 // (so "/ppw/approvals" is not governed by "/ppw"). Several entries may share
 // one href (e.g. "Enrollment"/"My Courses") — their roles are combined. A
 // path matching no entry is left to Next's own 404 handling.
-export function canAccessRoute(pathname: string, activeRole: string | null | undefined): boolean {
+export function canAccessRoute(pathname: string, activeRole: string | null | undefined, programLevel?: string | null): boolean {
   let bestHref = "";
   for (const item of NAV) {
     if ((pathname === item.href || pathname.startsWith(item.href + "/")) && item.href.length > bestHref.length) bestHref = item.href;
   }
   if (!bestHref) return true;
   const entries = NAV.filter((n) => n.href === bestHref);
-  if (entries.some((n) => n.roles.length === 0)) return true;
-  return !!activeRole && entries.some((n) => n.roles.includes(activeRole));
+  if (entries.some((n) => n.roles.length === 0 && levelAllows(n, activeRole, programLevel))) return true;
+  return !!activeRole && entries.some((n) => n.roles.includes(activeRole) && levelAllows(n, activeRole, programLevel));
 }

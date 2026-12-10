@@ -52,6 +52,7 @@ interface AuthUser {
   college_id: string | null;
   college_name: string | null;
   program_id: string | null;
+  program_level?: "UG" | "PG" | "PhD" | null;   // students only (GET /auth/me); absent/null = unknown or staff
   student_roll: string | null;
   date_of_birth: string | null;
   gender: string | null;

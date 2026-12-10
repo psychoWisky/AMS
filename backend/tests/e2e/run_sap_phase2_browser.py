@@ -131,11 +131,18 @@ async def _seed_ug() -> dict:
     assert (await T.fill(sid, {"s1": ((30, 30, 30), (20, 20)), "s2": ((30, 30, 30), (5, 5))})).status_code == 200
     assert (await T.api("POST", f"/grading/sheets/{sid}/submit", "fac1")).status_code == 200
     await T.finish_chain(sid, {"s1": (100, 100), "s2": (100, 100)}, peer="fac2")
-    await H.sql("update ams_users set date_of_birth = '2003-01-01', gender = 'Male', father_name = 'ZZTEST', address = 'ZZTEST address' where id in (:a, :b, :c)", a=T.W["u"]["s1"], b=T.W["u"]["s2"], c=T.W["u"]["s3"])
+    async with H.AsyncSessionLocal() as db:   # a PhD student: PG/PhD navigation must stay unchanged
+        phd = Program(name=f"ZZTEST PhD {H.TAG}", code=f"ZZTUD{H.TAG}"[:20], level="PhD", faculty="Veterinary", duration_years=3, is_active=True)
+        db.add(phd)
+        await db.commit()
+    await T.mk("sphd", UserRole.STUDENT, T.W["d1"], phd.id)
+    await H.sql("update ams_users set date_of_birth = '2003-01-01', gender = 'Male', father_name = 'ZZTEST', address = 'ZZTEST address' where id in (:a, :b, :c, :d, :e)", a=T.W["u"]["s1"], b=T.W["u"]["s2"], c=T.W["u"]["s3"], d=T.W["u"]["spg"], e=T.W["u"]["sphd"])
+    await H.sql("update ams_users set department_id = null, admission_year = 2025 where id = :a", a=T.W["u"]["s3"])   # UG: college-based, no department needed to be listed
     await T.mk("dean", UserRole.DEAN)          # mandatory moderation: the batch is moderated (API) between the browser compile and publication
     return {"pw": H.PW, "adm": H.email("adm"), "coe": H.email("coe"), "s1": H.email("s1"), "s2": H.email("s2"), "s3": H.email("s3"), "s3_name": "ZZTEST UGs3", "s1_name": "ZZTEST UGs1",
             "s2_name": "ZZTEST UGs2", "offering": T.W["off"]["c1"], "incv": H.email("incv"), "fac2": H.email("fac2"), "fac3": H.email("fac3"), "dean": H.email("dean"),
-            "fac2_id": str(T.W["u"]["fac2"]), "fac3_id": str(T.W["u"]["fac3"]), "cal": str(T.W["cal"]), "prog": str(T.W["pa"])}
+            "fac2_id": str(T.W["u"]["fac2"]), "fac3_id": str(T.W["u"]["fac3"]), "cal": str(T.W["cal"]), "prog": str(T.W["pa"]),
+            "spg": H.email("spg"), "sphd": H.email("sphd"), "s3_roll": f"ZZ{H.TAG}s3"[:30], "s5_roll": f"ZZ{H.TAG}s5"[:30]}
 
 
 async def _seed_ug_expansion() -> dict:

@@ -125,9 +125,51 @@ def run():
         txt2 = s2.locator("[data-testid=ug-my-results]").inner_text()
         check("the student with a failed course sees only the policy-allowed view (no course marks while withheld)", "Fail" not in txt2 and "Theory papers" not in txt2, txt2[:300])
         s1.goto(f"{FE}/course-registration")
-        s1.wait_for_load_state("networkidle")
-        body = s1.inner_text("body")
-        check("a UG student has no course-registration / selection controls", "Register" not in body.replace("Registration", "") or "allocated" in body.lower(), body[:300])
+        s1.wait_for_selector("text=Access Denied", timeout=30000)
+        check("a UG student cannot open Course Registration (PG/PhD only; UG courses are allocated)", "Register" not in s1.inner_text("main").replace("Registration", ""), s1.inner_text("main")[:300])
+
+        # 4. UG navigation: PG/PhD-only modules (incl. the generic Revised Requests) hidden for UG, unchanged for PG and PhD
+        pg_only = ("Course Registration", "Advisory Committee", "PPW", "Synopsis", "Thesis Management", "Progress Report", "Comprehensive Exam", "Revised Requests")
+        s1.goto(f"{FE}/dashboard")
+        s1.locator("main").get_by_text("Migration Management").first.wait_for(timeout=30000)   # the module tiles have rendered
+        s1.locator("main").get_by_text("Roll No.").first.wait_for(timeout=30000)
+        side, body = s1.inner_text("aside"), s1.inner_text("main")
+        nav = [l.strip() for l in side.splitlines()]
+        check("UG sidebar: no PG/PhD-only module", not [m for m in pg_only if m in nav] and "My Courses" in nav and "Migration Management" in nav, nav)
+        lines = [l.strip() for l in body.splitlines()]
+        check("UG dashboard: no registration banner, no research-credit panel, no PG/PhD module tile", "Student Research Credit" not in body and "Course Registration:" not in body
+              and not [m for m in pg_only if m in lines] and "Migration Management" in lines, [m for m in pg_only if m in lines])
+        for path in ("/ppw", "/synopsis", "/research", "/thesis", "/progress-report", "/comprehensive-exam", "/revisions"):
+            s1.goto(f"{FE}{path}")
+            s1.wait_for_selector("text=Access Denied", timeout=30000)
+        check("UG student: every PG/PhD-only route shows Access Denied", True)
+        for who, lvl in (("spg", "PG"), ("sphd", "PhD")):
+            pg = login(br, D[who])
+            pg.goto(f"{FE}/dashboard")
+            pg.locator("main").get_by_text("Revised Requests").first.wait_for(timeout=30000)   # the module tiles have rendered
+            pnav = [l.strip() for l in pg.inner_text("aside").splitlines()]
+            pbody = pg.inner_text("main")
+            plines = [l.strip() for l in pbody.splitlines()]
+            check(f"{lvl} sidebar unchanged: every PG/PhD module listed, incl. Revised Requests", all(m in pnav for m in pg_only), [m for m in pg_only if m not in pnav])
+            check(f"{lvl} dashboard unchanged: every PG/PhD tile incl. Revised Requests, registration banner and research-credit panel",
+                  all(m in plines for m in pg_only) and "Student Research Credit" in pbody and "Course Registration:" in pbody, [m for m in pg_only if m not in plines])
+            pg.goto(f"{FE}/revisions")
+            pg.wait_for_load_state("networkidle")
+            check(f"{lvl} student can still open Revised Requests", "Access Denied" not in pg.inner_text("main"), pg.inner_text("main")[:200])
+
+        # 5. Student Profile for the Veterinary UG Incharge: a department-less UG student is found; filters populated; Fishery student not visible
+        inc = login(br, D["incv"])
+        inc.goto(f"{FE}/students")
+        inc.get_by_label("Search students").fill(D["s3_roll"])
+        inc.locator("tr", has_text=D["s3_roll"]).first.wait_for(timeout=30000)
+        check("UG Incharge finds the department-less UG student by roll number", True)
+        inc.get_by_label("Search students").fill(D["s5_roll"])
+        inc.wait_for_timeout(1000); inc.wait_for_load_state("networkidle")   # debounced search, then the request
+        check("UG Incharge (Veterinary) does not see the Fishery UG student", inc.locator("tr", has_text=D["s5_roll"]).count() == 0)
+        inc.locator("section label", has=inc.locator("span:text-is('Programme')")).locator("option").nth(1).wait_for(state="attached", timeout=30000)
+        n = {lab: inc.locator("section label", has=inc.locator(f"span:text-is('{lab}')")).locator("select option").count()
+             for lab in ("College", "Session Year", "Programme", "Academic Year", "Semester", "Department")}
+        check("Student Profile filters: Session Year, Programme, Academic Year, Department populated (College needs a college<->programme mapping)", all(n[k] > 1 for k in ("Session Year", "Programme", "Academic Year", "Department")), n)
         br.close()
     bad = [n for n, ok in RES if not ok]
     print(f"\n{len(RES) - len(bad)} passed, {len(bad)} failed")

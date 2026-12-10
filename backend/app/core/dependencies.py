@@ -119,7 +119,7 @@ async def get_current_user(
     # always read from here, since College lives directly on User, never on
     # UserRoleAssignment.
     result = await db.execute(
-        select(User).options(selectinload(User.department), selectinload(User.college))
+        select(User).options(selectinload(User.department), selectinload(User.college), selectinload(User.program))
         .where(User.id == user_id, User.is_active == True)
     )
     user = result.scalar_one_or_none()

@@ -37,7 +37,7 @@ from uuid import UUID
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, model_validator
 
@@ -62,7 +62,7 @@ from app.models.progress_report import ProgressReport, ProgressReportApprovalCyc
 from app.core.student_scope import (
     resolve_student_department_id as _student_department_id,
     INCHARGE_SCOPE_ROLES, incharge_scopes_held, incharge_can_access_program, resolve_student_program,
-    incharge_scope_clause,
+    incharge_scope_clause, ug_program_ids, ug_student_program, PG_PHD_ONLY_DETAIL,
 )
 
 router = APIRouter(prefix="/research", tags=["Research"])
@@ -580,7 +580,9 @@ async def list_eligible_students(
     `app/core/student_scope.py`) — never `UserRoleAssignment.department_id`,
     which students do not use, and never the pre-redesign Program-join
     inference."""
-    q = select(User).where(student_user_clause(), User.is_active == True)
+    # Advisory Committees are PG/PhD only: a UG student (even a legacy one still carrying a department) is never offered.
+    q = select(User).where(student_user_clause(), User.is_active == True,
+                           or_(User.program_id.is_(None), User.program_id.notin_(ug_program_ids())))
     if user.active_role == UserRole.HOD:
         if not user.active_department_id:
             return []
@@ -625,6 +627,9 @@ async def create_committee(
     user: User = Depends(require_roles(UserRole.SUPER_ADMIN, UserRole.HOD)),
 ):
     await _authorize_propose_major_advisor(body.student_id, user, db)
+    student = await db.get(User, body.student_id)
+    if student and await ug_student_program(student, db):
+        raise HTTPException(400, PG_PHD_ONLY_DETAIL)
     existing = await db.execute(select(AdvisoryCommittee).where(AdvisoryCommittee.student_id == body.student_id))
     if existing.scalar_one_or_none():
         raise HTTPException(409, "Committee already exists for this student.")
@@ -1204,6 +1209,8 @@ async def list_committees(db: AsyncSession = Depends(get_db), user: User = Depen
             select(CommitteeMember.committee_id).where(CommitteeMember.faculty_id == user.id)
         ))
     elif user.active_role == UserRole.STUDENT:
+        if await ug_student_program(user, db):
+            return []   # Advisory Committees are PG/PhD only
         q = q.where(AdvisoryCommittee.student_id == user.id)
     else:
         return []

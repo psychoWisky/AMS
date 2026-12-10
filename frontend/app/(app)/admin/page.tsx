@@ -11,7 +11,7 @@ interface DepartmentRow { id: string; name: string; code: string; stream: string
 // Programme<->Department many-to-many redesign — a Programme no longer
 // carries a single department_id; associations are managed separately (see
 // the Associations modal below) via ams_program_departments.
-interface ProgramRow { id: string; name: string; code: string; level: string; duration_years: number; research_credits: number | null; is_active: boolean; }
+interface ProgramRow { id: string; name: string; code: string; level: string; faculty: string | null; duration_years: number; research_credits: number | null; is_active: boolean; }
 interface ProgramDepartmentLink { association_id: string; department_id: string; department_name: string; department_code: string; }
 interface DepartmentProgramLink { association_id: string; program_id: string; program_name: string; program_code: string; program_level: string; }
 interface CollegeRow { id: string; name: string; code: string; is_active: boolean; }
@@ -84,7 +84,7 @@ export default function AdminPage() {
   // ── Programmes ───────────────────────────────────────────────────────────
   const [showProgForm, setShowProgForm] = useState(false);
   const [editProg, setEditProg] = useState<ProgramRow | null>(null);
-  const [progForm, setProgForm] = useState({ name: "", code: "", level: "UG", duration_years: "4", research_credits: "" });
+  const [progForm, setProgForm] = useState({ name: "", code: "", level: "UG", faculty: "", duration_years: "4", research_credits: "" });
 
   const { data: programmes = [], isLoading: progLoading } = useQuery<ProgramRow[]>({
     queryKey: ["ams-admin-programmes"],
@@ -102,8 +102,8 @@ export default function AdminPage() {
 
   const saveProg = useMutation({
     mutationFn: () => editProg
-      ? api.put(`/departments/programs/${editProg.id}`, { ...progForm, duration_years: parseInt(progForm.duration_years), research_credits: parseInt(progForm.research_credits) || 0 })
-      : api.post("/departments/programs", { ...progForm, duration_years: parseInt(progForm.duration_years), research_credits: parseInt(progForm.research_credits) || 0 }),
+      ? api.put(`/departments/programs/${editProg.id}`, { ...progForm, faculty: progForm.faculty || null, duration_years: parseInt(progForm.duration_years), research_credits: parseInt(progForm.research_credits) || 0 })
+      : api.post("/departments/programs", { ...progForm, faculty: progForm.faculty || null, duration_years: parseInt(progForm.duration_years), research_credits: parseInt(progForm.research_credits) || 0 }),
     onSuccess: () => { toast.success(editProg ? "Programme updated." : "Programme created."); qc.invalidateQueries({ queryKey: ["ams-admin-programmes"] }); closeProgForm(); },
     onError: (e: unknown) => toast.error((e as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? "Failed."),
   });
@@ -114,8 +114,8 @@ export default function AdminPage() {
     onError: (e: unknown) => toast.error((e as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? "Failed."),
   });
 
-  function closeProgForm() { setShowProgForm(false); setEditProg(null); setProgForm({ name: "", code: "", level: "UG", duration_years: "4", research_credits: "" }); }
-  function openEditProg(p: ProgramRow) { setEditProg(p); setProgForm({ name: p.name, code: p.code, level: p.level, duration_years: String(p.duration_years), research_credits: String(p.research_credits ?? "") }); setShowProgForm(true); }
+  function closeProgForm() { setShowProgForm(false); setEditProg(null); setProgForm({ name: "", code: "", level: "UG", faculty: "", duration_years: "4", research_credits: "" }); }
+  function openEditProg(p: ProgramRow) { setEditProg(p); setProgForm({ name: p.name, code: p.code, level: p.level, faculty: p.faculty ?? "", duration_years: String(p.duration_years), research_credits: String(p.research_credits ?? "") }); setShowProgForm(true); }
 
   // ── Programme <-> Department associations (many-to-many redesign) ─────────
   // Manageable from either side: a Programme row's "Departments" button opens
@@ -452,13 +452,14 @@ export default function AdminPage() {
           <div className="bg-white rounded-2xl border border-gray-200 overflow-auto max-h-[65vh]">
             {progLoading ? <div className="flex justify-center py-12"><Loader2 className="animate-spin text-gray-600" /></div> : (
               <table className="w-full text-sm">
-                <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10"><tr>{["Name", "Code", "Level", "Duration", "Status", "Action"].map((h) => <th key={h} className="text-left px-4 py-3 font-semibold text-gray-700">{h}</th>)}</tr></thead>
+                <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10"><tr>{["Name", "Code", "Level", "Faculty", "Duration", "Status", "Action"].map((h) => <th key={h} className="text-left px-4 py-3 font-semibold text-gray-700">{h}</th>)}</tr></thead>
                 <tbody>
                   {programmes.map((p, i) => (
                     <tr key={p.id} className={i % 2 === 0 ? "bg-white" : "bg-gray-50/50"}>
                       <td className="px-4 py-3 font-medium flex items-center gap-2"><GraduationCap size={14} className="text-gray-400" />{p.name}</td>
                       <td className="px-4 py-3 font-mono text-[#0D6E6E]">{p.code}</td>
                       <td className="px-4 py-3 text-gray-600">{levelLabel(p.level)}</td>
+                      <td className="px-4 py-3 text-gray-600">{p.faculty ?? <span className="text-amber-700" title="No Incharge Academic Cell can see this programme's students until a faculty is set">Not set</span>}</td>
                       <td className="px-4 py-3 text-gray-600">{p.duration_years} yrs</td>
                       <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${p.is_active ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-600"}`}>{p.is_active ? "Active" : "Inactive"}</span></td>
                       <td className="px-4 py-3">
@@ -780,6 +781,13 @@ export default function AdminPage() {
                 <select value={progForm.level} onChange={(e) => setProgForm((f) => ({ ...f, level: e.target.value }))} className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]">
                   {["UG", "PG", "PhD"].map((l) => <option key={l} value={l}>{levelLabel(l)}</option>)}
                 </select>
+              </div>
+              <div><label className="block text-base font-semibold text-gray-700 mb-1">Faculty</label>
+                <select value={progForm.faculty} onChange={(e) => setProgForm((f) => ({ ...f, faculty: e.target.value }))} className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]">
+                  <option value="">Not set</option>
+                  {["Veterinary", "Fishery"].map((f) => <option key={f} value={f}>{f}</option>)}
+                </select>
+                <p className="text-xs text-gray-500 mt-1">Decides which Incharge Academic Cell (Veterinary / Fishery) sees this programme&apos;s students. Not set = no Incharge sees them.</p>
               </div>
               <div><label className="block text-base font-semibold text-gray-700 mb-1">Duration (years)</label><input type="number" min={1} max={7} value={progForm.duration_years} onChange={(e) => setProgForm((f) => ({ ...f, duration_years: e.target.value }))} className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" /></div>
               {progForm.level !== "UG" && (

@@ -328,6 +328,11 @@ class UpdateFacultyRequest(BaseModel):
         return pf.blank_to_none(v)
 
 
+def _student_program_level(u: User):
+    program = u.__dict__.get("program")   # only when eager-loaded: a lazy load would fail under the async session
+    return program.level if program is not None and u.role == UserRole.STUDENT else None
+
+
 def _user_dict(u: User, *, include_abc_id: bool = False) -> dict:
     # ABC ID hardening (this revision) — `include_abc_id` is explicit and
     # defaults to False: ABC ID is a student-only, student-viewable-only
@@ -409,6 +414,8 @@ def _user_dict(u: User, *, include_abc_id: bool = False) -> dict:
         "college_id": str(u.college_id) if u.college_id else None,
         "college_name": u.college.name if getattr(u, "college", None) else None,
         "program_id": str(u.program_id) if u.program_id else None,
+        # The student's programme level ("UG" / "PG" / "PhD"): the frontend hides PG/PhD-only modules from UG students with it. Null for staff and when unknown.
+        "program_level": _student_program_level(u),
         "student_roll": u.student_roll,
         "employee_id": u.employee_id,
         "admission_year": u.admission_year,
@@ -498,7 +505,7 @@ def _sap_ams_login_detail(role) -> str:
 @router.post("/login")   # TokenResponse, or the OTP challenge when two-factor sign-in is on
 async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
-        select(User).options(selectinload(User.department), selectinload(User.college))
+        select(User).options(selectinload(User.department), selectinload(User.college), selectinload(User.program))
         .where(User.email == payload.email.lower())
     )
     user = result.scalar_one_or_none()
@@ -525,7 +532,7 @@ async def login_verify(payload: LoginOtpRequest, request: Request, db: AsyncSess
     """Second login step: the emailed OTP (or the master OTP) for the challenge `/auth/login` returned. Every rule is re-checked."""
     row = await consume_challenge(db, payload.challenge_id, payload.otp, "ams", request)
     user = (await db.execute(
-        select(User).options(selectinload(User.department), selectinload(User.college)).where(User.id == row.user_id)
+        select(User).options(selectinload(User.department), selectinload(User.college), selectinload(User.program)).where(User.id == row.user_id)
     )).scalar_one_or_none()
     if not user or not user.is_active:
         raise HTTPException(status_code=403, detail="Account deactivated.")
@@ -555,7 +562,7 @@ async def refresh(payload: RefreshRequest, request: Request, db: AsyncSession = 
         raise HTTPException(status_code=401, detail="Invalid refresh token.")
     stored.is_revoked = True
     result = await db.execute(
-        select(User).options(selectinload(User.department), selectinload(User.college))
+        select(User).options(selectinload(User.department), selectinload(User.college), selectinload(User.program))
         .where(User.id == user_id, User.is_active == True)
     )
     user = result.scalar_one_or_none()
@@ -1678,7 +1685,7 @@ async def update_faculty(
     # comments); db.get() alone would leave them unloaded and raise on an
     # async lazy-load attempt, so they're eager-loaded here too.
     target = (await db.execute(
-        select(User).where(User.id == user_id).options(selectinload(User.department), selectinload(User.college))
+        select(User).where(User.id == user_id).options(selectinload(User.department), selectinload(User.college), selectinload(User.program))
     )).scalar_one_or_none()
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")

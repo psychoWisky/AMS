@@ -33,7 +33,7 @@ from app.core.email import send_email
 from app.models.user import User, UserRole, Program, Department, College
 from app.models.orientation import OrientationCandidate
 from app.models.academic import AcademicCalendar
-from app.core.roll_number import RollNumberError, allocate_next, extract_year, find_active_config, format_roll
+from app.core.roll_number import RollNumberError, admission_year_from_session, allocate_next, extract_year, find_active_config, format_roll
 # Programme<->Department many-to-many redesign — shared pair validation.
 from app.api.v1.endpoints.departments import validate_program_department_pair
 
@@ -422,7 +422,7 @@ async def decide_selection(
                     # the account carries its college from creation. Later
                     # edits change the account, not the admission record.
                     college_id=c.college_id,
-                    admission_year=int(c.academic_year) if c.academic_year.isdigit() else None,
+                    admission_year=admission_year_from_session(c.academic_year),   # "2026" or "2025-26" -> first year; else unset
                     is_active=True, is_verified=True,
                     must_change_password=True,
                 )

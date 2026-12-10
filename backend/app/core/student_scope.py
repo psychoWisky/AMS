@@ -21,7 +21,8 @@ it, so there is exactly one implementation left, not five.
 """
 from typing import Optional
 from uuid import UUID
-from sqlalchemy import and_, or_, false
+from fastapi import HTTPException
+from sqlalchemy import and_, or_, false, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.user import User, Program, Department, UserRole
@@ -53,6 +54,21 @@ async def ug_student_program(user: User, db: AsyncSession) -> Optional[Program]:
         return None
     program = await db.get(Program, user.program_id)
     return program if program and program.level == "UG" else None
+
+
+PG_PHD_ONLY_DETAIL = "This workflow is for PG and PhD students only; it does not apply to UG students."
+
+
+async def reject_ug_student(user: User, db: AsyncSession) -> None:
+    """403 for a UG student calling a PG/PhD-only workflow (PPW, Advisory Committee). PG/PhD students, and students whose
+    programme is not set, pass unchanged: their existing checks decide as before."""
+    if await ug_student_program(user, db):
+        raise HTTPException(403, PG_PHD_ONLY_DETAIL)
+
+
+def ug_program_ids():
+    """Subquery of UG programme ids — for excluding UG students from PG/PhD-only lists."""
+    return select(Program.id).where(Program.level == "UG")
 
 
 async def resolve_student_program(student_id: UUID, db: AsyncSession) -> Optional[Program]:
