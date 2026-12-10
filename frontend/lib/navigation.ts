@@ -1,6 +1,6 @@
 import {
   LayoutDashboard, ListChecks, CalendarDays, BookOpen, Users, ClipboardList,
-  BarChart3, FlaskConical, Bell, GraduationCap, FileText, ClipboardCheck, IdCard, UserCog, ShieldCheck, FileSpreadsheet, ScrollText, UserSearch, LayoutGrid, GitBranch, TrendingUp, FilePen,
+  BarChart3, FlaskConical, Bell, GraduationCap, FileText, ClipboardCheck, IdCard, UserCog, ShieldCheck, FileSpreadsheet, ScrollText, UserSearch, LayoutGrid, GitBranch, TrendingUp, FilePen, Scale, Stethoscope,
   type LucideIcon,
 } from "lucide-react";
 // Incharge Academic Cell scope-split task (this revision) — the single
@@ -83,6 +83,12 @@ export const NAV: NavItem[] = [
   { label: "Result Compilation", icon: ClipboardCheck, href: "/result-compilation", roles: ["controller_of_examination"] },
   { label: "UG Professional Year", icon: GraduationCap, href: "/ug-students", roles: ["super_admin", ...UG_INCHARGE_ROLES] },
   { label: "UG Results", icon: ClipboardCheck, href: "/ug-results", roles: ["controller_of_examination"] },
+  // UG Moderation (mandatory before a UG professional-year result is published): committees are formed by the CoE / UG Incharge / Super Admin, members are
+  // appointed by the UG Incharge / Super Admin, Professor 1 proposes, Professor 2 approves, the Dean (UG) gives final approval. A faculty member / HOD sees only the
+  // committees they sit on (backend-filtered).
+  { label: "UG Moderation", icon: Scale, href: "/ug-moderation", roles: ["super_admin", "controller_of_examination", "dean", ...UG_INCHARGE_ROLES, "faculty", "hod"] },
+  // UG Internship: the CoE forwards eligible students to the Director, Veterinary Clinical Complex, who records S / US; the CoE compiles and publishes the final result.
+  { label: "UG Internship", icon: Stethoscope, href: "/ug-internship", roles: ["super_admin", "controller_of_examination", "vcc_director"] },
   { label: "Student Results", icon: GraduationCap, href: "/student-results", roles: ["faculty","hod",...INCHARGE_ROLES,"dpgs","controller_of_examination"] },
   { label: "Result Tracking", icon: TrendingUp,      href: "/result-tracking",   roles: ["student"] },
   { label: "Result Management", icon: FileText,      href: "/result-management", roles: ["student"] },

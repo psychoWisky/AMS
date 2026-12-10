@@ -16,7 +16,7 @@ interface Course {
   course_type: string; category: string | null; credit_type: string | null;
   program_level: string; status: string; department_id: string | null;
   department_name: string | null; college_name: string | null;
-  is_research: boolean; is_compulsory: boolean;
+  is_research: boolean; is_compulsory: boolean; is_ncc?: boolean;
 }
 interface Offering {
   id: string; calendar_id: string; academic_year: string | null;
@@ -42,7 +42,7 @@ const LEVELS = ["UG","PG","PhD"];
 const STATUS_COLOR: Record<string, string> = { active: "bg-green-100 text-green-700", inactive: "bg-gray-100 text-gray-600", archived: "bg-red-100 text-red-700", draft: "bg-gray-100 text-gray-700", published: "bg-green-100 text-green-700", closed: "bg-red-100 text-red-700" };
 const MAX_OFFERING_FACULTY = 3;
 
-const EMPTY_COURSE_FORM = { course_number: "", title: "", credit_theory: "3", credit_practical: "0", program_level: "", category: "", credit_type: "", status: "active", department_id: "" };
+const EMPTY_COURSE_FORM = { course_number: "", title: "", credit_theory: "3", credit_practical: "0", program_level: "", category: "", credit_type: "", status: "active", department_id: "", is_ncc: false };
 
 export default function CoursesPage() {
   const role = useRole();
@@ -161,6 +161,8 @@ export default function CoursesPage() {
       ...d, credit_theory: parseInt(d.credit_theory), credit_practical: parseInt(d.credit_practical),
       category: d.category || null, credit_type: d.credit_type || null,
       department_id: d.department_id || null,
+      // NCC applies only to a UG non-credit course (the backend rejects it otherwise), so it is cleared for any other combination.
+      is_ncc: d.program_level === "UG" && d.credit_type === "non_credit" && d.is_ncc,
     }),
     onSuccess: () => { toast.success("Course created."); qc.invalidateQueries({ queryKey: ["ams-courses"] }); closeCourseModal(); },
     onError: (e: unknown) => toast.error((e as {response?:{data?:{detail?:string}}})?.response?.data?.detail ?? "Failed."),
@@ -171,6 +173,8 @@ export default function CoursesPage() {
       ...d, credit_theory: parseInt(d.credit_theory), credit_practical: parseInt(d.credit_practical),
       category: d.category || null, credit_type: d.credit_type || null,
       department_id: d.department_id || null,
+      // NCC applies only to a UG non-credit course (the backend rejects it otherwise), so it is cleared for any other combination.
+      is_ncc: d.program_level === "UG" && d.credit_type === "non_credit" && d.is_ncc,
     }),
     onSuccess: () => { toast.success("Course updated."); qc.invalidateQueries({ queryKey: ["ams-courses"] }); closeCourseModal(); },
     onError: (e: unknown) => toast.error((e as {response?:{data?:{detail?:string}}})?.response?.data?.detail ?? "Failed to update course."),
@@ -193,7 +197,7 @@ export default function CoursesPage() {
       course_number: c.course_number, title: c.title,
       credit_theory: String(c.credit_theory ?? 0), credit_practical: String(c.credit_practical ?? 0),
       program_level: c.program_level, category: c.category ?? "", credit_type: c.credit_type ?? "",
-      status: c.status, department_id: c.department_id ?? "",
+      status: c.status, department_id: c.department_id ?? "", is_ncc: !!c.is_ncc,
     });
     setShowCreate(true);
   }
@@ -454,7 +458,7 @@ export default function CoursesPage() {
                       <td className="px-4 py-3 font-medium text-gray-900 max-w-xs truncate">{c.title}</td>
                       <td className="px-4 py-3"><span className="px-2 py-0.5 bg-blue-50 text-blue-700 rounded text-sm font-semibold">{levelLabel(c.program_level)}</span></td>
                       <td className="px-4 py-3"><span className="font-mono text-sm bg-[#E6F4F4] text-[#0D6E6E] px-2 py-0.5 rounded">{c.credit_structure}</span></td>
-                      <td className="px-4 py-3 text-gray-600">{c.credit_type ? CREDIT_TYPE_LABELS[c.credit_type] : "—"}</td>
+                      <td className="px-4 py-3 text-gray-600">{c.credit_type ? CREDIT_TYPE_LABELS[c.credit_type] : "—"}{c.is_ncc && <span className="ml-2 px-2 py-0.5 bg-amber-50 text-amber-800 rounded text-xs font-semibold" title="National Cadet Corps (non-credit, S / US)">NCC</span>}</td>
                       <td className="px-4 py-3 text-gray-600">{c.category ? COURSE_CATEGORY_LABELS[c.category] : "—"}</td>
                       {canManage && (
                         <td className="px-4 py-3">
@@ -545,6 +549,12 @@ export default function CoursesPage() {
                   {CREDIT_TYPE_OPTIONS.map((c) => <option key={c} value={c}>{CREDIT_TYPE_LABELS[c]}</option>)}
                 </select>
               </div>
+              {form.program_level === "UG" && form.credit_type === "non_credit" && (
+                <label className="flex items-center gap-2 text-base font-semibold text-gray-700">
+                  <input type="checkbox" checked={form.is_ncc} onChange={(e) => setForm((f) => ({ ...f, is_ncc: e.target.checked }))} className="w-4 h-4 accent-[#0D6E6E]" />
+                  NCC course <span className="text-sm font-normal text-gray-500">(National Cadet Corps — graded S / US; must be cleared before the internship)</span>
+                </label>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-base font-semibold text-gray-700 mb-1">Theory Credit</label>

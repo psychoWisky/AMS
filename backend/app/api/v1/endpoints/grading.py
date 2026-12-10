@@ -35,6 +35,7 @@ from sqlalchemy.orm import selectinload
 from app.core.withdrawal import not_withdrawn
 from app.core import gradesheet_flow as flow
 from app.core import ug, ug_calc, ug_rules
+from app.core.config import settings
 from app.core.document_render import pdf_response, render_template
 from app.core.dependencies import get_current_user, require_roles
 from app.core.grading_calc import attendance_band, compute_entry_outcome, format_gpa, round2
@@ -610,7 +611,7 @@ async def _permissions(db: AsyncSession, sheet: GradeSheet, user: User, access: 
     return {
         "can_edit_data": bool(is_instructor and _can_edit_data(sheet, user)),
         "can_edit_structure": bool(is_creator and editable and not _is_su_sheet(sheet) and not _is_ug(sheet)),
-        "can_enter_theory": bool(_is_ug(sheet) and stage is not None and stage.stage_type == "coe"),
+        "can_enter_theory": bool(_is_ug(sheet) and not _is_su_sheet(sheet) and stage is not None and stage.stage_type == "coe"),
         "can_submit": bool(is_creator and editable),
         "can_delete": bool(is_creator and sheet.status == "draft" and not sheet.cycles),   # AZ — a draft only; never once submitted
         "can_approve": stage is not None,
@@ -748,7 +749,9 @@ async def sheets_for_offering(offering_id: UUID, db: AsyncSession = Depends(get_
     n_covered = (await db.execute(select(func.count()).select_from(StudentEnrollment).where(
         StudentEnrollment.offering_id == offering_id, StudentEnrollment.status == "approved", not_withdrawn(StudentEnrollment.student_id), StudentEnrollment.student_id.in_(list(covered) or [UUID(int=0)])))).scalar_one()
     return {
-        "offering": {"id": str(offering.id), **(await _course_info(db, offering)), "total_students": total, "professional_year": offering.professional_year},
+        "offering": {"id": str(offering.id), **(await _course_info(db, offering)), "total_students": total, "professional_year": offering.professional_year,
+                     # UG non-credit: a New sheet is S / US with no components (the same rule as create_sheet), so the UI asks no practical marks
+                     "ug_su": bool(ug.is_ug_offering(offering) and offering.course.credit_type == "non_credit" and settings.UG_NONCREDIT_ENABLED)},
         "new_coverage": {"total": total, "covered": n_covered, "remaining": total - n_covered},
         "students": students,
         "can_create": user.active_role == UserRole.FACULTY and access == "instructor",
@@ -770,8 +773,12 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
     if body.ug_repeat_components and not (is_ug and body.gradesheet_type in ("revised", "make_up")):
         raise HTTPException(400, "Repeating individual components applies to a UG Revised or Make-up gradesheet only.")
     non_credit = offering.course.credit_type == "non_credit" and not is_ug
+    # UG non-credit (incl. NCC): an S / US gradesheet with no components (UG_NONCREDIT_ENABLED). The PG/PhD non-credit path above is unchanged.
+    ug_su = is_ug and offering.course.credit_type == "non_credit" and settings.UG_NONCREDIT_ENABLED
     ug_pass = None
-    if is_ug:
+    if ug_su:
+        specs = []
+    elif is_ug:
         try:
             specs = ug_calc.component_specs(body.ug_practical_max if body.ug_practical_max is not None else ug_calc.DEFAULT_PRACTICAL_RAW_MAX)
         except ValueError as exc:
@@ -846,11 +853,16 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
         enrollments = [e for e in enrollments if e.student_id in wanted]
     elif is_new:
         enrollments = [e for e in enrollments if e.student_id not in covered]       # no explicit list: the students still remaining, never the covered ones
+    if is_ug and is_new and enrollments:      # whole-year repeat limits (UG_REPEAT_LIMITS_ENFORCED): an exhausted student is never put on a repeat
+        blocked = await ug.repeat_blocked_many(db, [e.student_id for e in enrollments], offering.professional_year)
+        if blocked and body.student_ids is not None:
+            raise HTTPException(409, "These students have reached a whole-year repeat limit (a Super Admin override is required): " + "; ".join(blocked.values()))
+        enrollments = [e for e in enrollments if e.student_id not in blocked]
     if not enrollments:
         raise HTTPException(400, "No students have an approved registration for this course.")
 
     plans = {}
-    if is_ug and not is_new:        # component-level repetition: only the failed / missed components are repeated, the rest of the approved marks are carried over
+    if is_ug and not is_new and not ug_su:        # component-level repetition: only the failed / missed components are repeated, the rest of the approved marks are carried over
         for e in enrollments:
             repeat, retained, err = ug.repeat_plan(helds[e.student_id], (body.ug_repeat_components or {}).get(str(e.student_id)) or (body.ug_repeat_components or {}).get("*"))
             if err:
@@ -864,7 +876,7 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
         pmax, ug_pass = next(iter(scales))
         specs = ug_calc.component_specs(pmax)
 
-    totals = ((Decimal("60"), Decimal("30"), Decimal("40"), round2(ug_pass)) if is_ug else
+    totals = ((Decimal("0"),) * 4 if ug_su else (Decimal("60"), Decimal("30"), Decimal("40"), round2(ug_pass)) if is_ug else
               ((Decimal("0"),) * 4 if non_credit else (round2(body.total_theory_marks), round2(body.theory_pass_marks), round2(body.total_practical_marks), round2(body.practical_pass_marks))))
     sheet = GradeSheet(
         offering_id=offering.id, sheet_type="final", gradesheet_type=body.gradesheet_type, related_sheet_id=related_id,
@@ -890,7 +902,8 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
                 for code in repeat:
                     db.add(GradeEntryMark(entry_id=ge.id, component_id=comps[code].id, marks=None))
         if is_ug:
-            ug.audit(db, user, "ug.gradesheet.create", "grade_sheet", sheet.id, {"offering_id": str(offering.id), "type": body.gradesheet_type, "students": len(enrollments), "repeat": {str(k): sorted(v[0]) for k, v in plans.items()}, "practical_max": str(specs[3]["max_marks"]), "practical_pass": str(ug_pass)})
+            ug.audit(db, user, "ug.gradesheet.create", "grade_sheet", sheet.id, {"offering_id": str(offering.id), "type": body.gradesheet_type, "students": len(enrollments), "repeat": {str(k): sorted(v[0]) for k, v in plans.items()},
+                                                                                "practical_max": str(specs[3]["max_marks"]) if specs else None, "practical_pass": str(ug_pass) if ug_pass is not None else None, "su": ug_su})
         await db.commit()
     except IntegrityError:
         await db.rollback()
@@ -985,8 +998,12 @@ async def save_entries(sheet_id: UUID, body: EntriesIn, db: AsyncSession = Depen
     is_ug = _is_ug(sheet)
     for item in body.entries:
         if is_ug:
-            if item.su_grade is not None:
+            if item.su_grade is not None and not su:
                 raise HTTPException(400, "S / US / I grades do not exist on a UG gradesheet.")
+            if su and item.su_grade not in (None, *ug_calc.SU_STATUSES):
+                raise HTTPException(400, "A UG non-credit course is graded S or US.")
+            if su and item.attendance_percent is not None:
+                raise HTTPException(400, "A UG non-credit course is graded S / US only - no marks, attendance or absence.")
             if any(code in ug_calc.THEORY_CODES for code in item.component_marks):
                 raise HTTPException(403, "The theory papers are entered by the Controller of Examination only.")
         entry = entries.get(item.student_id)

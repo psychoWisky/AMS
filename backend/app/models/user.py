@@ -143,6 +143,9 @@ class UserRole(str, Enum):
     # the same partial unique index as DPGS/VC/Registrar/CoE, migration 0061_sap_finance_role) SAP role. It signs in only to the SAP Finance
     # portal and sees payment/refund information and the Finance request workflows only; never an AMS role, never an admission manager.
     SAP_FINANCE            = "sap_finance"
+    # UG expansion (migration 0083_ug_roles): both GLOBAL, departmentless, SINGLE-HOLDER AMS roles.
+    DEAN                   = "dean"            # the one UG Dean: chairs every UG moderation committee and gives the final moderation approval
+    VCC_DIRECTOR           = "vcc_director"    # Director, Veterinary Clinical Complex: records the internship S / US of a forwarded batch
 
 
 class Department(Base):

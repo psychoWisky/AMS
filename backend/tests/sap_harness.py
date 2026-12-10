@@ -499,6 +499,14 @@ async def teardown() -> None:
             "delete from ams_ug_year_result_courses where result_id in (select id from ams_ug_year_results where student_id = ANY(:u))",
             "delete from ams_ug_year_results where student_id = ANY(:u)",
             "delete from ams_ug_year_assignments where student_id = ANY(:u)",
+            # UG expansion rows: final results, internship, repeat overrides, moderation committees (of the test calendars) and their members / proposals
+            "delete from ams_orientation_candidates where created_by = ANY(:u) or college_id = ANY(:col)",
+            "delete from ams_ug_final_results where student_id = ANY(:u)",
+            "delete from ams_ug_internship_record_versions where record_id in (select id from ams_ug_internship_records where student_id = ANY(:u))",
+            "delete from ams_ug_internship_records where student_id = ANY(:u)",
+            "delete from ams_ug_internship_batches where calendar_id = ANY(:cal) or program_id = ANY(:p)",
+            "delete from ams_ug_repeat_overrides where student_id = ANY(:u)",
+            "delete from ams_ug_moderation_committees where calendar_id = ANY(:cal) or program_id = ANY(:p)",     # cascades: members, proposals
             "delete from ams_grade_sheets where offering_id in (select id from ams_course_offerings where calendar_id = ANY(:cal))",   # cascades: components, entries (+marks, outcomes), cycles, stages
             "delete from ams_notifications where user_id = ANY(:u)",
             "delete from ams_audit_logs where action like 'ug.%' and created_at >= :t0",

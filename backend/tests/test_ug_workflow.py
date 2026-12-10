@@ -49,6 +49,30 @@ def uid(key):
     return str(W["u"][key])
 
 
+async def moderate(cal, program, year, *, grace=None, p1="fac2", p2="fac3"):
+    """MANDATORY moderation of a batch before publication: committee (UG Dean + two faculty chosen by the UG Incharge), Professor 1 proposes (zero grace with a remark
+    by default, or `grace` = (offering_id, component, marks)), Professor 2 approves, the Dean approves. Returns the committee id."""
+    if "dean" not in W["u"]:
+        await mk("dean", UserRole.DEAN)
+    r = await api("POST", "/ug/moderation/committees", "incv", json={"calendar_id": str(cal), "program_id": str(program), "professional_year": year})
+    if r.status_code == 201:
+        cid = r.json()["id"]
+    else:
+        assert r.status_code == 409, r.text
+        cid = next(c["id"] for c in (await api("GET", f"/ug/moderation/committees?calendar_id={cal}&program_id={program}&professional_year={year}", "adm")).json())
+    for seat, who in ((1, p1), (2, p2)):
+        r = await api("PUT", f"/ug/moderation/committees/{cid}/members", "incv", json={"seat": seat, "faculty_id": uid(who), "reason": "ZZTEST change of member"})
+        assert r.status_code == 200, r.text
+    body = {"no_grace": True, "remark": "ZZTEST moderated: no grace needed"} if grace is None else {"offering_id": str(grace[0]), "component": grace[1], "marks": str(grace[2])}
+    r = await api("POST", f"/ug/moderation/committees/{cid}/proposals", p1, json=body)
+    assert r.status_code == 201, r.text
+    pid = r.json()["id"]
+    assert (await api("POST", f"/ug/moderation/proposals/{pid}/review", p2, json={"approve": True})).json()["status"] == "pending_dean"
+    r = await api("POST", f"/ug/moderation/proposals/{pid}/dean", "dean", json={"approve": True, "remark": "ZZTEST approved"})
+    assert r.status_code == 200 and r.json()["status"] == "approved", r.text
+    return cid
+
+
 async def audit_count(action, entity_id=None) -> int:
     q, p = "select count(*) from ams_audit_logs where action = :a", {"a": action}
     if entity_id:
@@ -85,7 +109,7 @@ async def t_a_world():
 # ── schema ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 async def t_schema_is_at_head_and_existing_gradesheets_stay_standard():
-    assert await H.scalar("select version_num from alembic_version") == H.alembic_head() == "0080_ug_academic_rules"
+    assert await H.scalar("select version_num from alembic_version") == H.alembic_head() == "0086_ug_noncredit_ncc_internship"
     for t in ("ams_ug_year_assignments", "ams_ug_entry_outcomes", "ams_ug_year_results", "ams_ug_year_result_courses"):
         assert await H.scalar("select to_regclass(:n) is not null", n=t), t
     assert (await H.scalar("select column_default from information_schema.columns where table_name='ams_grade_sheets' and column_name='scheme'")).startswith("'standard'")
@@ -428,6 +452,13 @@ async def t_publication_and_the_isolated_student_visibility_policy():
     assert (await api("GET", f"/ug/results/{res[uid('s1')]}", "s1")).status_code == 404                                  # unpublished: invisible to the student
     assert (await api("GET", "/ug/results/mine", "s1")).json() == []
     assert (await api("POST", "/ug/results/coe/publish", "hod1", json={"result_ids": list(res.values())})).status_code == 403
+    r = await api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": list(res.values())})
+    assert not r.json()["published"] and all("Moderation is pending" in e["detail"] for e in r.json()["errors"]), r.text      # moderation is mandatory
+    await moderate(W["cal"], W["pa"], 1)
+    r = await api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": list(res.values())})
+    assert not r.json()["published"] and all("Recompile" in e["detail"] for e in r.json()["errors"]), r.text                  # compiled before the Dean's approval
+    assert len((await api("POST", "/ug/results/coe/compile", "coe", json={"calendar_id": str(W["cal"]), "program_id": str(W["pa"]), "professional_year": 1,
+                                                                          "student_ids": list(res.keys())})).json()["compiled"]) == 3
     r = await api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": list(res.values())})
     assert len(r.json()["published"]) == 3 and not r.json()["errors"], r.text
     assert (await api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": [res[uid("s1")]]})).json()["errors"][0]["detail"] == "Already published."

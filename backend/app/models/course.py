@@ -47,6 +47,9 @@ class Course(Base):
     # Confirmed HOD "Credit Type" (BUSINESS_LOGIC.md L.2, Rule 22). Nullable for
     # the same reason. Values: credit / non_credit.
     credit_type: Mapped[str | None] = mapped_column(String(20))
+    # NCC (UG only, migration 0086): a UG non-credit course whose US does not block progression; it stays an outstanding obligation until cleared and must be
+    # cleared before internship. Only meaningful through a UG offering (professional years 1-3); never read by PG/PhD code.
+    is_ncc: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     program_level: Mapped[str]  = mapped_column(String(20), default="UG")      # UG / PG / PhD
     description: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str]         = mapped_column(String(20), default="active")  # active / inactive / archived

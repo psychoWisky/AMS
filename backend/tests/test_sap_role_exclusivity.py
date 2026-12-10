@@ -603,6 +603,7 @@ _SINGLE_HOLDER = {
     UserRole.VICE_CHANCELLOR, UserRole.DPGS, UserRole.REGISTRAR, UserRole.CONTROLLER_OF_EXAMINATION,
     UserRole.INCHARGE_ACADEMIC_CELL_PG_VETERINARY, UserRole.INCHARGE_ACADEMIC_CELL_UG_VETERINARY,
     UserRole.INCHARGE_ACADEMIC_CELL_PG_FISHERY, UserRole.INCHARGE_ACADEMIC_CELL_UG_FISHERY,
+    UserRole.DEAN, UserRole.VCC_DIRECTOR,      # UG expansion (0083): single-holder like the CoE
 }
 # Every role except SUPER_ADMIN (the only legitimate caller) and SAP_ADMIN itself.
 _NON_SA_ROLES = [r for r in UserRole if r not in (UserRole.SUPER_ADMIN, UserRole.SAP_ADMIN, UserRole.SAP_FINANCE)]      # SAP_FINANCE (Phase 4) has its own suite: tests/test_sap_phase4_finance.py

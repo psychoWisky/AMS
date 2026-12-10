@@ -3,7 +3,7 @@ PG/PhD semester model: nothing here is a semester, a GPA, a letter grade or a SA
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, Index
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, Index, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -13,7 +13,7 @@ PROFESSIONAL_YEARS = (1, 2, 3, 4)
 YEAR_LABELS = {1: "1st Professional", 2: "2nd Professional", 3: "3rd Professional", 4: "4th Professional"}   # the 4th includes the additional six months; there is no 5th year
 UG_RESULT_STATUSES = ("compiled", "published")
 UG_RESULT_OUTCOMES = ("pass", "withheld", "repeat_year")      # withheld = something is still owed (F supplementary / AB make-up / P course repeat); repeat_year = the whole year is repeated
-UG_STATUSES = ("pass", "F", "P", "AB")                          # outcome of one course attempt: statuses, never letter grades
+UG_STATUSES = ("pass", "F", "P", "AB", "S", "US")              # outcome of one course attempt: statuses, never letter grades (S / US: non-credit courses, migration 0086)
 
 
 def _now() -> datetime:
@@ -58,7 +58,7 @@ class UgEntryOutcome(Base):
     entered_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))
     computed_at: Mapped[datetime]  = mapped_column(DateTime(timezone=True), default=_now)
 
-    __table_args__ = (CheckConstraint("status IN ('pass','F','P','AB')", name="ck_ug_outcome_status"),)
+    __table_args__ = (CheckConstraint("status IN ('pass','F','P','AB','S','US')", name="ck_ug_outcome_status"),)
 
 
 class UgYearResult(Base):
@@ -129,9 +129,15 @@ class UgYearResultCourse(Base):
     attempt_no: Mapped[int]        = mapped_column(Integer, nullable=False, default=1, server_default="1")                  # 2+ = the student took this course in an earlier academic year too (P repeat / year repeat)
     calendar_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_academic_calendars.id", ondelete="RESTRICT"))   # the academic year of THIS attempt
     sort_order: Mapped[int]        = mapped_column(Integer, default=0)
+    # Moderation (migration 0084): the grace ACTUALLY applied to this line at compilation (after the component cap) and the approved proposal it came from. The
+    # converted figures above are the moderated ones; the original marks stay in the gradesheet and in ams_ug_entry_outcomes.
+    grace_theory: Mapped[Decimal | None]    = mapped_column(Numeric(5, 2))
+    grace_practical: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    moderation_proposal_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_ug_moderation_proposals.id", ondelete="RESTRICT"))
+    ncc: Mapped[bool]              = mapped_column(Boolean, nullable=False, default=False, server_default="false")   # an NCC line (its US is an outstanding NCC obligation)
 
     __table_args__ = (UniqueConstraint("result_id", "offering_id", name="uq_ug_result_course_offering"), Index("ix_ug_result_course_entry", "entry_id"),
-                      CheckConstraint("status IN ('pass','F','P','AB')", name="ck_ug_result_course_status"))
+                      CheckConstraint("status IN ('pass','F','P','AB','S','US')", name="ck_ug_result_course_status"))
 
 
 class UgYearResultVersion(Base):
@@ -149,3 +155,205 @@ class UgYearResultVersion(Base):
     superseded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
     __table_args__ = (UniqueConstraint("result_id", "version", name="uq_ug_result_version"),)
+
+
+# ── Moderation (migration 0084) ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+MODERATION_COMPONENTS = ("theory", "practical")
+PROPOSAL_STATUSES = ("pending_review", "pending_dean", "approved", "rejected", "withdrawn", "superseded")
+IN_FLIGHT = ("pending_review", "pending_dean")
+
+
+class UgModerationCommittee(Base):
+    """The moderation committee of ONE professional-year batch (academic year x UG programme x professional year): the UG Dean (chair, final approval) and two faculty
+    members chosen by the Incharge Academic Cell (UG). `grace_limit` is the cumulative grace allowed for the batch, copied from the setting when the committee is created
+    so a later change of the setting never alters a past decision. `status`: open -> moderated (the Dean approved a proposal, with grace or with zero grace)."""
+    __tablename__ = "ams_ug_moderation_committees"
+    id: Mapped[uuid.UUID]          = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    calendar_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_academic_calendars.id", ondelete="RESTRICT"), nullable=False)
+    program_id: Mapped[uuid.UUID]  = mapped_column(UUID(as_uuid=True), ForeignKey("ams_programs.id", ondelete="RESTRICT"), nullable=False)
+    professional_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    dean_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))     # the Dean when the committee was formed
+    grace_limit: Mapped[Decimal]   = mapped_column(Numeric(5, 2), nullable=False)
+    status: Mapped[str]            = mapped_column(String(20), nullable=False, default="open", server_default="open")
+    moderated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))
+    created_at: Mapped[datetime]   = mapped_column(DateTime(timezone=True), default=_now)
+
+    __table_args__ = (
+        UniqueConstraint("calendar_id", "program_id", "professional_year", name="uq_ug_moderation_committee_batch"),
+        CheckConstraint("professional_year BETWEEN 1 AND 4", name="ck_ug_moderation_committee_year"),
+        CheckConstraint("status IN ('open','moderated')", name="ck_ug_moderation_committee_status"),
+        CheckConstraint("grace_limit >= 0", name="ck_ug_moderation_committee_limit"),
+    )
+
+
+class UgModerationMember(Base):
+    """A committee seat: 1 = Professor 1 (proposes), 2 = Professor 2 (approves). A replaced member is end-dated, never deleted (membership history)."""
+    __tablename__ = "ams_ug_moderation_members"
+    id: Mapped[uuid.UUID]           = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    committee_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_ug_moderation_committees.id", ondelete="CASCADE"), nullable=False, index=True)
+    faculty_id: Mapped[uuid.UUID]   = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"), nullable=False)
+    seat: Mapped[int]               = mapped_column(Integer, nullable=False)
+    appointed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))
+    appointed_at: Mapped[datetime]  = mapped_column(DateTime(timezone=True), default=_now)
+    removed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    removed_reason: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (
+        CheckConstraint("seat IN (1, 2)", name="ck_ug_moderation_member_seat"),
+        Index("uq_ug_moderation_member_seat", "committee_id", "seat", unique=True, postgresql_where=text("removed_at IS NULL")),
+        Index("uq_ug_moderation_member_person", "committee_id", "faculty_id", unique=True, postgresql_where=text("removed_at IS NULL")),
+    )
+
+
+class UgModerationProposal(Base):
+    """A moderation proposal: grace for ONE course (`offering_id`) and ONE component (theory = converted /60, practical = converted /40) of the batch, or `no_grace`
+    (the committee moderates with zero grace; a remark is then mandatory). Professor 1 proposes -> Professor 2 approves -> the Dean approves. At most one proposal in
+    flight and one approved per committee (partial unique indexes); a later approved proposal SUPERSEDES the earlier one. Nothing is ever deleted."""
+    __tablename__ = "ams_ug_moderation_proposals"
+    id: Mapped[uuid.UUID]           = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    committee_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_ug_moderation_committees.id", ondelete="CASCADE"), nullable=False, index=True)
+    number: Mapped[int]             = mapped_column(Integer, nullable=False)
+    no_grace: Mapped[bool]          = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    offering_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_course_offerings.id", ondelete="RESTRICT"))
+    component: Mapped[str | None]   = mapped_column(String(10))
+    marks: Mapped[Decimal]          = mapped_column(Numeric(5, 2), nullable=False, default=Decimal(0))
+    status: Mapped[str]             = mapped_column(String(20), nullable=False, default="pending_review")
+    proposed_by: Mapped[uuid.UUID]  = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"), nullable=False)
+    proposed_at: Mapped[datetime]   = mapped_column(DateTime(timezone=True), default=_now)
+    remark: Mapped[str | None]      = mapped_column(Text)
+    reviewed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))
+    reviewed_at: Mapped[datetime | None]  = mapped_column(DateTime(timezone=True))
+    review_remark: Mapped[str | None]     = mapped_column(Text)
+    dean_by: Mapped[uuid.UUID | None]     = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))
+    dean_at: Mapped[datetime | None]      = mapped_column(DateTime(timezone=True))
+    dean_remark: Mapped[str | None]       = mapped_column(Text)
+    closed_by: Mapped[uuid.UUID | None]   = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))   # withdrawn / superseded by
+    closed_at: Mapped[datetime | None]    = mapped_column(DateTime(timezone=True))
+    supersedes_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_ug_moderation_proposals.id", ondelete="RESTRICT"))
+
+    __table_args__ = (
+        UniqueConstraint("committee_id", "number", name="uq_ug_moderation_proposal_number"),
+        CheckConstraint("status IN ('pending_review','pending_dean','approved','rejected','withdrawn','superseded')", name="ck_ug_moderation_proposal_status"),
+        CheckConstraint("(no_grace AND offering_id IS NULL AND component IS NULL AND marks = 0 AND remark IS NOT NULL AND length(btrim(remark)) > 0) OR "
+                        "(NOT no_grace AND offering_id IS NOT NULL AND component IN ('theory','practical') AND marks > 0)", name="ck_ug_moderation_proposal_shape"),
+        CheckConstraint("reviewed_by IS NULL OR reviewed_by <> proposed_by", name="ck_ug_moderation_proposal_reviewer"),
+        Index("uq_ug_moderation_proposal_in_flight", "committee_id", unique=True, postgresql_where=text("status IN ('pending_review','pending_dean')")),
+        Index("uq_ug_moderation_proposal_approved", "committee_id", unique=True, postgresql_where=text("status = 'approved'")),
+    )
+
+
+# ── Whole-year repeat limits (migration 0085) ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+class UgRepeatOverride(Base):
+    """A Super Admin override of a whole-year repeat limit for ONE student: `scope` = 'year' (that professional year, `professional_year` set) or 'lifecycle'. It ADDS
+    `additional_repeats` to the allowance; it never edits or resets the derived repeat count. Revoking end-dates it (never deleted)."""
+    __tablename__ = "ams_ug_repeat_overrides"
+    id: Mapped[uuid.UUID]          = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    student_id: Mapped[uuid.UUID]  = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    scope: Mapped[str]             = mapped_column(String(10), nullable=False)
+    professional_year: Mapped[int | None] = mapped_column(Integer)
+    additional_repeats: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    reason: Mapped[str]            = mapped_column(Text, nullable=False)
+    authorised_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"), nullable=False)
+    authorised_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    revoked_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))
+    revoked_at: Mapped[datetime | None]  = mapped_column(DateTime(timezone=True))
+    revoke_reason: Mapped[str | None]    = mapped_column(Text)
+
+    __table_args__ = (
+        CheckConstraint("(scope = 'year' AND professional_year BETWEEN 1 AND 4) OR (scope = 'lifecycle' AND professional_year IS NULL)", name="ck_ug_repeat_override_scope"),
+        CheckConstraint("additional_repeats > 0", name="ck_ug_repeat_override_positive"),
+        CheckConstraint("length(btrim(reason)) >= 10", name="ck_ug_repeat_override_reason"),
+    )
+
+
+# ── VCC internship and the final consolidated result (migration 0086) ──────────────────────────────────────────────────────────────────────────────────────────────
+
+INTERNSHIP_BATCH_STATUSES = ("with_vcc", "submitted", "compiled", "published")
+
+
+class UgInternshipBatch(Base):
+    """An internship batch of ONE UG programme, forwarded by the CoE to the VCC Director as the internship nears completion. with_vcc -> (Director submits) submitted ->
+    (CoE compiles) compiled -> (CoE publishes) published. The CoE may return a submitted batch to the Director (back to with_vcc)."""
+    __tablename__ = "ams_ug_internship_batches"
+    id: Mapped[uuid.UUID]          = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    program_id: Mapped[uuid.UUID]  = mapped_column(UUID(as_uuid=True), ForeignKey("ams_programs.id", ondelete="RESTRICT"), nullable=False)
+    calendar_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_academic_calendars.id", ondelete="RESTRICT"), nullable=False)
+    title: Mapped[str | None]      = mapped_column(String(200))
+    status: Mapped[str]            = mapped_column(String(20), nullable=False, default="with_vcc")
+    version: Mapped[int]           = mapped_column(Integer, nullable=False, default=1)
+    forwarded_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))
+    forwarded_at: Mapped[datetime | None]  = mapped_column(DateTime(timezone=True))
+    submitted_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))
+    submitted_at: Mapped[datetime | None]  = mapped_column(DateTime(timezone=True))
+    returned_remark: Mapped[str | None]    = mapped_column(Text)
+    compiled_by: Mapped[uuid.UUID | None]  = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))
+    compiled_at: Mapped[datetime | None]   = mapped_column(DateTime(timezone=True))
+    published_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))
+    published_at: Mapped[datetime | None]  = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime]   = mapped_column(DateTime(timezone=True), default=_now)
+
+    __table_args__ = (CheckConstraint("status IN ('with_vcc','submitted','compiled','published')", name="ck_ug_internship_batch_status"),)
+
+
+class UgInternshipRecord(Base):
+    """One student's internship attempt in a batch: attempt 1 = the internship year, attempt 2 = the ONE additional year after a US. A third attempt is impossible
+    (CHECK): a second US leaves the student `internship_unresolved` pending an AVFU decision. `result`: S / US / NULL (not yet entered)."""
+    __tablename__ = "ams_ug_internship_records"
+    id: Mapped[uuid.UUID]          = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    batch_id: Mapped[uuid.UUID]    = mapped_column(UUID(as_uuid=True), ForeignKey("ams_ug_internship_batches.id", ondelete="RESTRICT"), nullable=False, index=True)
+    student_id: Mapped[uuid.UUID]  = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    attempt_no: Mapped[int]        = mapped_column(Integer, nullable=False, default=1)
+    result: Mapped[str | None]     = mapped_column(String(2))
+    remark: Mapped[str | None]     = mapped_column(Text)
+    entered_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))
+    entered_at: Mapped[datetime | None]  = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime]   = mapped_column(DateTime(timezone=True), default=_now)
+
+    __table_args__ = (
+        UniqueConstraint("batch_id", "student_id", name="uq_ug_internship_record_batch_student"),
+        UniqueConstraint("student_id", "attempt_no", name="uq_ug_internship_record_attempt"),
+        CheckConstraint("attempt_no IN (1, 2)", name="ck_ug_internship_record_attempt"),
+        CheckConstraint("result IS NULL OR result IN ('S','US')", name="ck_ug_internship_record_result"),
+    )
+
+
+class UgInternshipRecordVersion(Base):
+    """A superseded internship result (a published batch re-opened and changed): nothing is overwritten without a trace."""
+    __tablename__ = "ams_ug_internship_record_versions"
+    id: Mapped[uuid.UUID]          = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    record_id: Mapped[uuid.UUID]   = mapped_column(UUID(as_uuid=True), ForeignKey("ams_ug_internship_records.id", ondelete="CASCADE"), nullable=False, index=True)
+    batch_version: Mapped[int]     = mapped_column(Integer, nullable=False)
+    result: Mapped[str | None]     = mapped_column(String(2))
+    remark: Mapped[str | None]     = mapped_column(Text)
+    entered_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))
+    entered_at: Mapped[datetime | None]  = mapped_column(DateTime(timezone=True))
+    superseded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class UgFinalResult(Base):
+    """The FINAL consolidated UG result of a student (four professional years + the internship), compiled and published by the CoE with the internship batch. The
+    professional-year results stay separate and unchanged; `snapshot` records what was consolidated. `internship_status`: completed (S) / repeat_internship (first US) /
+    internship_unresolved (second US, pending an AVFU decision - never 'complete', never 'failed')."""
+    __tablename__ = "ams_ug_final_results"
+    id: Mapped[uuid.UUID]          = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    student_id: Mapped[uuid.UUID]  = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"), nullable=False)
+    batch_id: Mapped[uuid.UUID]    = mapped_column(UUID(as_uuid=True), ForeignKey("ams_ug_internship_batches.id", ondelete="RESTRICT"), nullable=False)
+    record_id: Mapped[uuid.UUID]   = mapped_column(UUID(as_uuid=True), ForeignKey("ams_ug_internship_records.id", ondelete="RESTRICT"), nullable=False)
+    internship_status: Mapped[str] = mapped_column(String(30), nullable=False)
+    status: Mapped[str]            = mapped_column(String(20), nullable=False, default="compiled")
+    cgpa: Mapped[Decimal | None]   = mapped_column(Numeric(12, 6))
+    snapshot: Mapped[dict]         = mapped_column(JSONB, nullable=False, default=dict)
+    compiled_by: Mapped[uuid.UUID | None]  = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))
+    compiled_at: Mapped[datetime | None]   = mapped_column(DateTime(timezone=True))
+    published_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))
+    published_at: Mapped[datetime | None]  = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        UniqueConstraint("record_id", name="uq_ug_final_result_record"),
+        CheckConstraint("status IN ('compiled','published')", name="ck_ug_final_result_status"),
+        CheckConstraint("internship_status IN ('completed','repeat_internship','internship_unresolved')", name="ck_ug_final_result_internship"),
+    )

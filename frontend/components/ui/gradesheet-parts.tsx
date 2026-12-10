@@ -17,6 +17,7 @@ export interface OfferingInfo {
   id: string; college: string | null; degree: string | null; department: string | null;
   course_number: string; course_title: string; credit: string; credit_type: string;
   semester: string | null; session: string | null; total_students: number; professional_year?: number | null;
+  ug_su?: boolean;   // UG non-credit: the sheet is S / US (no components, no practical marks) - decided by the server
 }
 export interface SheetRow {
   id: string; offering_id: string; teacher: string | null; gradesheet_type: string; status: string;
@@ -41,7 +42,7 @@ export interface EntryRow {
   // UG gradesheet only: server-calculated figures (display strings: converted marks 3 dp, percentage 2 dp, grade point 3 dp), the independent pass flags and the outcome
   // status (pass / F / P = attendance 60% or below / AB = authorised absence / pending). Never an alphabetical grade.
   ug?: { internal_20: string | null; practical_40: string | null; theory_papers_40: string | null; theory_60: string | null; total_100: string | null; percent: string | null; grade_point: string | null;
-         status: "pass" | "F" | "P" | "AB" | "pending";
+         status: "pass" | "F" | "P" | "AB" | "S" | "US" | "pending";
          internal_complete: boolean; practical_complete: boolean; theory_papers_complete: boolean; practical_pass: boolean | null; theory_pass: boolean | null; course_pass: boolean | null };
 }
 export interface Signatory {

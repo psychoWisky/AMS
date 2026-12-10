@@ -106,7 +106,7 @@ class CandidateIn(BaseModel):
     # accommodate the two pre-existing candidate rows from before this field
     # existed — never guessed/backfilled for those rows (see migration
     # 0009_program_department_m2m).
-    department_id: UUID
+    department_id: Optional[UUID] = None   # required for PG/PhD; a UG candidate belongs to a college (department optional)
     # entrance_exam_name / entrance_exam_marks REMOVED from the active
     # request schema (this task's confirmed requirement) — the Orientation
     # workflow no longer collects these. The underlying OrientationCandidate
@@ -194,6 +194,22 @@ async def _validate_college_and_avfu_email(
         raise HTTPException(409, "This AVFU Email is already registered to an existing AMS user.")
 
 
+async def _validate_candidate_department(body: "CandidateIn", db: AsyncSession) -> None:
+    """PG/PhD: Department required (unchanged). UG: the student belongs to the COLLEGE (mandatory, `college_id`); a department is optional and, if given, still
+    validated. The UG programme must be offered by the college (`CollegeProgram`)."""
+    program = await db.get(Program, body.program_id)
+    if program and program.level == "UG":
+        from app.api.v1.endpoints.students import _validate_college_programme
+        await _validate_college_programme(db, body.college_id, body.program_id)
+        if body.department_id is None:
+            return
+    elif body.department_id is None:
+        raise HTTPException(400, "Department is required for a PG/PhD candidate.")
+    if not await db.get(Department, body.department_id):
+        raise HTTPException(404, "Department not found.")
+    await validate_program_department_pair(body.program_id, body.department_id, db)
+
+
 async def _validate_calendar_ref(body: "CandidateIn", db: AsyncSession) -> None:
     """A supplied calendar must exist and match the submitted label — the label
     stays authoritative for the roll-number year, so they must never disagree."""
@@ -213,9 +229,7 @@ async def create_candidate(
 ):
     if not await db.get(Program, body.program_id):
         raise HTTPException(404, "Programme not found.")
-    if not await db.get(Department, body.department_id):
-        raise HTTPException(404, "Department not found.")
-    await validate_program_department_pair(body.program_id, body.department_id, db)
+    await _validate_candidate_department(body, db)
     await _validate_college_and_avfu_email(body, db)
     await _validate_calendar_ref(body, db)
 
@@ -272,9 +286,7 @@ async def update_candidate(
         raise HTTPException(400, "Cannot edit a candidate that has already been selected or rejected.")
     if not await db.get(Program, body.program_id):
         raise HTTPException(404, "Programme not found.")
-    if not await db.get(Department, body.department_id):
-        raise HTTPException(404, "Department not found.")
-    await validate_program_department_pair(body.program_id, body.department_id, db)
+    await _validate_candidate_department(body, db)
     await _validate_college_and_avfu_email(body, db, exclude_candidate_id=candidate_id)
     await _validate_calendar_ref(body, db)
 
@@ -351,6 +363,8 @@ async def decide_selection(
             (c.mobile, "Mobile"), (c.college_id, "College"), (c.department_id, "Department"),
         ] if not value
     ]
+    if "Department" in missing and c.program_id and getattr(await db.get(Program, c.program_id), "level", None) == "UG":
+        missing.remove("Department")      # UG students belong to the college; department is not required
     if missing:
         raise HTTPException(
             400,
@@ -665,7 +679,7 @@ async def _validate_bulk_rows(rows: list[dict], db: AsyncSession) -> tuple[list[
         row_errs: list[str] = []
 
         for field in _BULK_REQUIRED_COLUMNS:
-            if not v.get(field):
+            if not v.get(field) and field != "Department":
                 row_errs.append(f"{field} is required.")
         if row_errs:
             errors_by_row[row_no].extend(row_errs)
@@ -673,10 +687,13 @@ async def _validate_bulk_rows(rows: list[dict], db: AsyncSession) -> tuple[list[
 
         college_id = _resolve("College", v["College"], college_idx, college_counts, row_errs)
         program_id = _resolve("Programme", v["Programme"], program_idx, program_counts, row_errs)
-        department_id = _resolve("Department", v["Department"], department_idx, department_counts, row_errs)
+        ug_row = bool(program_id) and getattr(await db.get(Program, program_id), "level", None) == "UG"
+        if not v.get("Department") and not ug_row:
+            row_errs.append("Department is required.")
+        department_id = _resolve("Department", v["Department"], department_idx, department_counts, row_errs) if v.get("Department") else None
 
         candidate_in: Optional[CandidateIn] = None
-        if college_id and program_id and department_id:
+        if college_id and program_id and (department_id or (ug_row and not v.get("Department"))):
             try:
                 candidate_in = CandidateIn(
                     first_name=v["First Name"], middle_name=v["Middle Name"] or None, last_name=v["Last Name"],
@@ -688,6 +705,9 @@ async def _validate_bulk_rows(rows: list[dict], db: AsyncSession) -> tuple[list[
 
             try:
                 await validate_program_department_pair(program_id, department_id, db)
+                if ug_row:
+                    from app.api.v1.endpoints.students import _validate_college_programme
+                    await _validate_college_programme(db, college_id, program_id)
             except HTTPException as e:
                 row_errs.append(e.detail if isinstance(e.detail, str) else "This Department is not associated with the selected Programme.")
 

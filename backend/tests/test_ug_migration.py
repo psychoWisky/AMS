@@ -31,7 +31,7 @@ async def has_col(table, col) -> bool:
 
 
 async def t_head_schema_and_constraints():
-    assert await rev() == R80 == H.alembic_head()
+    assert await rev() == H.alembic_head()
     for t in UG_TABLES:
         assert await has(t), t
     assert await has_col("ams_course_offerings", "professional_year") and await has_col("ams_course_offerings", "ug_program_id") and await has_col("ams_grade_sheets", "scheme")
@@ -74,7 +74,7 @@ async def t_clean_downgrade_and_upgrade_cycle_leaves_existing_data_alone():
     r = alembic("upgrade", "head")
     assert r.returncode == 0, (r.stdout + r.stderr)[-800:]
     await H.engine.dispose()
-    assert await rev() == R80
+    assert await rev() == H.alembic_head()
     assert await H.scalar("select count(*) from ams_grade_sheets where scheme <> 'standard'") == 0
 
 
@@ -85,7 +85,7 @@ async def t_downgrade_refuses_while_ug_data_exists_and_drops_it_only_with_the_ov
     r = alembic("downgrade", R75)
     text = r.stdout + r.stderr
     assert r.returncode != 0 and "Refusing to downgrade" in text and "professional-year assignment" in text and OVERRIDE in text, text[-600:]
-    assert await rev() == R80 and await has("ams_ug_year_assignments"), "a refused downgrade changes nothing"
+    assert await rev() == H.alembic_head() and await has("ams_ug_year_assignments"), "a refused downgrade changes nothing"
     assert await H.scalar("select count(*) from ams_ug_year_assignments where student_id = :s", s=uid) == 1
     r = alembic("downgrade", R75, **{OVERRIDE: "1"})
     assert r.returncode == 0, (r.stdout + r.stderr)[-800:]
@@ -94,7 +94,7 @@ async def t_downgrade_refuses_while_ug_data_exists_and_drops_it_only_with_the_ov
     r = alembic("upgrade", "head")
     assert r.returncode == 0, (r.stdout + r.stderr)[-800:]
     await H.engine.dispose()
-    assert await rev() == R80
+    assert await rev() == H.alembic_head()
 
 
 async def t_0080_backfills_existing_ug_rows_and_its_downgrade_is_protected():
@@ -136,7 +136,7 @@ async def t_0080_backfills_existing_ug_rows_and_its_downgrade_is_protected():
     r = alembic("upgrade", "head")
     assert r.returncode == 0, (r.stdout + r.stderr)[-800:]
     await H.engine.dispose()
-    assert await rev() == R80 and await has_col("ams_grade_entry_marks", "carried_from_entry_id")
+    assert await rev() == H.alembic_head() and await has_col("ams_grade_entry_marks", "carried_from_entry_id")
     rows = {x[0]: tuple(x[1:]) for x in (await H.sql("select entry_id, status, percent, grade_point from ams_ug_entry_outcomes")).all()}
     assert rows[ent["a"]] == ("pass", D("86.67"), D("8.667")) and rows[ent["b"]] == ("F", D("40.00"), D("0")), rows               # a failed course never keeps a positive grade point
     line = (await H.sql("select status, percent, grade_point, credits, credit_points, attempt_kind, attempt_no, calendar_id from ams_ug_year_result_courses")).one()
@@ -149,7 +149,7 @@ async def t_0080_backfills_existing_ug_rows_and_its_downgrade_is_protected():
     r = alembic("downgrade", R79)
     text = r.stdout + r.stderr
     assert r.returncode != 0 and "Refusing to downgrade 0080_ug_academic_rules" in text and OVERRIDE in text, text[-600:]
-    assert await rev() == R80 and await has_col("ams_ug_entry_outcomes", "status"), "a refused downgrade changes nothing"
+    assert await rev() == H.alembic_head() and await has_col("ams_ug_entry_outcomes", "status"), "a refused downgrade changes nothing"
     r = alembic("downgrade", R79, **{OVERRIDE: "1"})
     assert r.returncode == 0, (r.stdout + r.stderr)[-800:]
     await H.engine.dispose()
@@ -157,7 +157,54 @@ async def t_0080_backfills_existing_ug_rows_and_its_downgrade_is_protected():
     r = alembic("upgrade", "head")
     assert r.returncode == 0, (r.stdout + r.stderr)[-800:]
     await H.engine.dispose()
-    assert await rev() == R80
+    assert await rev() == H.alembic_head()
+
+
+R82 = "0082_eval_appointment_no"
+EXPANSION_TABLES = ("ams_ug_moderation_committees", "ams_ug_moderation_members", "ams_ug_moderation_proposals", "ams_ug_repeat_overrides", "ams_ug_internship_batches",
+                    "ams_ug_internship_records", "ams_ug_internship_record_versions", "ams_ug_final_results")
+
+
+async def labels() -> list:
+    return list((await H.sql("select e.enumlabel from pg_enum e join pg_type t on t.oid = e.enumtypid where t.typname = 'ams_user_role' order by e.enumsortorder")).scalars().all())
+
+
+async def t_0083_to_0086_schema_and_protected_downgrades():
+    """UG expansion 0083-0086 at head; the downgrade is refused - as one transaction, nothing changed - while UG S / US data (0086) or a Dean / VCC Director holder (0083)
+    exists; without them it is clean and the upgrade restores everything."""
+    assert await rev() == H.alembic_head() == "0086_ug_noncredit_ncc_internship"
+    for t in EXPANSION_TABLES:
+        assert await has(t), t
+    assert await has_col("ams_courses", "is_ncc") and await has_col("ams_ug_year_result_courses", "ncc") and await has_col("ams_ug_year_result_courses", "grace_theory")
+    assert (await labels())[-2:] == ["DEAN", "VCC_DIRECTOR"]
+    entry_id = await H.scalar("select entry_id from ams_ug_entry_outcomes limit 1")
+    assert entry_id, "needs the UG outcome row left by the 0080 test"
+    old = await H.scalar("select status from ams_ug_entry_outcomes where entry_id = :e", e=entry_id)
+    await H.sql("update ams_ug_entry_outcomes set status = 'S' where entry_id = :e", e=entry_id)
+    await H.engine.dispose()
+    r = alembic("downgrade", R82)
+    text = r.stdout + r.stderr
+    assert r.returncode != 0 and "S / US outcome" in text, text[-600:]
+    assert await rev() == H.alembic_head() and await has("ams_ug_internship_batches"), "a refused downgrade changes nothing"
+    await H.sql("update ams_ug_entry_outcomes set status = :s where entry_id = :e", s=old, e=entry_id)
+    dean = await H.mk_user("mg_ug_dean")
+    await H.sql("insert into ams_user_role_assignments (id, user_id, role, assigned_at) values (gen_random_uuid(), :u, 'DEAN', now())", u=dean)
+    await H.engine.dispose()
+    r = alembic("downgrade", R82)
+    text = r.stdout + r.stderr
+    assert r.returncode != 0 and "Refusing to downgrade" in text and "DEAN" in text, text[-600:]
+    await H.engine.dispose()
+    assert await rev() == H.alembic_head() and all([await has(t) for t in EXPANSION_TABLES]) and "DEAN" in await labels(), "0084-0086 were rolled back with the refused 0083"
+    await H.sql("delete from ams_user_role_assignments where user_id = :u", u=dean)
+    await H.engine.dispose()
+    r = alembic("downgrade", R82)
+    assert r.returncode == 0, (r.stdout + r.stderr)[-800:]
+    await H.engine.dispose()
+    assert await rev() == R82 and not any([await has(t) for t in EXPANSION_TABLES]) and not await has_col("ams_courses", "is_ncc") and "DEAN" not in await labels()
+    r = alembic("upgrade", "head")
+    assert r.returncode == 0, (r.stdout + r.stderr)[-800:]
+    await H.engine.dispose()
+    assert await rev() == H.alembic_head() and all([await has(t) for t in EXPANSION_TABLES]) and (await labels())[-2:] == ["DEAN", "VCC_DIRECTOR"]
 
 
 TESTS = [
@@ -165,6 +212,7 @@ TESTS = [
     ("downgrade / upgrade cycle without UG data is clean and leaves PG/PhD and SAP data alone", t_clean_downgrade_and_upgrade_cycle_leaves_existing_data_alone),
     ("downgrade is refused (nothing changed) while UG data exists; the documented override drops it", t_downgrade_refuses_while_ug_data_exists_and_drops_it_only_with_the_override),
     ("0080: existing UG rows are backfilled (status, percent, grade point, credits, GPA); its downgrade is refused over P / AB data and drops it only with the override", t_0080_backfills_existing_ug_rows_and_its_downgrade_is_protected),
+    ("0083-0086 (UG expansion): head schema; downgrade refused as a whole over S / US data or a Dean holder; clean round trip otherwise", t_0083_to_0086_schema_and_protected_downgrades),
 ]
 
 if __name__ == "__main__":

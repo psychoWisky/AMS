@@ -1,6 +1,7 @@
 """UG workflow helpers: professional-year assignment, automatic enrolment, peer designation, audit and notifications. UG offerings are recognised ONLY by
 `CourseOffering.professional_year IS NOT NULL`; UG students by `Program.level == 'UG'`. Nothing here touches the PG/PhD semester model or SAP."""
 import uuid
+from types import SimpleNamespace
 from decimal import Decimal
 from datetime import datetime, timezone
 from typing import Optional
@@ -13,13 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core import ug_calc, ug_rules
+from app.core.config import settings
 from app.core.dependencies import student_user_clause
 from app.models.academic import AcademicCalendar
 from app.models.audit import AuditLog, Notification
-from app.models.course import CourseOffering, OfferingFaculty
+from app.models.course import Course, CourseOffering, OfferingFaculty
 from app.models.enrollment import StudentEnrollment
 from app.models.grading import GradeEntry, GradeSheet
-from app.models.ug import UgEntryOutcome, UgYearAssignment
+from app.models.ug import UgEntryOutcome, UgModerationProposal, UgRepeatOverride, UgYearAssignment, UgYearResult, UgYearResultVersion
 from app.models.user import Program, User
 
 UG_SESSION_TYPE = "ug"     # `Semester.sem_type` of the per-calendar UG session container row (never a PG/PhD semester)
@@ -28,6 +30,15 @@ UG_SELF_REGISTRATION_MESSAGE = "UG courses are allocated to your professional ye
 
 def is_ug_offering(offering) -> bool:
     return bool(offering is not None and offering.professional_year is not None)
+
+
+async def result_publications(db: AsyncSession, *conditions) -> list:
+    """[(result_id, published_at)] for every publication of the UG year results matching `conditions`: the current row and every kept version (a recompile
+    resets the row to `compiled`, so earlier publications survive only in `ams_ug_year_result_versions`). Used by the mandatory-moderation transition rules."""
+    cur = select(UgYearResult.id, UgYearResult.published_at).where(*conditions, UgYearResult.published_at.isnot(None))
+    old = (select(UgYearResultVersion.result_id, UgYearResultVersion.published_at).join(UgYearResult, UgYearResult.id == UgYearResultVersion.result_id)
+           .where(*conditions, UgYearResultVersion.published_at.isnot(None)))
+    return [tuple(r) for r in (await db.execute(cur)).all()] + [tuple(r) for r in (await db.execute(old)).all()]
 
 
 def audit(db: AsyncSession, user: Optional[User], action: str, entity_type: str, entity_id, new_value: dict, old_value: Optional[dict] = None) -> None:
@@ -101,7 +112,11 @@ async def eligible_ids(db: AsyncSession, offering: CourseOffering, candidate_ids
     (the P courses; every course for a whole-year repeat)."""
     ids = candidate_ids if candidate_ids is not None else list((await db.execute(_eligible_students(offering))).scalars().all())
     scope = await prior_scope(db, ids, offering.professional_year, await _calendar_key(db, offering.calendar_id))
-    return [i for i in ids if scope[i] == "all" or offering.course_id in scope[i]]
+    out = [i for i in ids if scope[i] == "all" or offering.course_id in scope[i]]
+    if settings.UG_REPEAT_LIMITS_ENFORCED and out:      # a student whose whole-year repeat limit is exhausted is never auto-placed into the repeat
+        blocked = await repeat_blocked_many(db, out, offering.professional_year)
+        out = [i for i in out if i not in blocked]
+    return out
 
 
 async def sync_offering(db: AsyncSession, offering: CourseOffering, actor_id: Optional[UUID]) -> dict:
@@ -137,18 +152,138 @@ async def load_attempts(db: AsyncSession, student_ids: list, year: int) -> dict:
     if not student_ids:
         return {}
     rows = (await db.execute(
-        select(GradeEntry, GradeSheet, UgEntryOutcome, CourseOffering, AcademicCalendar)
+        select(GradeEntry, GradeSheet, UgEntryOutcome, CourseOffering, AcademicCalendar, Course.credit_type, Course.is_ncc)
         .join(GradeSheet, GradeSheet.id == GradeEntry.sheet_id).join(UgEntryOutcome, UgEntryOutcome.entry_id == GradeEntry.id)
         .join(CourseOffering, CourseOffering.id == GradeSheet.offering_id).join(AcademicCalendar, AcademicCalendar.id == CourseOffering.calendar_id)
+        .join(Course, Course.id == CourseOffering.course_id)
         .where(GradeSheet.scheme == "ug", GradeSheet.status == "approved", GradeEntry.student_id.in_(student_ids), CourseOffering.professional_year == year)
         .options(selectinload(GradeEntry.marks), selectinload(GradeSheet.components))
         .order_by(GradeSheet.finalized_at.asc()))).all()
     out: dict = {}
-    for e, sheet, o, off, cal in rows:
+    for e, sheet, o, off, cal, credit_type, is_ncc in rows:
+        su = is_su_sheet(sheet)
         out.setdefault(e.student_id, []).append({
             "cal": (cal.start_date, str(cal.id)), "calendar_id": cal.id, "finalized": (sheet.finalized_at, str(sheet.id)), "course_id": off.course_id, "offering_id": off.id,
-            "sheet_type": sheet.gradesheet_type, "status": o.status, "entry": e, "sheet": sheet, "outcome": o})
+            "sheet_type": sheet.gradesheet_type, "status": o.status, "entry": e, "sheet": sheet, "outcome": o,
+            "non_credit": su, "ncc": bool(su and is_ncc), "grace": None})
+    await _apply_moderation(db, out)
     return out
+
+
+# ── Moderation grace overlay (the ONE place grace reaches a result) ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+async def approved_grace(db: AsyncSession, offering_ids) -> dict:
+    """offering_id -> the APPROVED (grace-bearing) moderation proposal of that offering."""
+    ids = list(offering_ids)
+    if not ids:
+        return {}
+    rows = (await db.execute(select(UgModerationProposal).where(UgModerationProposal.offering_id.in_(ids), UgModerationProposal.status == "approved",
+                                                                UgModerationProposal.no_grace == False))).scalars().all()   # noqa: E712
+    return {p.offering_id: p for p in rows}
+
+
+def graced_outcome(sheet, entry, proposal) -> Optional[dict]:
+    """The outcome of an ORIGINAL (New) marks-based attempt with the approved grace applied BEFORE the pass decision (capped at the component maximum), or None when
+    the attempt gets no grace: a non-credit (S / US) sheet, a Revised / Make-up sheet, an absent student, a P student, or an undecided entry. Pure: the stored marks
+    and the stored outcome are never read for writing, so applying it any number of times gives the same result."""
+    if sheet.gradesheet_type != "new" or is_su_sheet(sheet) or entry.is_absent:
+        return None
+    grace = {"theory": None, "practical": None}
+    grace[proposal.component] = proposal.marks
+    out = compute_entry(sheet, entry, grace)
+    if out["status"] in ("pending", "P", "AB") or out["total_100"] is None:
+        return None
+    return out
+
+
+async def _apply_moderation(db: AsyncSession, by_student: dict) -> None:
+    props = await approved_grace(db, {a["offering_id"] for lst in by_student.values() for a in lst if a["sheet_type"] == "new" and not a["non_credit"]})
+    if not props:
+        return
+    for lst in by_student.values():
+        for a in lst:
+            p = props.get(a["offering_id"])
+            out = graced_outcome(a["sheet"], a["entry"], p) if p and not a["non_credit"] else None
+            if out is None:
+                continue
+            vals = outcome_values(out)
+            a["outcome"] = SimpleNamespace(entry_id=a["entry"].id, **vals)
+            a["status"] = vals["status"]
+            a["grace"] = {"theory": out["grace_theory_applied"], "practical": out["grace_practical_applied"], "proposal_id": p.id}
+
+
+# ── Whole-year repeat limits ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+async def year_states(db: AsyncSession, student_ids: list) -> dict:
+    """student_id -> {professional year -> evaluate_year state} for years 1-4 (only from approved gradesheets: the single source of truth for repeat counting)."""
+    out = {sid: {} for sid in student_ids}
+    for y in ug_rules_years():
+        att = await load_attempts(db, student_ids, y)
+        for sid in student_ids:
+            out[sid][y] = ug_rules.evaluate_year(y, att.get(sid, []))
+    return out
+
+
+def ug_rules_years():
+    return (1, 2, 3, 4)
+
+
+async def override_allowance(db: AsyncSession, student_ids: list) -> dict:
+    """student_id -> {"year": {y: extra}, "lifecycle": extra, "rows": [...]} from the ACTIVE (not revoked) Super Admin overrides."""
+    out = {sid: {"year": {}, "lifecycle": 0, "rows": []} for sid in student_ids}
+    if not student_ids:
+        return out
+    for o in (await db.execute(select(UgRepeatOverride).where(UgRepeatOverride.student_id.in_(student_ids)).order_by(UgRepeatOverride.authorised_at))).scalars().all():
+        out[o.student_id]["rows"].append(o)
+        if o.revoked_at is None:
+            if o.scope == "year":
+                out[o.student_id]["year"][o.professional_year] = out[o.student_id]["year"].get(o.professional_year, 0) + o.additional_repeats
+            else:
+                out[o.student_id]["lifecycle"] += o.additional_repeats
+    return out
+
+
+async def repeat_status(db: AsyncSession, student_ids: list) -> dict:
+    """student_id -> {"usage", "allowance", "blocked": {year: reason}} (blocked computed whether or not enforcement is switched on, for reporting)."""
+    states, allow = await year_states(db, student_ids), await override_allowance(db, student_ids)
+    out = {}
+    for sid in student_ids:
+        usage = ug_rules.repeat_usage(states[sid])
+        blocked = {}
+        for y in ug_rules_years():
+            why = ug_rules.repeat_blocked(usage, y, settings.UG_YEAR_REPEAT_LIMIT, settings.UG_LIFECYCLE_REPEAT_LIMIT, allow[sid]["year"].get(y, 0), allow[sid]["lifecycle"])
+            if why:
+                blocked[y] = why
+        out[sid] = {"usage": usage, "allowance": allow[sid], "blocked": blocked, "states": states[sid]}
+    return out
+
+
+async def repeat_blocked_many(db: AsyncSession, student_ids: list, year: int) -> dict:
+    """student_id -> reason, for the students who may NOT be placed to repeat professional year `year` (only when the limits are enforced)."""
+    if not settings.UG_REPEAT_LIMITS_ENFORCED or not student_ids:
+        return {}
+    st = await repeat_status(db, list(student_ids))
+    return {sid: v["blocked"][year] for sid, v in st.items() if year in v["blocked"]}
+
+
+# ── UG completion (internship eligibility) ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+async def academic_complete(db: AsyncSession, student_id: UUID) -> tuple:
+    """(complete, reasons): every professional year 1-4 passed with NOTHING owed - no P, F / supplementary, AB / make-up, ordinary non-credit US and no outstanding NCC -
+    and the 4th Professional result published as passed. Internship eligibility is exactly this gate."""
+    reasons = []
+    states = (await year_states(db, [student_id]))[student_id]
+    for y, st in states.items():
+        if st["outcome"] != "pass":
+            reasons.append(f"{y}: {'not yet completed' if st['outcome'] == 'none' else st['outcome'].replace('_', ' ')}")
+        ncc = ug_rules.ncc_outstanding(st)
+        if ncc:
+            reasons.append(f"{y}: NCC outstanding")
+    published4 = (await db.execute(select(func.count()).select_from(UgYearResult).where(UgYearResult.student_id == student_id, UgYearResult.professional_year == 4,
+                                                                                       UgYearResult.status == "published", UgYearResult.outcome == "pass"))).scalar_one()
+    if not published4:
+        reasons.append("4: no published passing result")
+    return (not reasons, reasons)
 
 
 def repeat_plan(held: dict, requested: Optional[list]) -> tuple:
@@ -203,9 +338,23 @@ def absent_kind(entry) -> Optional[str]:
     return "authorized" if entry.grade_letter == "AB" else "unauthorized"
 
 
-def compute_entry(sheet, entry) -> dict:
-    """The converted figures (when the marks exist) plus `status` / `grade_point` / `percent` of the entry as it stands (`pending` until it can be decided)."""
-    out = ug_calc.compute_course(entry_marks(sheet, entry), practical_maxima(sheet), sheet.practical_pass_marks)
+def is_su_sheet(sheet) -> bool:
+    """A UG NON-CREDIT gradesheet: graded S / US by the teacher, no components and no marks (a UG marks sheet always has its seven components)."""
+    return sheet.scheme == "ug" and not sheet.components
+
+
+_NO_FIGURES = dict(internal_20=None, practical_40=None, theory_papers_40=None, theory_60=None, total_100=None, percent=None, grade_point=None, practical_pass=None,
+                   theory_pass=None, course_pass=None, internal_complete=False, practical_complete=False, theory_papers_complete=False,
+                   grace_theory_applied=None, grace_practical_applied=None)
+
+
+def compute_entry(sheet, entry, grace: Optional[dict] = None) -> dict:
+    """The converted figures (when the marks exist) plus `status` / `grade_point` / `percent` of the entry as it stands (`pending` until it can be decided). `grace`
+    ({"theory": marks, "practical": marks}) is the approved moderation grace - only `graced_outcome` passes it."""
+    if is_su_sheet(sheet):
+        return {**_NO_FIGURES, "status": entry.grade_letter if entry.grade_letter in ug_calc.SU_STATUSES else "pending"}
+    out = ug_calc.compute_course(entry_marks(sheet, entry), practical_maxima(sheet), sheet.practical_pass_marks,
+                                 (grace or {}).get("theory"), (grace or {}).get("practical"))
     out["status"] = ug_calc.entry_status(entry.attendance_percent, entry.is_absent, absent_kind(entry), out["course_pass"])
     if out["status"] in ("P", "AB") or entry.is_absent:       # a student below the attendance bar, or absent, has no marks to convert (whatever was typed is ignored)
         out.update(internal_20=None, practical_40=None, theory_papers_40=None, theory_60=None, total_100=None, percent=None, grade_point=None, practical_pass=None, theory_pass=None, course_pass=None)
@@ -214,6 +363,8 @@ def compute_entry(sheet, entry) -> dict:
 
 def teacher_complete(sheet, entry) -> bool:
     """What the TEACHER must enter: the attendance, and - unless the student is below the attendance bar (P) or absent - the 3 internal tests and 2 practicals."""
+    if is_su_sheet(sheet):
+        return entry.grade_letter in ug_calc.SU_STATUSES
     if entry.attendance_percent is None or ug_calc.p_absence_conflict(entry.attendance_percent, entry.is_absent):      # P-and-absent: pending AVFU, never complete
         return False
     out = compute_entry(sheet, entry)
@@ -221,7 +372,9 @@ def teacher_complete(sheet, entry) -> bool:
 
 
 def needs_theory(sheet, entry) -> bool:
-    """The CoE enters the theory papers only for a student who sat the course (not P, not absent)."""
+    """The CoE enters the theory papers only for a student who sat the course (not P, not absent) of a marks-based course."""
+    if is_su_sheet(sheet):
+        return False
     return compute_entry(sheet, entry)["status"] not in ("P", "AB") and not entry.is_absent
 
 

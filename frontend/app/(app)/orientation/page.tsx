@@ -9,7 +9,7 @@ import {
   ClipboardCheck, Plus, X, Check, Ban, KeyRound, RotateCw, Upload, Download,
 } from "lucide-react";
 
-interface Program { id: string; name: string; code: string; }
+interface Program { id: string; name: string; code: string; level?: string | null; }
 interface DepartmentOpt { id: string; name: string; code: string; }
 interface CollegeOpt { id: string; name: string; code: string; }
 interface CalendarOpt { id: string; name: string; academic_year: string; status: string; start_date: string; end_date: string; }
@@ -86,6 +86,8 @@ export default function OrientationPage() {
     queryKey: ["ams-programs"],
     queryFn: async () => (await api.get("/departments/programs")).data,
   });
+  // UG: the department is OPTIONAL (a UG candidate belongs to a college, which stays mandatory); PG/PhD: still required. The backend enforces both.
+  const isUgProgramme = programs.find((p) => p.id === form.program_id)?.level === "UG";
 
   // College (this task's confirmed requirement) — reuses the existing
   // ams_colleges master-data endpoint, not a new concept.
@@ -160,7 +162,7 @@ export default function OrientationPage() {
         first_name: form.first_name, middle_name: form.middle_name || null, last_name: form.last_name,
         personal_email: form.personal_email, mobile: form.mobile, avfu_email: form.avfu_email,
         academic_year: form.academic_year, college_id: form.college_id,
-        program_id: form.program_id, department_id: form.department_id,
+        program_id: form.program_id, department_id: form.department_id || null,
         // The string label stays the contract; the selected calendar's id is sent
         // alongside it (omitted for a legacy candidate, never guessed by label).
         ...(form.academic_calendar_id ? { academic_calendar_id: form.academic_calendar_id } : {}),
@@ -505,11 +507,11 @@ export default function OrientationPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-1">Department *</label>
+                <label className="block text-sm font-semibold text-gray-700 mb-1">Department{isUgProgramme ? " (optional for UG)" : " *"}</label>
                 <select value={form.department_id} onChange={(e) => setForm((f) => ({ ...f, department_id: e.target.value }))}
                   disabled={!form.program_id}
                   className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E] disabled:bg-gray-50">
-                  <option value="">{form.program_id ? "Select…" : "Select a Programme first"}</option>
+                  <option value="">{!form.program_id ? "Select a Programme first" : isUgProgramme ? "None (a UG candidate belongs to a college)" : "Select…"}</option>
                   {modalDepartments.map((d) => <option key={d.id} value={d.id}>{d.name} ({d.code})</option>)}
                 </select>
                 {form.program_id && modalDepartments.length === 0 && (
@@ -519,7 +521,7 @@ export default function OrientationPage() {
             </div>
             <button
               onClick={() => saveCandidate.mutate()}
-              disabled={saveCandidate.isPending || !calendarsReady || !form.first_name || !form.last_name || !form.personal_email || !form.mobile || !form.avfu_email || !form.academic_year || !form.college_id || !form.program_id || !form.department_id}
+              disabled={saveCandidate.isPending || !calendarsReady || !form.first_name || !form.last_name || !form.personal_email || !form.mobile || !form.avfu_email || !form.academic_year || !form.college_id || !form.program_id || (!isUgProgramme && !form.department_id)}
               className="w-full mt-5 py-2.5 bg-[#0D6E6E] text-white rounded-xl text-base font-bold hover:bg-[#178F8F] disabled:opacity-50">
               {saveCandidate.isPending ? "Saving…" : editing ? "Save Changes" : "Add Candidate"}
             </button>

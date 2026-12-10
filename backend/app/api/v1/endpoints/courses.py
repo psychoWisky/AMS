@@ -47,7 +47,7 @@ from app.models.enrollment import StudentEnrollment
 # resolver (app/core/student_scope.py), re-exported under this file's
 # existing private name so every call site below is unchanged.
 from app.core import ug as ug_core
-from app.core.student_scope import course_open_to_student_level, resolve_student_scope as _resolve_student_scope
+from app.core.student_scope import course_open_to_student_level, resolve_student_scope as _resolve_student_scope, ug_student_program
 # Research Course Assignment Strategy task — the two allowed
 # `CourseOffering.research_assignment_type` values, single source of truth
 # shared with enrollment.py/external_examiner.py (never duplicated).
@@ -70,6 +70,7 @@ class CourseIn(BaseModel):
     program_level: str    # required: a UG course follows the year-wise UG workflow, so the level is never assumed
     category: Optional[str] = None
     credit_type: Optional[str] = None
+    is_ncc: bool = False     # UG only: NCC (graded S / US; offered in professional years 1-3; its US never blocks progression - see app.core.ug_rules)
     description: Optional[str] = None
     status: str = "active"
 
@@ -107,6 +108,8 @@ class CourseIn(BaseModel):
             raise ValueError(f"category must be one of: {', '.join(CATEGORY_VALUES)}")
         if self.credit_type is not None and self.credit_type not in CREDIT_TYPE_VALUES:
             raise ValueError(f"credit_type must be one of: {', '.join(CREDIT_TYPE_VALUES)}")
+        if self.is_ncc and (self.program_level != "UG" or self.credit_type != "non_credit"):
+            raise ValueError("NCC applies only to a UG non-credit course.")
         return self
     course_type: str = "theory"
 
@@ -117,6 +120,7 @@ class CourseOut(BaseModel):
     credit_theory: int; credit_practical: int
     course_type: str; category: Optional[str]; credit_type: Optional[str]
     program_level: str; status: str
+    is_ncc: bool = False
     credit_structure: str
     is_research: bool = False; is_compulsory: bool = False
     model_config = {"from_attributes": True}
@@ -130,7 +134,7 @@ class CourseOut(BaseModel):
             college_name=c.department.stream if c.department else None,
             credit_theory=c.credit_theory, credit_practical=c.credit_practical,
             course_type=c.course_type, category=c.category, credit_type=c.credit_type,
-            program_level=c.program_level, status=c.status,
+            program_level=c.program_level, status=c.status, is_ncc=bool(c.is_ncc),
             credit_structure=c.credit_structure,
             is_research=c.category == "research", is_compulsory=c.category == "compulsory",
         )
@@ -414,7 +418,9 @@ async def list_courses(
     # used in list_all_offerings/GET /auth/users. Previously HOD had NO scoping
     # at all here (only STUDENT did), so any HOD saw the full cross-department
     # catalog by default — closed this gap.
-    if user.active_role == UserRole.STUDENT:
+    if user.active_role == UserRole.STUDENT and (ug_prog := await ug_student_program(user, db)):
+        q = q.where(Course.id.in_(select(CourseOffering.course_id).where(CourseOffering.ug_program_id == ug_prog.id)))    # UG (college-based): the programme's UG courses
+    elif user.active_role == UserRole.STUDENT:
         scope = await _resolve_student_scope(user, db)
         if not scope:
             return []
@@ -493,7 +499,10 @@ async def get_course(course_id: UUID, db: AsyncSession = Depends(get_db), user: 
     result = await db.execute(select(Course).options(selectinload(Course.department)).where(Course.id == course_id))
     c = result.scalar_one_or_none()
     if not c: raise HTTPException(404, "Course not found.")
-    if user.active_role == UserRole.STUDENT:
+    if user.active_role == UserRole.STUDENT and (ug_prog := await ug_student_program(user, db)):
+        if not (await db.execute(select(CourseOffering.id).where(CourseOffering.course_id == c.id, CourseOffering.ug_program_id == ug_prog.id).limit(1))).scalar_one_or_none():
+            raise HTTPException(404, "Course not found.")
+    elif user.active_role == UserRole.STUDENT:
         scope = await _resolve_student_scope(user, db)
         visible = False
         if scope:
@@ -1219,12 +1228,20 @@ async def list_all_offerings(
         # a student is allowed to enroll in (see enrollment.py's `enroll`/
         # `register_courses`, which independently re-check eligibility
         # server-side and never trust this list).
-        scope = await _resolve_student_scope(user, db)
-        if not scope:
-            return []
-        q = q.where(CourseOffering.status == "published")
-        if department_id:
-            q = q.where(CourseOffering.department_id == department_id)
+        # UG: the student's own programme's published UG offerings, whoever teaches them. The programme (college-based) is authoritative for EVERY UG student;
+        # a historical department value on a UG student is kept in the data but never decides course visibility. PG/PhD: the unchanged department scope below.
+        if ug_prog := await ug_student_program(user, db):
+            scope = {"level": "UG", "department_id": None}
+            q = q.where(CourseOffering.status == "published", CourseOffering.ug_program_id == ug_prog.id)
+            if department_id:
+                q = q.where(CourseOffering.department_id == department_id)
+        else:
+            scope = await _resolve_student_scope(user, db)
+            if not scope:
+                return []
+            q = q.where(CourseOffering.status == "published")
+            if department_id:
+                q = q.where(CourseOffering.department_id == department_id)
     elif mine:
         # "My courses" — scoping mirrors _authorize_offering_management's role priority
         # (enrollment.py) applied as a list filter instead of a single-offering guard.
@@ -1379,6 +1396,8 @@ async def _resolve_ug_offering_target(body: "OfferingIn", course: Course, db: As
         raise HTTPException(400, "A UG course is offered for a UG programme and a professional year (1st-4th Professional).")
     if body.professional_year not in (1, 2, 3, 4):
         raise HTTPException(400, "Professional year must be 1, 2, 3 or 4.")
+    if course.is_ncc and body.professional_year == 4:
+        raise HTTPException(400, "NCC is offered in the 1st, 2nd and 3rd Professional years only (outstanding NCC is cleared through a Revised gradesheet of the original offering).")
     program = await db.get(Program, body.ug_program_id)
     if not program or program.level != "UG" or not program.is_active:
         raise HTTPException(400, "The selected programme is not an active UG programme.")
@@ -1412,6 +1431,8 @@ async def create_offering(
     else:
         if body.professional_year is not None or body.ug_program_id is not None:
             raise HTTPException(400, "Professional year and UG programme apply only to a UG course.")
+        if course.is_ncc:
+            raise HTTPException(400, "NCC is a UG course and cannot be offered to a PG/PhD programme.")
         sem = await db.get(Semester, body.semester_id) if body.semester_id else None
         if sem is None or sem.sem_type == ug_core.UG_SESSION_TYPE:
             raise HTTPException(400, "A valid semester is required.")
@@ -1478,7 +1499,10 @@ async def get_offering(offering_id: UUID, db: AsyncSession = Depends(get_db), us
     # BUSINESS_LOGIC.md Section P (department-isolation audit) — a student
     # guessing/typing a foreign-department offering ID gets the same 404 as a
     # nonexistent one, never a 403 that would confirm the ID is valid.
-    if user.active_role == UserRole.STUDENT:
+    if user.active_role == UserRole.STUDENT and (ug_prog := await ug_student_program(user, db)):
+        if o.ug_program_id != ug_prog.id:      # UG: an offering of the student's own UG programme (UG students have no department)
+            raise HTTPException(404, "Course offering not found.")
+    elif user.active_role == UserRole.STUDENT:
         scope = await _resolve_student_scope(user, db)
         if not scope or o.department_id != scope["department_id"]:
             raise HTTPException(404, "Offering not found.")

@@ -1,3 +1,4 @@
+from decimal import Decimal
 from typing import Optional
 
 from pydantic import field_validator
@@ -59,6 +60,14 @@ class Settings(BaseSettings):
     UG_WITHHELD_SHOW_STATUS: bool = True        # a published, withheld result is shown to the student as "Withheld"
     UG_WITHHELD_SHOW_COURSES: bool = False      # course-wise results of a withheld professional-year result
     UG_PASSED_SHOW_COURSES: bool = True         # course-wise results of a passed professional-year result
+    # UG expansion (docs/UG_MODERATION_COLLEGE_INTERNSHIP_IMPLEMENTATION_PLAN.md). Moderation is MANDATORY before a UG professional-year result is published (no switch).
+    UG_MODERATION_GRACE_LIMIT: Decimal = Decimal("3")   # cumulative grace marks per professional-year batch; copied onto each committee when it is created
+    UG_YEAR_REPEAT_LIMIT: Optional[int] = 2             # whole-year repeats of the SAME professional year (None = unlimited)
+    UG_LIFECYCLE_REPEAT_LIMIT: Optional[int] = 4        # whole-year repeat events over the UG lifecycle (None = unlimited)
+    # Rollout switches, default OFF so deploying the code changes nothing until each is switched on deliberately:
+    UG_REPEAT_LIMITS_ENFORCED: bool = False   # run the repeat-limit impact report (GET /ug/repeat-limits/report) first
+    UG_NONCREDIT_ENABLED: bool = False        # UG non-credit (incl. NCC) courses are graded S / US instead of marks
+    UG_INTERNSHIP_ENABLED: bool = False       # VCC internship batches and the final consolidated result
 
     # SAP Phase 2 (Semester Admission and Payment) — payment gateway selection. EMPTY (the default) means no online gateway is
     # configured: online payment is unavailable, offline payment still works. "simulator" is the local development/test gateway

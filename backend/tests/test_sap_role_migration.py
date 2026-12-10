@@ -38,6 +38,8 @@ ORIGINAL_LABELS = [
     'INCHARGE_ACADEMIC_CELL_PG_FISHERY', 'INCHARGE_ACADEMIC_CELL_UG_FISHERY', 'REGISTRAR', 'HOD', 'FACULTY', 'STUDENT',
     'EXTERNAL_EXAMINER', 'LIBRARIAN', 'CONTROLLER_OF_EXAMINATION',
 ]
+UG_LABELS = ['DEAN', 'VCC_DIRECTOR']       # 0083_ug_roles: appended after SAP_FINANCE, single-holder
+HEAD_LABELS = ORIGINAL_LABELS + ["SAP_ADMIN", "SAP_FINANCE"] + UG_LABELS
 
 # Captured from the live database BEFORE the migration was applied (Checkpoint B pre-state snapshot).
 EXPECTED_SINGLE_HOLDER_DEF = (
@@ -150,7 +152,7 @@ async def t_enum_has_the_14_original_labels_in_order_plus_sap_admin_and_sap_fina
     async with AsyncSessionLocal() as s:
         labels = (await s.execute(text(
             "SELECT e.enumlabel FROM pg_enum e JOIN pg_type t ON t.oid=e.enumtypid WHERE t.typname='ams_user_role' ORDER BY e.enumsortorder"))).scalars().all()
-    assert list(labels) == ORIGINAL_LABELS + ["SAP_ADMIN", "SAP_FINANCE"], list(labels)
+    assert list(labels) == HEAD_LABELS, list(labels)
 
 
 async def t_enum_is_used_by_exactly_the_two_role_columns():
@@ -164,7 +166,7 @@ async def t_enum_is_used_by_exactly_the_two_role_columns():
 async def t_single_holder_index_is_the_pre_migration_capture_plus_sap_finance_and_excludes_sap_admin():
     async with AsyncSessionLocal() as s:
         d = (await s.execute(text("SELECT indexdef FROM pg_indexes WHERE indexname='uq_user_role_assignment_single_holder'"))).scalar_one()
-    assert d == EXPECTED_SINGLE_HOLDER_DEF.replace("'CONTROLLER_OF_EXAMINATION'::ams_user_role]))", "'CONTROLLER_OF_EXAMINATION'::ams_user_role, 'SAP_FINANCE'::ams_user_role]))"), d
+    assert d == EXPECTED_SINGLE_HOLDER_DEF.replace("'CONTROLLER_OF_EXAMINATION'::ams_user_role]))", "'CONTROLLER_OF_EXAMINATION'::ams_user_role, 'SAP_FINANCE'::ams_user_role, 'DEAN'::ams_user_role, 'VCC_DIRECTOR'::ams_user_role]))"), d
     assert "SAP_ADMIN" not in d, "SAP_ADMIN stays multi-holder"
     assert "'SAP_FINANCE'::ams_user_role" in d, "SAP_FINANCE is single-holder"
 
@@ -185,7 +187,7 @@ async def t_role_master_rows_exist_once_and_the_14_others_remain():
     assert tuple(by["SAP_ADMIN"][1:]) == ("SAP Administrator", True, True), by["SAP_ADMIN"]
     for code in ORIGINAL_LABELS:
         assert code in by, f"master row {code} must remain"
-    assert len(rows) == 16, len(rows)
+    assert len(rows) == 18 and all(c in by for c in UG_LABELS), len(rows)      # + DEAN, VCC_DIRECTOR (0083)
 
 
 async def t_refresh_scope_column_and_check_constraint():
@@ -588,7 +590,7 @@ async def t_upgrade_from_the_pre_0061_schema_keeps_existing_sap_admins():
     assert r.returncode == 0, (r.stdout + r.stderr)[-600:]
     await H.engine.dispose()
     assert await _rev() == HEAD
-    assert await _labels() == ORIGINAL_LABELS + ["SAP_ADMIN", "SAP_FINANCE"]
+    assert await _labels() == HEAD_LABELS
     assert await _state(adm) == ("SAP_ADMIN", ["SAP_ADMIN"]), "the SAP administrator survives the Finance role migration"
     async with AsyncSessionLocal() as s:
         assert (await s.execute(text("SELECT count(*) FROM ams_roles WHERE code = 'SAP_FINANCE'"))).scalar_one() == 1
@@ -616,7 +618,7 @@ async def t_a_failed_migration_chain_rolls_back_as_a_whole():
     r = _alembic("upgrade", "head")
     assert r.returncode == 0, (r.stdout + r.stderr)[-600:]
     await H.engine.dispose()
-    assert await _rev() == HEAD and await _labels() == ORIGINAL_LABELS + ["SAP_ADMIN", "SAP_FINANCE"]
+    assert await _rev() == HEAD and await _labels() == HEAD_LABELS
 
 
 async def t_downgrade_is_refused_while_a_finance_holder_exists_and_nothing_changes():
@@ -628,7 +630,7 @@ async def t_downgrade_is_refused_while_a_finance_holder_exists_and_nothing_chang
         text_out = r.stdout + r.stderr
         assert r.returncode != 0 and "Refusing to downgrade" in text_out and "SAP_FINANCE" in text_out, text_out[-500:]
         await H.engine.dispose()
-        assert await _rev() == HEAD and await _labels() == ORIGINAL_LABELS + ["SAP_ADMIN", "SAP_FINANCE"]
+        assert await _rev() == HEAD and await _labels() == HEAD_LABELS
         assert await _state(f) == ("SAP_FINANCE", ["SAP_FINANCE"])
     await _drop_finance_holders()
 

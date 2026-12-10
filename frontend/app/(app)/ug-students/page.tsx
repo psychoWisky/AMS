@@ -5,13 +5,14 @@ import { GraduationCap, Loader2, Search } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/services/api";
 import { UG_YEAR_LABELS } from "@/lib/ug";
-import { UgProgressModal } from "@/components/ui/ug-progress";
+import { UgProgressModal, UgRepeatReportModal } from "@/components/ui/ug-progress";
+import { useRole } from "@/stores/auth.store";
 
 // UG Professional Year: an administrator explicitly assigns each UG student's current professional year (1st–4th; the 4th includes the
 // additional six months). Assigning a year auto-enrols the student into the published UG offerings of that year (idempotent, never removes).
 
 interface Programme { id: string; name: string }
-interface UgStudent { id: string; name: string; roll: string | null; email: string | null; program_id: string | null; program: string | null; is_active: boolean; professional_year: number | null; professional_year_label: string | null }
+interface UgStudent { id: string; name: string; roll: string | null; email: string | null; program_id: string | null; program: string | null; is_active: boolean; college_id?: string | null; college?: string | null; professional_year: number | null; professional_year_label: string | null }
 interface BulkResult { assigned: { student_id: string; professional_year: number; previous: number | null; enrolled_now: number }[]; errors: { student_id: string; detail: string }[] }
 
 const YEARS = [1, 2, 3, 4];
@@ -27,12 +28,19 @@ export default function UgStudentsPage() {
   const [remark, setRemark] = useState("");
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [progressFor, setProgressFor] = useState<UgStudent | null>(null);
+  const [collegeId, setCollegeId] = useState("");   // UG students belong to a COLLEGE (not a department)
+  const [showRepeats, setShowRepeats] = useState(false);
+  const role = useRole();
 
   const { data: programmes = [] } = useQuery<Programme[]>({ queryKey: ["ug-programmes"], queryFn: async () => (await api.get("/ug/programmes")).data });
   const { data: students = [], isLoading, isError } = useQuery<UgStudent[]>({
-    queryKey: ["ug-students", programId],
-    queryFn: async () => (await api.get("/ug/students", { params: programId ? { program_id: programId } : {} })).data,
+    queryKey: ["ug-students", programId, collegeId],
+    queryFn: async () => (await api.get("/ug/students", { params: { ...(programId ? { program_id: programId } : {}), ...(collegeId ? { college_id: collegeId } : {}) } })).data,
   });
+  // College options: the colleges of the UG students in scope (kept while a college filter is applied, so the choice never disappears).
+  const [knownColleges, setKnownColleges] = useState<Record<string, string>>({});
+  const missing = students.filter((s) => s.college_id && s.college && !knownColleges[s.college_id]);
+  if (missing.length) setKnownColleges((k) => ({ ...k, ...Object.fromEntries(missing.map((s) => [s.college_id!, s.college!])) }));
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -86,6 +94,10 @@ export default function UgStudentsPage() {
           <option value="">All programmes</option>
           {programmes.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
+        <select value={collegeId} onChange={(e) => { setCollegeId(e.target.value); setSelected(new Set()); }} className={sel} aria-label="College">
+          <option value="">All colleges</option>
+          {Object.entries(knownColleges).sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>
         <select value={yearFilter} onChange={(e) => setYearFilter(e.target.value)} className={sel} aria-label="Professional year">
           <option value="">All years</option>
           <option value="none">Unassigned</option>
@@ -95,6 +107,7 @@ export default function UgStudentsPage() {
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Name, roll number or e-mail" className={`${sel} pl-9 w-72`} />
         </div>
+        {role === "super_admin" && <button onClick={() => setShowRepeats(true)} className="ml-auto px-4 py-2.5 border border-[#0D6E6E] text-[#0D6E6E] font-semibold rounded-xl hover:bg-[#E6F4F4]">Whole-year repeat report</button>}
       </div>
 
       <div className="flex flex-wrap gap-3 mb-4 items-center bg-gray-50 border border-gray-200 rounded-2xl p-3">
@@ -116,7 +129,7 @@ export default function UgStudentsPage() {
             <table className="w-full text-sm">
               <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10"><tr>
                 <th className={th}><input type="checkbox" checked={allSelected} onChange={toggleAll} aria-label="Select all" /></th>
-                {["Student", "Roll No", "Programme", "Professional year", "Change", "Progress"].map((h) => <th key={h} className={th}>{h}</th>)}
+                {["Student", "Roll No", "College", "Programme", "Professional year", "Change", "Progress"].map((h) => <th key={h} className={th}>{h}</th>)}
               </tr></thead>
               <tbody>
                 {rows.map((s, i) => (
@@ -124,6 +137,7 @@ export default function UgStudentsPage() {
                     <td className="px-4 py-3"><input type="checkbox" checked={selected.has(s.id)} onChange={() => toggle(s.id)} aria-label={`Select ${s.name}`} /></td>
                     <td className="px-4 py-3">{s.name}{!s.is_active && <span className="ml-2 text-xs text-gray-500">(inactive)</span>}{rowErrors[s.id] && <span className="block text-xs text-red-600">{rowErrors[s.id]}</span>}</td>
                     <td className="px-4 py-3">{s.roll ?? "—"}</td>
+                    <td className="px-4 py-3">{s.college ?? "—"}</td>
                     <td className="px-4 py-3">{s.program ?? "—"}</td>
                     <td className="px-4 py-3">{s.professional_year ? (s.professional_year_label ?? UG_YEAR_LABELS[s.professional_year]) : <span className="text-amber-700">Not assigned</span>}</td>
                     <td className="px-4 py-3">
@@ -139,6 +153,7 @@ export default function UgStudentsPage() {
             </table>
           )}
       </div>
+      {showRepeats && <UgRepeatReportModal onClose={() => setShowRepeats(false)} />}
       {progressFor && <UgProgressModal studentId={progressFor.id} name={progressFor.name} onClose={() => setProgressFor(null)} />}
     </div>
   );

@@ -66,7 +66,7 @@ _FACULTY_TITLES = ("Dr.", "Mr", "Mrs", "Miss")
 # current holder like the other two single-holder roles do.
 _SINGLE_HOLDER_ROLES = (
     *INCHARGE_SCOPE_ROLES, UserRole.DPGS, UserRole.VICE_CHANCELLOR, UserRole.REGISTRAR,
-    UserRole.CONTROLLER_OF_EXAMINATION, UserRole.SAP_FINANCE,
+    UserRole.CONTROLLER_OF_EXAMINATION, UserRole.SAP_FINANCE, UserRole.DEAN, UserRole.VCC_DIRECTOR,
 )
 _ROLE_DISPLAY_NAMES = {
     UserRole.INCHARGE_ACADEMIC_CELL_PG_VETERINARY: "Incharge Academic Cell (PG – Veterinary)",
@@ -79,6 +79,8 @@ _ROLE_DISPLAY_NAMES = {
     UserRole.CONTROLLER_OF_EXAMINATION: "Controller of Examination",
     UserRole.SAP_ADMIN: "SAP Administrator",
     UserRole.SAP_FINANCE: "Finance & Accounts",
+    UserRole.DEAN: "Dean (UG)",
+    UserRole.VCC_DIRECTOR: "Director, Veterinary Clinical Complex",
 }
 
 

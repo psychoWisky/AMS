@@ -46,6 +46,15 @@ async def resolve_student_scope(user: User, db: AsyncSession) -> Optional[dict]:
     return {"level": program.level, "department_id": user.department_id}
 
 
+async def ug_student_program(user: User, db: AsyncSession) -> Optional[Program]:
+    """UG students belong to a COLLEGE and a programme, not to a department: the student's UG programme (None for a PG/PhD student or no programme). Callers test this
+    BEFORE `resolve_student_scope`, which stays fail-closed (department required) for PG/PhD exactly as before."""
+    if not user.program_id:
+        return None
+    program = await db.get(Program, user.program_id)
+    return program if program and program.level == "UG" else None
+
+
 async def resolve_student_program(student_id: UUID, db: AsyncSession) -> Optional[Program]:
     """Incharge Academic Cell scope-split task (this revision) — fetches a
     student's `Program` row directly from their id, for the many

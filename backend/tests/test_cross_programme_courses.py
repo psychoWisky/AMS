@@ -91,7 +91,9 @@ async def _setup():
             db.add(course)
             await db.flush()
             S[f"course_{lv}"] = course.id
-            o = CourseOffering(calendar_id=S["sem"].calendar_id, semester_id=S["sem"].id, course_id=course.id, department_id=d.id, status="published", max_enrollment=10, created_by=admin)
+            # a UG course is offered to a UG programme and professional year (UG visibility follows the student's programme, never a department)
+            ug = {"ug_program_id": progs["UG"].id, "professional_year": 1} if lv == "UG" else {}
+            o = CourseOffering(calendar_id=S["sem"].calendar_id, semester_id=S["sem"].id, course_id=course.id, department_id=d.id, status="published", max_enrollment=10, created_by=admin, **ug)
             db.add(o)
             await db.flush()
             OFF[lv] = o.id

@@ -30,6 +30,25 @@ def get(path, tok):
     return httpx.get(BE + path, headers={"Authorization": f"Bearer {tok}"}, timeout=60)
 
 
+def post(path, tok, body=None, method="POST"):
+    return httpx.request(method, BE + path, headers={"Authorization": f"Bearer {tok}"}, json=body, timeout=60)
+
+
+def moderate():
+    """Zero-grace moderation of the batch (mandatory before publication), through the API."""
+    inc = token(D["incv"])
+    r = post("/ug/moderation/committees", inc, {"calendar_id": D["cal"], "program_id": D["prog"], "professional_year": 1})
+    assert r.status_code == 201, r.text
+    cid = r.json()["id"]
+    for seat, fid in ((1, D["fac2_id"]), (2, D["fac3_id"])):
+        assert post(f"/ug/moderation/committees/{cid}/members", inc, {"seat": seat, "faculty_id": fid}, "PUT").status_code == 200
+    r = post(f"/ug/moderation/committees/{cid}/proposals", token(D["fac2"]), {"no_grace": True, "remark": "ZZTEST e2e: no grace needed"})
+    assert r.status_code == 201, r.text
+    pid = r.json()["id"]
+    assert post(f"/ug/moderation/proposals/{pid}/review", token(D["fac3"]), {"approve": True}).status_code == 200
+    assert post(f"/ug/moderation/proposals/{pid}/dean", token(D["dean"]), {"approve": True}).json()["status"] == "approved"
+
+
 def login(br, email):
     page = br.new_context().new_page()
     page.goto(f"{FE}/login")
@@ -78,6 +97,17 @@ def run():
         modal = coe.locator("[role=dialog]").inner_text()
         check("the detail shows /20 /40 /40 /60 /100 figures and the independent pass flags, no grade letters", all(x in modal for x in ("Internal /20", "Theory /60", "Practical pass", "Grade point")) and "Grade point" in modal and "Grade " not in modal.replace("Grade point", ""), modal[:400])
         coe.get_by_label("Close").click()
+        for n in ("s1_name", "s2_name"):
+            coe.get_by_label(f"Select {D[n]}").check()
+        coe.get_by_role("button", name="Publish selected").click()
+        coe.wait_for_selector("[data-testid=ug-publish-errors]", timeout=20000)
+        err = coe.locator("[data-testid=ug-publish-errors]").inner_text()
+        check("mandatory moderation: publication is refused before the Dean's approval", "Moderation is pending" in err, err[:300])
+        moderate()                                          # committee + Professor 1 (zero grace) + Professor 2 + Dean, over the API (the screens: --ug-expansion)
+        for n in ("s1_name", "s2_name"):
+            coe.get_by_label(f"Select {D[n]}").check()
+        coe.get_by_role("button", name="Compile selected").click()
+        coe.wait_for_selector("text=result(s) compiled", timeout=20000)
         for n in ("s1_name", "s2_name"):
             coe.get_by_label(f"Select {D[n]}").check()
         coe.get_by_role("button", name="Publish selected").click()

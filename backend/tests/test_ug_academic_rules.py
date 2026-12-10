@@ -228,6 +228,8 @@ async def t_year1_compile_and_publish_the_first_attempt():
     x = (await api("GET", f"/ug/results/{W['res1']['x']}", "coe")).json()
     assert x["gpa"] is None and x["outcome"] == "withheld" and {o["kind"] for o in x["owed"]} == {"repeat_course", "supplementary"}
     assert {c["course_number"][-2:]: (c["status"], c["grade_point"]) for c in x["courses"]} == {"r1": ("P", None), "r2": ("F", "0.000"), "r3": ("F", "0.000"), "r4": ("F", "0.000"), "r5": ("pass", "8.400")}
+    await T.moderate(CAL[1], W["pa"], 1)          # mandatory moderation (zero grace) -> recompile -> publish
+    await compile_(Y1, CAL[1], 1)
     r = await api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": list(W["res1"].values())})
     assert len(r.json()["published"]) == 8, r.text
 
@@ -272,13 +274,14 @@ async def t_make_up_gradesheets_for_ab_and_a_failed_make_up_becomes_f():
 async def t_results_are_recompiled_with_history_and_never_overwritten():
     out = await compile_(("x", "y", "ab2"), CAL[1], 1)
     by = {c["student_id"]: c for c in out["compiled"]}
-    assert by[uid("x")]["outcome"] == "repeat_year" and by[uid("y")]["outcome"] == "withheld" and by[uid("ab2")]["outcome"] == "pass" and all(c["version"] == 2 for c in out["compiled"])
-    assert await H.scalar("select count(*) from ams_ug_year_result_versions where result_id = :r and version = 1 and outcome = 'withheld' and status = 'published'", r=W["res1"]["x"]) == 1
+    # version 1 = the initial compilation, version 2 = the recompilation after moderation (published), version 3 = this one
+    assert by[uid("x")]["outcome"] == "repeat_year" and by[uid("y")]["outcome"] == "withheld" and by[uid("ab2")]["outcome"] == "pass" and all(c["version"] == 3 for c in out["compiled"])
+    assert await H.scalar("select count(*) from ams_ug_year_result_versions where result_id = :r and version = 2 and outcome = 'withheld' and status = 'published'", r=W["res1"]["x"]) == 1
     full = (await api("GET", f"/ug/results/{W['res1']['x']}", "coe")).json()
-    assert full["status"] == "compiled" and full["version"] == 2 and full["versions"][0]["version"] == 1 and len(full["versions"][0]["courses"]) == 5
+    assert full["status"] == "compiled" and full["version"] == 3 and [v["version"] for v in full["versions"]] == [1, 2] and len(full["versions"][1]["courses"]) == 5
     r2 = [c for c in full["courses"] if c["course_number"].endswith("r2")][0]
     assert r2["status"] == "pass" and r2["attempt_kind"] == "revised" and r2["grade_point"] == "8.400"                  # the latest approved result controls
-    v1 = [c for c in full["versions"][0]["courses"] if c["course_number"].endswith("r2")][0]
+    v1 = [c for c in full["versions"][1]["courses"] if c["course_number"].endswith("r2")][0]
     assert v1["status"] == "F", "version 1 still shows the original F"
     assert (await api("POST", "/ug/results/coe/compile", "coe", json={"calendar_id": str(CAL[1]), "program_id": str(W["pa"]), "professional_year": 1, "student_ids": [uid("g1")]})).json()["errors"][0]["detail"].startswith("This result is already published")
 
@@ -356,7 +359,9 @@ async def t_gpa_and_cgpa_across_professional_years_for_a_published_student():
     rid = out["compiled"][0]["result_id"]
     d = (await api("GET", f"/ug/results/{rid}", "coe")).json()
     assert d["gpa"] == "8.166" and d["cgpa"] is None, "not yet published: the CGPA counts published year GPAs only"      # (8x3 + 9x2 + 7x1) / 6 = 8.1666
-    assert (await api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": [rid]})).status_code == 200
+    await T.moderate(CAL[1], W["pa"], 2)
+    await compile_(("g1",), CAL[1], 2)
+    assert (await api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": [rid]})).json()["published"] == [rid]
     mine = (await api("GET", "/ug/results/mine", "g1")).json()
     assert [(m["professional_year"], m["gpa"], m["cgpa"]) for m in mine] == [(1, "8.504", None), (2, "8.166", "8.335")], mine      # CGPA = (8.504333 + 8.166666) / 2 = 8.335499 -> 8.335
     assert all(c["grade_point"] and "grade_letter" not in c and c["status"] == "pass" for m in mine for c in m["courses"])

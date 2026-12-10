@@ -134,6 +134,62 @@ export function UgMarksGrid({ d, sheetId, onSaved, onDirty }: { d: GradesheetDet
   );
 }
 
+// A UG NON-CREDIT course (grading_mode "su", e.g. NCC): no components, attendance or marks. The teacher records S (Satisfactory) or US (Unsatisfactory) per student; the
+// Controller of Examination has no theory marks to enter. Same layout as the PG S / US / I grid, restricted to S / US.
+const UG_SU_LABEL: Record<string, string> = { S: "S (Satisfactory)", US: "US (Unsatisfactory)" };
+export function UgSuGrid({ d, sheetId, onSaved, onDirty }: { d: GradesheetDetail; sheetId: string; onSaved: () => void; onDirty: (v: boolean) => void }) {
+  const current = (e: GradesheetDetail["entries"][number]) => (e.grade_letter === "S" || e.grade_letter === "US" ? e.grade_letter : e.ug?.status === "S" || e.ug?.status === "US" ? e.ug.status : "");
+  const mk = () => Object.fromEntries(d.entries.map((e) => [e.student_id, current(e)]));
+  const [grades, setGrades] = useState<Record<string, string>>(mk);
+  const [dirty, setDirty] = useState(false);
+  const [syncedFor, setSyncedFor] = useState(d);
+  if (d !== syncedFor) { setSyncedFor(d); setGrades(mk()); setDirty(false); }
+  const editable = d.permissions.can_edit_data;
+  const save = useMutation({
+    mutationFn: () => api.put(`/grading/sheets/${sheetId}/entries`, { entries: d.entries.map((e) => ({ student_id: e.student_id, su_grade: grades[e.student_id] || null })) }),
+    onSuccess: () => { toast.success("Gradesheet saved."); setDirty(false); onDirty(false); onSaved(); },
+    onError: (e) => toast.error(apiErrorMessage(e, "Could not save the gradesheet.")),
+  });
+  return (
+    <div data-testid="ug-su-grid">
+      <div className="flex items-center justify-between mb-3">
+        <p className="text-sm text-gray-700">Non-credit course — each student is graded <b>S</b> (Satisfactory) or <b>US</b> (Unsatisfactory). No marks, attendance or grade point; not counted in the GPA.</p>
+        {editable && (
+          <div className="flex items-center gap-3">
+            {dirty && <span className="text-sm text-amber-700 font-semibold">Unsaved changes</span>}
+            <button onClick={() => save.mutate()} disabled={save.isPending || !dirty} className="inline-flex items-center gap-2 px-4 py-2 bg-[#0D6E6E] text-white rounded-xl font-semibold hover:bg-[#0a5858] disabled:opacity-50">
+              {save.isPending ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />} Save Gradesheet
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="overflow-auto max-h-[70vh]">
+        <table className="w-full text-sm border-collapse">
+          <thead className="bg-gray-50 sticky top-0 z-10"><tr>{["SL NO", "Roll No", "Name", "Grade (S / US)"].map((h) => <th key={h} className={cell}>{h}</th>)}</tr></thead>
+          <tbody>
+            {d.entries.map((e, i) => {
+              const g = editable ? grades[e.student_id] ?? "" : current(e);
+              return (
+                <tr key={e.id} className={i % 2 === 0 ? "bg-white" : "bg-gray-50/60"}>
+                  <td className={cell}>{i + 1}</td><td className={`${cell} font-mono`}>{e.student_roll ?? "—"}</td><td className={`${cell} text-left`}>{e.student_name ?? "—"}</td>
+                  <td className={cell}>
+                    {editable ? (
+                      <select value={g} onChange={(ev) => { setGrades((p) => ({ ...p, [e.student_id]: ev.target.value })); setDirty(true); onDirty(true); }} aria-label={`Grade for ${e.student_name ?? "student"}`}
+                        className="border border-gray-200 rounded-md px-2 py-1 focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]">
+                        <option value="">Select…</option>{Object.entries(UG_SU_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                      </select>
+                    ) : <span className={`font-bold ${g === "US" ? "text-red-600" : "text-[#0D6E6E]"}`}>{g ? UG_SU_LABEL[g] : "—"}</span>}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 interface ConvRow { student_id: string; student_name: string; student_roll: string | null; components: Record<string, { raw: string; raw_max: string; converted: string; converted_max: string } | null> }
 
 // The Controller of Examination's conversion facility: every entered raw mark beside its converted value (3 decimals) and the prescribed converted maximum, plus a small
@@ -172,13 +228,16 @@ function UgConversion({ sheetId }: { sheetId: string }) {
 // Generate a UG gradesheet: a fixed structure, so the choices are the type and - for a New sheet - the raw maximum of the two practicals and the pass mark of a practical
 // (AVFU has not fixed them). A Revised sheet is the supplementary examination of F courses (within the F limit); a Make-up sheet is for authorised absence (AB). The server
 // puts only the eligible students on them. A P course is repeated with the next batch's New gradesheet.
-export function UgCreateModal({ offeringId, onClose, onSaved }: { offeringId: string; onClose: () => void; onSaved: (id: string) => void }) {
+// `su` (UG non-credit, decided by the server): an S / US sheet - no components, so no practical maximum / pass marks and no components to repeat are asked or sent.
+export function UgCreateModal({ offeringId, su = false, onClose, onSaved }: { offeringId: string; su?: boolean; onClose: () => void; onSaved: (id: string) => void }) {
   const [type, setType] = useState<"new" | "revised" | "make_up">("new");
   const [pmax, setPmax] = useState("20");
   const [ppass, setPpass] = useState("");
   const [repeat, setRepeat] = useState<string[]>([]);
   const create = useMutation({
-    mutationFn: async () => (await api.post("/grading/sheets", { offering_id: offeringId, gradesheet_type: type, ug_practical_max: Number(pmax), ...(ppass.trim() === "" ? {} : { ug_practical_pass_marks: Number(ppass) }), ...(type !== "new" && repeat.length ? { ug_repeat_components: { "*": repeat } } : {}) })).data.id as string,
+    mutationFn: async () => (await api.post("/grading/sheets", su
+      ? { offering_id: offeringId, gradesheet_type: type }
+      : { offering_id: offeringId, gradesheet_type: type, ug_practical_max: Number(pmax), ...(ppass.trim() === "" ? {} : { ug_practical_pass_marks: Number(ppass) }), ...(type !== "new" && repeat.length ? { ug_repeat_components: { "*": repeat } } : {}) })).data.id as string,
     onSuccess: (id) => { toast.success("UG gradesheet created."); onSaved(id); },
     onError: (e) => toast.error(apiErrorMessage(e, "Could not create the gradesheet.")),
   });
@@ -187,14 +246,16 @@ export function UgCreateModal({ offeringId, onClose, onSaved }: { offeringId: st
     <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6">
         <h3 className="text-xl font-bold text-gray-900 mb-1">Generate UG Gradesheet</h3>
-        <p className="text-sm text-gray-700 mb-4">Fixed structure: attendance, 3 internal tests (30 each), 2 practicals and 2 theory papers (entered later by the Controller of Examination).</p>
+        <p className="text-sm text-gray-700 mb-4">{su
+          ? "Non-credit course: each student is graded S (Satisfactory) or US (Unsatisfactory). No marks, practicals or theory papers; not counted in the GPA."
+          : "Fixed structure: attendance, 3 internal tests (30 each), 2 practicals and 2 theory papers (entered later by the Controller of Examination)."}</p>
         <label className="block text-base font-semibold text-gray-700 mb-1">Gradesheet type</label>
         <select value={type} onChange={(e) => setType(e.target.value as typeof type)} className={field} aria-label="Gradesheet type">
           <option value="new">New — all enrolled students not yet on a gradesheet</option>
-          <option value="revised">Revised — supplementary examination of F courses</option>
+          <option value="revised">{su ? "Revised — students graded US (clears an outstanding US)" : "Revised — supplementary examination of F courses"}</option>
           <option value="make_up">Make up — authorised absence (AB)</option>
         </select>
-        {type !== "new" && (
+        {!su && type !== "new" && (
           <fieldset className="mt-3">
             <legend className="block text-base font-semibold text-gray-700 mb-1">Components to repeat</legend>
             <p className="text-xs text-gray-500 mb-1">Only the component(s) the student failed or missed are repeated; every other approved mark is retained. {type === "make_up" ? "Leave empty to repeat exactly the missed components." : "Required for a supplementary examination."} The practical maximum and pass marks of the earlier gradesheet are kept.</p>
@@ -205,14 +266,16 @@ export function UgCreateModal({ offeringId, onClose, onSaved }: { offeringId: st
             </div>
           </fieldset>
         )}
-        <label className="block text-base font-semibold text-gray-700 mb-1 mt-3">Maximum marks of each practical</label>
-        <input type="number" min={1} step="0.01" value={pmax} onChange={(e) => setPmax(e.target.value)} className={field} />
-        <p className="text-xs text-gray-500 mt-1">Each practical is converted to a score out of 20.</p>
-        <label className="block text-base font-semibold text-gray-700 mb-1 mt-3">Passing marks of each practical</label>
-        <input type="number" min={0} step="0.01" value={ppass} onChange={(e) => setPpass(e.target.value)} placeholder={`Default: ${Number(pmax) > 0 ? Number(pmax) / 2 : "half the maximum"}`} className={field} />
+        {!su && (<>
+          <label className="block text-base font-semibold text-gray-700 mb-1 mt-3">Maximum marks of each practical</label>
+          <input type="number" min={1} step="0.01" value={pmax} onChange={(e) => setPmax(e.target.value)} className={field} />
+          <p className="text-xs text-gray-500 mt-1">Each practical is converted to a score out of 20.</p>
+          <label className="block text-base font-semibold text-gray-700 mb-1 mt-3">Passing marks of each practical</label>
+          <input type="number" min={0} step="0.01" value={ppass} onChange={(e) => setPpass(e.target.value)} placeholder={`Default: ${Number(pmax) > 0 ? Number(pmax) / 2 : "half the maximum"}`} className={field} />
+        </>)}
         <div className="flex gap-3 mt-5">
           <button onClick={onClose} className="flex-1 py-2.5 border border-gray-200 rounded-xl font-medium hover:bg-gray-50">Cancel</button>
-          <button onClick={() => create.mutate()} disabled={create.isPending || !(Number(pmax) > 0)} className="flex-1 py-2.5 bg-[#0D6E6E] text-white rounded-xl font-bold hover:bg-[#178F8F] disabled:opacity-60">{create.isPending ? "Creating…" : "Generate"}</button>
+          <button onClick={() => create.mutate()} disabled={create.isPending || (!su && !(Number(pmax) > 0))} className="flex-1 py-2.5 bg-[#0D6E6E] text-white rounded-xl font-bold hover:bg-[#178F8F] disabled:opacity-60">{create.isPending ? "Creating…" : "Generate"}</button>
         </div>
       </div>
     </div>

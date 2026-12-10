@@ -95,9 +95,9 @@ async def t_0074_backfills_published_results_and_its_downgrade_protects_publishe
     s = H.U["mg_student"]
     now = datetime.now(timezone.utc)
     async with H.AsyncSessionLocal() as db:
-        c = Course(course_number=f"ZZMG{H.TAG}", title="ZZTEST migration course", credit_theory=2, credit_practical=0, course_type="theory", program_level="PG", category="core", credit_type="credit")
-        db.add(c)
-        await db.flush()
+        c = type("C", (), {"id": uuid.uuid4()})()      # raw insert: the ORM model already carries `is_ncc` (0086), which this older schema does not have
+        await db.execute(sqltext("insert into ams_courses (id, course_number, title, credit_theory, credit_practical, course_type, program_level, category, credit_type, status, created_at, updated_at) "
+                                 "values (:i, :n, 'ZZTEST migration course', 2, 0, 'theory', 'PG', 'core', 'credit', 'active', now(), now())"), {"i": c.id, "n": f"ZZMG{H.TAG}"})
         o = type("O", (), {"id": uuid.uuid4()})()      # raw insert: the ORM model already carries the 0076 UG columns, which this older schema does not have
         await db.execute(sqltext("insert into ams_course_offerings (id, calendar_id, semester_id, course_id, status, max_enrollment, created_at, updated_at) values (:i, :c, :s, :k, 'published', 60, now(), now())"), {"i": o.id, "c": cal, "s": sem, "k": c.id})
         r = StudentSemesterResult(student_id=s, semester_id=sem, calendar_id=cal, result_status="pass", status="published", version=3, gpa=Decimal("6.5"), student_name="ZZTEST", compiled_at=now, published_at=now)

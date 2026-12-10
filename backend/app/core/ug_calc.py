@@ -46,6 +46,7 @@ _3 = Decimal("0.001")
 
 ATTENDANCE_P_MAX = Decimal("60")         # attendance of 60% or BELOW = P (more than 60% is fine)
 STATUSES = ("pass", "F", "P", "AB")
+SU_STATUSES = ("S", "US")               # UG non-credit courses (no marks, no grade point)
 # Prescribed converted maximum of ONE component (the CoE conversion facility never changes these; it only shows / previews the same conversion).
 CONVERTED_MAX = {"it1": Decimal(10), "it2": Decimal(10), "it3": Decimal(10), "pr1": Decimal(20), "pr2": Decimal(20), "th1": Decimal(20), "th2": Decimal(20)}
 
@@ -139,12 +140,15 @@ def entry_status(attendance, is_absent: bool, absent_type: Optional[str], course
     return "pass" if course_pass else "F"
 
 
-def compute_course(marks: Mapping[str, object], practical_max: Optional[Mapping[str, object]] = None, practical_pass=None) -> dict:
+def compute_course(marks: Mapping[str, object], practical_max: Optional[Mapping[str, object]] = None, practical_pass=None, grace_theory=None, grace_practical=None) -> dict:
     """`marks`: code -> raw mark (None / missing = not entered). `practical_max`: code -> raw maximum of pr1 / pr2 (default 20). `practical_pass`: the raw pass mark of a practical
     examination chosen by the gradesheet's teacher (same scale as its maximum); the practical passes when the converted total reaches the same proportion of 40
     (default: half the maximum = 20 / 40).
     Returns the converted figures as Decimals plus the completeness / pass flags. A part that can not be computed yet is None; `course_pass` is None until every
-    one of the seven marks is present."""
+    one of the seven marks is present.
+    MODERATION GRACE (`grace_theory` / `grace_practical`, from an approved moderation proposal): added to the converted Theory (/60) or Practical (/40) total BEFORE the
+    pass decision, capped at the component maximum (58 + 3 -> 60, applied 2; unused grace is never redistributed). The raw marks are never changed; the grace actually
+    applied is returned as `grace_theory_applied` / `grace_practical_applied`. Exact arithmetic, so recomputing is idempotent."""
     pmax = {c: _frac((practical_max or {}).get(c)) or Fraction(DEFAULT_PRACTICAL_RAW_MAX) for c in PRACTICAL_CODES}
     it = [_frac(marks.get(c)) for c in INTERNAL_CODES]
     pr = [_frac(marks.get(c)) for c in PRACTICAL_CODES]
@@ -161,6 +165,13 @@ def compute_course(marks: Mapping[str, object], practical_max: Optional[Mapping[
         papers = sum((x * THEORY_PAPER_EACH / Fraction(THEORY_RAW_MAX) for x in th), Fraction(0))
 
     theory = internal + papers if internal is not None and papers is not None else None
+    gt = gp = None
+    if theory is not None and _frac(grace_theory):
+        gt = max(Fraction(0), min(_frac(grace_theory), Fraction(THEORY_MAX) - theory))
+        theory += gt
+    if practical is not None and _frac(grace_practical):
+        gp = max(Fraction(0), min(_frac(grace_practical), Fraction(PRACTICAL_MAX) - practical))
+        practical += gp
     total = theory + practical if theory is not None and practical is not None else None
     p_threshold = PRACTICAL_PASS if practical_pass is None else Fraction(PRACTICAL_MAX) * _frac(practical_pass) / pmax["pr1"]
     theory_pass = None if theory is None else theory >= THEORY_PASS
@@ -173,6 +184,7 @@ def compute_course(marks: Mapping[str, object], practical_max: Optional[Mapping[
         "internal_20": d(internal), "practical_40": d(practical), "theory_papers_40": d(papers), "theory_60": d(theory), "total_100": d(total),
         "internal_complete": internal_ok, "practical_complete": practical_ok, "theory_papers_complete": theory_ok,
         "practical_pass": practical_pass, "theory_pass": theory_pass, "course_pass": course_pass,
+        "grace_theory_applied": d(gt), "grace_practical_applied": d(gp),
     }
 
 

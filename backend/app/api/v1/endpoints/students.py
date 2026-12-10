@@ -73,7 +73,10 @@ async def _scope_conditions(user: User, db: AsyncSession) -> list:
     if user.active_role in INCHARGE_SCOPE_ROLES:
         return [User.program_id.in_(select(Program.id).where(incharge_scope_clause(incharge_scopes_held(user))))]
     if user.active_role == UserRole.HOD and user.active_department_id:
-        return [User.department_id == user.active_department_id]
+        # UG students belong to a college, not a department: an HOD sees them in the separate UG section (GET /ug/department/students, students enrolled in
+        # the department's UG offerings), so a legacy UG row that still carries a department is never listed here as well. PG/PhD unchanged.
+        return [User.department_id == user.active_department_id,
+                or_(User.program_id.is_(None), User.program_id.notin_(select(Program.id).where(Program.level == "UG")))]
     if user.active_role == UserRole.FACULTY:
         from app.models.research import AdvisoryCommittee, CommitteeMember
         return [User.withdrawn_at.is_(None), User.id.in_(
@@ -121,7 +124,7 @@ class StudentUpdate(BaseModel):
     academic_year_id: Optional[UUID] = None
     is_active: Optional[bool] = None
 
-    @field_validator("email", "program_id", "department_id", "is_active", mode="before")
+    @field_validator("email", "program_id", "is_active", mode="before")   # department_id: may be cleared for a UG student only (checked in update_student)
     @classmethod
     def _required_not_null(cls, v):
         if v is None:
@@ -561,6 +564,12 @@ async def update_student(
 
     if updates.get("program_id") and not await db.get(Program, updates["program_id"]):
         raise HTTPException(400, "The specified programme does not exist.")
+    final_program = await db.get(Program, updates.get("program_id", student.program_id)) if updates.get("program_id", student.program_id) else None
+    is_ug = bool(final_program and final_program.level == "UG")
+    if "department_id" in updates and updates["department_id"] is None and not is_ug:
+        raise HTTPException(422, "Department cannot be cleared for a PG/PhD student.")      # PG/PhD: unchanged rule
+    if is_ug and ("college_id" in updates and updates["college_id"] is None):
+        raise HTTPException(422, "A UG student must belong to a college.")
     if updates.get("department_id") and not await db.get(Department, updates["department_id"]):
         raise HTTPException(400, "The specified department does not exist.")
     if updates.get("college_id") and not await db.get(College, updates["college_id"]):

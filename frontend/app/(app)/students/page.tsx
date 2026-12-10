@@ -6,6 +6,8 @@ import { toast } from "sonner";
 import { GraduationCap, Search, Loader2, Pencil, KeyRound, ChevronLeft, ChevronRight, FileSpreadsheet, Users, Eye } from "lucide-react";
 import { ChangePasswordModal } from "@/components/ui/change-password-modal";
 import { StudentOverviewModal } from "@/components/ui/student-overview";
+import { useRole } from "@/stores/auth.store";
+import { UgDepartmentStudents } from "@/components/ui/ug-department-students";
 
 // All Student Details (BUSINESS_LOGIC.md AU): Super Admin (edit), VC / DPGS / Registrar / Controller of Examinations
 // (all students, read-only), Incharge Academic Cell (programme scope) and HOD (own department). The backend scopes
@@ -36,7 +38,7 @@ const NO_FILTERS: Filters = { college_id: "", academic_year_id: "", session: "",
 interface StudentPage { items: Student[]; total: number; page: number; page_size: number; }
 interface Opt { id: string; name: string; }
 interface Calendar { id: string; academic_year: string; }
-interface Programme { id: string; name: string; code: string; }
+interface Programme { id: string; name: string; code: string; level?: string | null; }
 
 const PAGE_SIZE = 25;
 const GENDERS = ["Male", "Female", "Other"];
@@ -52,8 +54,10 @@ const EMPTY_FORM = {
   program_id: "", department_id: "", college_id: "", academic_year_id: "", is_active: true,
 };
 type Form = typeof EMPTY_FORM;
-// Fields a student cannot exist without: replaced, never cleared.
+// Fields a student cannot exist without: replaced, never cleared. A UG student belongs to a COLLEGE (mandatory) rather than a department (optional, may be
+// cleared); a PG/PhD student keeps the mandatory department (the backend enforces both rules, 422 otherwise).
 const REQUIRED: (keyof Form)[] = ["first_name", "last_name", "student_roll", "email", "program_id", "department_id"];
+const REQUIRED_UG: (keyof Form)[] = ["first_name", "last_name", "student_roll", "email", "program_id", "college_id"];
 
 function errorMessage(e: unknown, fallback: string): string {
   const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
@@ -77,6 +81,10 @@ function toForm(s: Student): Form {
 
 export default function StudentsPage() {
   const qc = useQueryClient();
+  const activeRole = useRole();
+  // UG students belong to a college, not a department: the HOD sees them in a separate "UG Students" tab (those enrolled in the UG offerings their department owns).
+  const showUgTab = activeRole === "hod" || activeRole === "super_admin";
+  const [ugTab, setUgTab] = useState(false);
   const [search, setSearch] = useState("");
   const [withdrawn, setWithdrawn] = useState(false);   // the separate "Withdrawn Students" list
   const [q, setQ] = useState("");
@@ -147,6 +155,7 @@ export default function StudentsPage() {
   const offeredProgrammeIds = form.college_id && collegeProgrammesLoaded ? new Set((collegeProgrammes ?? []).map((r) => r.program_id)) : null;
   const offeringCollegeIds = form.program_id && programmeCollegesLoaded ? new Set((programmeColleges ?? []).map((r) => r.college_id)) : null;
   const relationChanged = form.college_id !== initial.college_id || form.program_id !== initial.program_id;
+  const isUgForm = programmes.find((p) => p.id === form.program_id)?.level === "UG";
   const pairNotMapped = !!(offeredProgrammeIds && form.program_id && !offeredProgrammeIds.has(form.program_id));
 
   const filterParams = { ...Object.fromEntries(Object.entries({ ...(applied ?? NO_FILTERS), q }).filter(([, v]) => v)), ...(withdrawn ? { withdrawn: true } : {}) };
@@ -204,7 +213,7 @@ export default function StudentsPage() {
   });
 
   function submit() {
-    const missing = REQUIRED.filter((k) => !String(form[k]).trim());
+    const missing = (isUgForm ? REQUIRED_UG : REQUIRED).filter((k) => !String(form[k]).trim());
     if (missing.length) { toast.error(`Required: ${missing.map((k) => k.replace(/_/g, " ")).join(", ")}.`); return; }
     if (JSON.stringify(form) === JSON.stringify(initial)) { closeEdit(); return; }
     if (rollChanged && rollReason.trim().length < 5) { toast.error("Enter a reason (at least 5 characters) for changing the roll number."); return; }
@@ -259,16 +268,22 @@ export default function StudentsPage() {
       <div className="flex flex-wrap items-center gap-3 mb-4">
         <div className="flex gap-2" role="tablist" aria-label="Student list">
           {([[false, "Students"], [true, "Withdrawn Students"]] as const).map(([k, label]) => (
-            <button key={label} role="tab" aria-selected={withdrawn === k} onClick={() => { setWithdrawn(k); setPage(1); }}
-              className={`px-4 py-2 rounded-xl text-sm font-semibold border ${withdrawn === k ? "bg-[#0D6E6E] text-white border-[#0D6E6E]" : "border-gray-300 text-gray-700 hover:bg-gray-50"}`}>{label}</button>
+            <button key={label} role="tab" aria-selected={!ugTab && withdrawn === k} onClick={() => { setUgTab(false); setWithdrawn(k); setPage(1); }}
+              className={`px-4 py-2 rounded-xl text-sm font-semibold border ${!ugTab && withdrawn === k ? "bg-[#0D6E6E] text-white border-[#0D6E6E]" : "border-gray-300 text-gray-700 hover:bg-gray-50"}`}>{label}</button>
           ))}
+          {showUgTab && (
+            <button role="tab" aria-selected={ugTab} onClick={() => setUgTab(true)}
+              className={`px-4 py-2 rounded-xl text-sm font-semibold border ${ugTab ? "bg-[#0D6E6E] text-white border-[#0D6E6E]" : "border-gray-300 text-gray-700 hover:bg-gray-50"}`}>UG Students (Dept. courses)</button>
+          )}
         </div>
-        <div className="relative">
+        {!ugTab && <div className="relative">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search roll no., name, email…" aria-label="Search students"
             className="pl-9 pr-3 py-2.5 border border-gray-200 rounded-xl text-base w-72 focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
-        </div>
+        </div>}
       </div>
+
+      {ugTab ? <UgDepartmentStudents /> : <>
 
       <section className="bg-white rounded-2xl border border-gray-200 p-5 mb-5">
         <h2 className="font-bold text-gray-800 mb-3">Registered Student List</h2>
@@ -361,6 +376,7 @@ export default function StudentsPage() {
       </div>
       </>
       )}
+      </>}
 
       {overview && <StudentOverviewModal studentId={overview.student.id} committeeOnly={overview.committeeOnly} onClose={() => setOverview(null)} />}
 
@@ -410,10 +426,10 @@ export default function StudentsPage() {
                 .filter((p) => !offeredProgrammeIds || offeredProgrammeIds.has(p.id) || p.id === form.program_id)
                 .map((p) => ({ value: p.id, label: offeredProgrammeIds && !offeredProgrammeIds.has(p.id) ? `${p.name} (not offered by this college)` : p.name })), true)}
               <div>
-                <label className="block text-base font-semibold text-gray-700 mb-1">Department *</label>
+                <label className="block text-base font-semibold text-gray-700 mb-1">Department{isUgForm ? "" : " *"}</label>
                 <select value={form.department_id} onChange={(e) => setForm((f) => ({ ...f, department_id: e.target.value }))}
                   className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]">
-                  <option value="">Select…</option>
+                  <option value="">{isUgForm ? "None (UG students belong to a college)" : "Select…"}</option>
                   {/* keep the current value selectable while the programme's department list loads */}
                   {(form.program_id ? formDepartments : departments).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
                   {form.department_id && !(form.program_id ? formDepartments : departments).some((d) => d.id === form.department_id) && (
@@ -426,7 +442,7 @@ export default function StudentsPage() {
               </div>
               {select("College", "college_id", colleges
                 .filter((c) => !offeringCollegeIds || offeringCollegeIds.has(c.id) || c.id === form.college_id)
-                .map((c) => ({ value: c.id, label: offeringCollegeIds && !offeringCollegeIds.has(c.id) ? `${c.name} (does not offer this programme)` : c.name })))}
+                .map((c) => ({ value: c.id, label: offeringCollegeIds && !offeringCollegeIds.has(c.id) ? `${c.name} (does not offer this programme)` : c.name })), isUgForm)}
               {select("Academic Year", "academic_year_id", [
                 ...calendars.map((c) => ({ value: c.id, label: c.academic_year })),
                 // keep the student's current value selectable until the calendar list has loaded

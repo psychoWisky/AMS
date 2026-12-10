@@ -70,7 +70,7 @@ function assignmentLabel(a: RoleAssignmentRow): string {
 // needed — a Super Admin assigns one or more of the 4 the same way any
 // other global role is assigned, and may add more than one to the same
 // user for multi-scope holding).
-const GLOBAL_ROLE_OPTIONS = ["super_admin", "vice_chancellor", "dpgs", ...INCHARGE_ROLES, "registrar", "controller_of_examination", "librarian", "student"];
+const GLOBAL_ROLE_OPTIONS = ["super_admin", "vice_chancellor", "dpgs", ...INCHARGE_ROLES, "registrar", "controller_of_examination", "dean", "vcc_director", "librarian", "student"];
 const DEPARTMENT_ROLE_OPTIONS = ["hod", "faculty"];
 
 // Issue 4 fix: a single named constant for the Add User form's blank state,

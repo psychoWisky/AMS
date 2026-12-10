@@ -25,8 +25,9 @@ from app.models.academic import AcademicCalendar
 from app.models.course import Course, CourseOffering
 from app.models.enrollment import StudentEnrollment
 from app.models.grading import GradeEntry, GradeEntryMark, GradeSheet
-from app.models.ug import YEAR_LABELS, UgYearAssignment, UgYearResult, UgYearResultCourse, UgYearResultVersion
-from app.models.user import Program, User, UserRole
+from app.core.config import settings
+from app.models.ug import YEAR_LABELS, UgModerationCommittee, UgRepeatOverride, UgYearAssignment, UgYearResult, UgYearResultCourse, UgYearResultVersion
+from app.models.user import College, CollegeProgram, Department, Program, User, UserRole
 
 router = APIRouter(prefix="/ug", tags=["UG"])
 
@@ -100,10 +101,13 @@ async def ug_programmes(db: AsyncSession = Depends(get_db), user: User = Depends
 
 @router.get("/students")
 async def ug_students(program_id: Optional[UUID] = None, professional_year: Optional[int] = None, unassigned: bool = False, q: Optional[str] = None,
-                      db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_ASSIGN_ROLES))):
-    stmt = (select(User, UgYearAssignment.professional_year, Program.name).join(Program, Program.id == User.program_id)
-            .outerjoin(UgYearAssignment, UgYearAssignment.student_id == User.id)
+                      college_id: Optional[UUID] = None, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_ASSIGN_ROLES))):
+    """UG students: they belong to a COLLEGE (and a programme), not to a department."""
+    stmt = (select(User, UgYearAssignment.professional_year, Program.name, College.name).join(Program, Program.id == User.program_id)
+            .outerjoin(UgYearAssignment, UgYearAssignment.student_id == User.id).outerjoin(College, College.id == User.college_id)
             .where(Program.level == "UG", student_user_clause()).order_by(User.student_roll, User.first_name).limit(500))
+    if college_id:
+        stmt = stmt.where(User.college_id == college_id)
     if user.active_role in INCHARGE_SCOPE_ROLES:
         stmt = stmt.where(incharge_scope_clause(incharge_scopes_held(user)))
     if program_id:
@@ -116,7 +120,53 @@ async def ug_students(program_id: Optional[UUID] = None, professional_year: Opti
         like = f"%{q.strip()}%"
         stmt = stmt.where(or_(User.student_roll.ilike(like), User.first_name.ilike(like), User.last_name.ilike(like), User.email.ilike(like)))
     return [{"id": str(u.id), "name": u.full_name, "roll": u.student_roll, "email": u.email, "program_id": str(u.program_id), "program": pname, "is_active": u.is_active,
-             "professional_year": y, "professional_year_label": YEAR_LABELS.get(y) if y else None} for u, y, pname in (await db.execute(stmt)).all()]
+             "college_id": str(u.college_id) if u.college_id else None, "college": cname,
+             "professional_year": y, "professional_year_label": YEAR_LABELS.get(y) if y else None} for u, y, pname, cname in (await db.execute(stmt)).all()]
+
+
+@router.get("/students/missing-college")
+async def ug_students_missing_college(db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_ASSIGN_ROLES))):
+    """READ-ONLY data-quality report for the college-based UG structure: UG students with NO college (college is the authoritative UG association). Nothing is written or
+    back-filled. `suggested_college` is offered only when the student's programme is mapped (Super Admin, College <-> Programme) to exactly ONE college; otherwise the
+    college must be chosen by hand. The historical `department` is shown for reference only - it is never used to decide UG access."""
+    stmt = (select(User, Program).join(Program, Program.id == User.program_id)
+            .where(Program.level == "UG", student_user_clause(), User.college_id.is_(None)).order_by(Program.name, User.student_roll, User.first_name))
+    if user.active_role in INCHARGE_SCOPE_ROLES:
+        stmt = stmt.where(incharge_scope_clause(incharge_scopes_held(user)))
+    rows = (await db.execute(stmt)).all()
+    maps: dict = {}
+    for pid, cid, cname in (await db.execute(select(CollegeProgram.program_id, College.id, College.name).join(College, College.id == CollegeProgram.college_id)
+                                             .where(CollegeProgram.program_id.in_({p.id for _, p in rows})))).all() if rows else []:
+        maps.setdefault(pid, []).append((cid, cname))
+    depts = {d.id: d.name for d in (await db.execute(select(Department).where(Department.id.in_({u.department_id for u, _ in rows if u.department_id})))).scalars().all()} if rows else {}
+    out = []
+    for u, p in rows:
+        only = maps.get(p.id, [])
+        out.append({"student_id": str(u.id), "name": u.full_name, "roll": u.student_roll, "email": u.email, "is_active": u.is_active, "program_id": str(p.id), "program": p.name,
+                    "historical_department": depts.get(u.department_id), "suggested_college_id": str(only[0][0]) if len(only) == 1 else None,
+                    "suggested_college": only[0][1] if len(only) == 1 else None, "programme_colleges": len(only)})
+    return {"count": len(out), "students": out}
+
+
+@router.get("/department/students")
+async def department_ug_students(offering_id: Optional[UUID] = None, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.HOD, UserRole.SUPER_ADMIN))):
+    """The UG students enrolled in the UG offerings OWNED by the HOD's department (a separate UG section: UG students belong to a college, not to the department).
+    Super Admin sees every department's."""
+    if user.active_role == UserRole.HOD and not user.active_department_id:
+        raise HTTPException(403, "Insufficient permissions.")
+    stmt = (select(User, CourseOffering, Course, Program.name, College.name, UgYearAssignment.professional_year)
+            .join(StudentEnrollment, StudentEnrollment.student_id == User.id).join(CourseOffering, CourseOffering.id == StudentEnrollment.offering_id)
+            .join(Course, Course.id == CourseOffering.course_id).join(Program, Program.id == User.program_id)
+            .outerjoin(College, College.id == User.college_id).outerjoin(UgYearAssignment, UgYearAssignment.student_id == User.id)
+            .where(StudentEnrollment.status == "approved", CourseOffering.professional_year.is_not(None), Program.level == "UG", student_user_clause())
+            .order_by(Course.course_number, User.student_roll, User.first_name))
+    if user.active_role == UserRole.HOD:
+        stmt = stmt.where(CourseOffering.department_id == user.active_department_id)
+    if offering_id:
+        stmt = stmt.where(CourseOffering.id == offering_id)
+    return [{"student_id": str(u.id), "name": u.full_name, "roll": u.student_roll, "program": pn, "college": cn, "current_professional_year": y,
+             "offering_id": str(o.id), "course_number": c.course_number, "course_title": c.title, "offering_professional_year": o.professional_year,
+             "professional_year_label": YEAR_LABELS.get(o.professional_year)} for u, o, c, pn, cn, y in (await db.execute(stmt)).all()]
 
 
 class YearIn(BaseModel):
@@ -152,6 +202,10 @@ async def _assign(db: AsyncSession, actor: User, student_id: UUID, year: int, re
         state = await ug.student_state(db, student_id, old)
         if not state["progression_allowed"]:
             raise HTTPException(409, f"The student cannot progress to {YEAR_LABELS[year]}: {YEAR_LABELS[old]} is not cleared ({await _owed_text(db, state)}).")
+    elif old is not None:                   # (re-)placement in the same or an earlier year = a whole-year repeat when the verdict is repeat_year: the limits apply
+        blocked = await ug.repeat_blocked_many(db, [student_id], year)
+        if blocked:
+            raise HTTPException(409, f"The student cannot repeat {YEAR_LABELS[year]}: {blocked[student_id]}. A Super Admin override (with a reason) is required.")
     if row is None:
         db.add(UgYearAssignment(student_id=student_id, professional_year=year, remark=(remark or "").strip() or None, updated_by=actor.id))
     else:
@@ -341,8 +395,23 @@ async def _progress(db: AsyncSession, student_id: UUID) -> dict:
     history = [{"course_number": courses[a["course_id"]].course_number, "academic_year": cal.get(a["calendar_id"]), "gradesheet_type": a["sheet_type"], "status": a["status"],
                 "percent": ug_calc.display2(a["outcome"].percent), "grade_point": None if a["outcome"].grade_point is None else str(a["outcome"].grade_point),
                 "current": state["chain"].get(a["course_id"]) is a} for a in sorted(attempts, key=lambda a: (a["cal"], a["finalized"]))]
+    rs = (await ug.repeat_status(db, [student_id]))[student_id]
+    ncc = []
+    for y, st in rs["states"].items():
+        for o in await _owed(db, {"obligations": [ob for ob in st["obligations"] if ob["kind"] == "ncc_outstanding"]}):
+            ncc.append({"professional_year": y, "course_number": o["course_number"]})
     return {"professional_year": year, "professional_year_label": YEAR_LABELS[year], "outcome": state["outcome"], "progression_allowed": state["progression_allowed"],
-            "f_count": state["f_count"], "f_limit": state["f_limit"], "owed": await _owed(db, state), "history": history}
+            "f_count": state["f_count"], "f_limit": state["f_limit"], "owed": await _owed(db, state), "history": history, "ncc_outstanding": ncc,
+            "repeats": _repeat_dict(rs)}
+
+
+def _repeat_dict(rs: dict) -> dict:
+    return {"per_year": {str(k): v for k, v in rs["usage"]["per_year"].items()}, "total": rs["usage"]["total"], "year_limit": settings.UG_YEAR_REPEAT_LIMIT,
+            "lifecycle_limit": settings.UG_LIFECYCLE_REPEAT_LIMIT, "enforced": settings.UG_REPEAT_LIMITS_ENFORCED,
+            "blocked": {str(k): v for k, v in rs["blocked"].items()},
+            "overrides": [{"id": str(o.id), "scope": o.scope, "professional_year": o.professional_year, "additional_repeats": o.additional_repeats, "reason": o.reason,
+                           "authorised_by": str(o.authorised_by), "authorised_at": _iso(o.authorised_at), "revoked_at": _iso(o.revoked_at), "revoke_reason": o.revoke_reason}
+                          for o in rs["allowance"]["rows"]]}
 
 
 @router.get("/students/{student_id}/progress")
@@ -441,21 +510,25 @@ async def _compile_one(db: AsyncSession, coe: User, body: CompileIn, student_id:
         entry, sheet, o, course = a["entry"], a["sheet"], a["outcome"], courses[course_id]
         marks = ug.entry_marks(sheet, entry)
         comps = {c.code: c for c in sheet.components}
-        credits = Decimal(course.total_credits)
-        gp = o.grade_point
+        su = o.status in ug_calc.SU_STATUSES          # non-credit: no credits, no grade point, never in the GPA
+        credits = None if su else Decimal(course.total_credits)
+        gp = None if su else o.grade_point
+        grace = a.get("grace") or {}
         lines.append(UgYearResultCourse(
             offering_id=a["offering_id"], course_id=course_id, gradesheet_id=sheet.id, entry_id=entry.id, course_number=course.course_number, course_title=course.title, status=o.status,
             marks={c: {"marks": None if v is None else str(v), "max": str(comps[c].max_marks)} for c, v in marks.items()} if o.status in ("pass", "F") and not entry.is_absent else {},
             internal_20=o.internal_20, practical_40=o.practical_40, theory_papers_40=o.theory_papers_40, theory_60=o.theory_60, total_100=o.total_100, percent=o.percent, grade_point=gp,
             credits=credits, credit_points=None if gp is None else gp * credits, practical_pass=o.practical_pass, theory_pass=o.theory_pass, course_pass=o.course_pass,
-            attempt_kind=sheet.gradesheet_type, attempt_no=sorted({x["cal"] for x in upto if x["course_id"] == course_id}).index(a["cal"]) + 1, calendar_id=a["calendar_id"], sort_order=n))
+            attempt_kind=sheet.gradesheet_type, attempt_no=sorted({x["cal"] for x in upto if x["course_id"] == course_id}).index(a["cal"]) + 1, calendar_id=a["calendar_id"], sort_order=n,
+            grace_theory=grace.get("theory"), grace_practical=grace.get("practical"), moderation_proposal_id=grace.get("proposal_id"), ncc=bool(a.get("ncc"))))
     cal = await db.get(AcademicCalendar, body.calendar_id)
     owed = await _owed(db, state)
-    gpa = ug_rules.year_gpa([{"credits": ln.credits, "grade_point": ln.grade_point} for ln in lines]) if ug_rules.gpa_applicable(state["outcome"]) else None
+    graded = [ln for ln in lines if ln.credits is not None]       # S / US lines are outside the GPA and the credit totals
+    gpa = ug_rules.year_gpa([{"credits": ln.credits, "grade_point": ln.grade_point} for ln in graded]) if ug_rules.gpa_applicable(state["outcome"]) and graded else None
     snap = dict(outcome=state["outcome"], status="compiled", student_name=student.full_name, student_roll=student.student_roll, program_name=program.name,
                 academic_year=cal.academic_year if cal else None, compiled_by=coe.id, compiled_at=datetime.now(timezone.utc), obligations=owed, gpa=gpa,
-                total_credits=sum((ln.credits for ln in lines), Decimal(0)) if gpa is not None else None,
-                total_credit_points=sum((ln.credit_points for ln in lines), Decimal(0)) if gpa is not None else None)
+                total_credits=sum((ln.credits for ln in graded), Decimal(0)) if gpa is not None else None,
+                total_credit_points=sum((ln.credit_points for ln in graded), Decimal(0)) if gpa is not None else None)
     if existing:
         old_lines = list((await db.execute(select(UgYearResultCourse).where(UgYearResultCourse.result_id == existing.id))).scalars().all())
         db.add(UgYearResultVersion(result_id=existing.id, version=existing.version, outcome=existing.outcome, status=existing.status, gpa=existing.gpa, snapshot=_snapshot(old_lines, existing.obligations or []),
@@ -496,6 +569,25 @@ async def coe_compile(body: CompileIn, db: AsyncSession = Depends(get_db), user:
     return {"compiled": compiled, "errors": errors}
 
 
+async def _moderation_gate(db: AsyncSession, r: UgYearResult) -> tuple:
+    """MANDATORY moderation -> (refusal or None, legacy). A professional-year result is published only after the batch's moderation committee has the Dean's final
+    approval (with grace or with zero grace) AND the result was (re)compiled after that approval, so the approved grace is in it.
+    Transition (docs/UG_EXPANSION_IMPLEMENTATION_STATUS.md §6): a result that was ALREADY PUBLISHED before its batch had a Dean-approved moderation (necessarily before
+    moderation became mandatory - this gate admits no other first publication) may be republished after a supplementary / make-up recompile without moderation: its
+    original examination was published long ago and there is nothing left to moderate. Such a republication is audited as `legacy`. A first publication never is."""
+    c = (await db.execute(select(UgModerationCommittee).where(UgModerationCommittee.calendar_id == r.calendar_id, UgModerationCommittee.program_id == r.program_id,
+                                                              UgModerationCommittee.professional_year == r.professional_year))).scalar_one_or_none()
+    moderated_at = c.moderated_at if c is not None and c.status == "moderated" else None
+    first = min((at for _, at in await ug.result_publications(db, UgYearResult.id == r.id)), default=None)
+    if first is not None and (moderated_at is None or first < moderated_at):
+        return None, True
+    if moderated_at is None:
+        return "Moderation is pending: the result can be published only after the Moderation Committee's Dean approval for this batch.", False
+    if r.compiled_at is None or r.compiled_at < moderated_at:
+        return "Recompile this result after the moderation approval before publishing it.", False
+    return None, False
+
+
 @router.post("/results/coe/publish")
 async def coe_publish(body: PublishIn, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(_COE))):
     """Publish compiled results (withheld ones too: what the student sees is decided by app.core.ug_visibility). No promotion / release side effect."""
@@ -506,9 +598,12 @@ async def coe_publish(body: PublishIn, db: AsyncSession = Depends(get_db), user:
             errors.append({"result_id": str(rid), "detail": "Result not found."})
         elif r.status == "published":
             errors.append({"result_id": str(rid), "detail": "Already published."})
+        elif (gate := await _moderation_gate(db, r))[0] is not None:
+            errors.append({"result_id": str(rid), "detail": gate[0]})
         else:
             r.status, r.published_by, r.published_at = "published", user.id, datetime.now(timezone.utc)
-            ug.audit(db, user, "ug.result.publish", "ug_year_result", r.id, {"student_id": str(r.student_id), "professional_year": r.professional_year, "outcome": r.outcome, "version": r.version})
+            ug.audit(db, user, "ug.result.publish", "ug_year_result", r.id, {"student_id": str(r.student_id), "professional_year": r.professional_year, "outcome": r.outcome, "version": r.version,
+                                                                         "moderation": "legacy_republication" if gate[1] else "moderated"})
             ug.notify(db, r.student_id, "Result published", f"Your {YEAR_LABELS[r.professional_year]} result has been published.", "ug_year_result", r.id)
             published.append(str(rid))
     await db.commit()
@@ -520,7 +615,8 @@ def _course_dict(c: UgYearResultCourse, academic_year: Optional[str] = None) -> 
             "theory_papers_40": ug_calc.display3(c.theory_papers_40), "theory_60": ug_calc.display3(c.theory_60), "total_100": ug_calc.display3(c.total_100),
             "percent": ug_calc.display2(c.percent), "grade_point": None if c.grade_point is None else ug_rules.show3(c.grade_point), "credits": None if c.credits is None else float(c.credits),
             "practical_pass": c.practical_pass, "theory_pass": c.theory_pass, "course_pass": c.course_pass, "marks": c.marks,
-            "attempt_kind": c.attempt_kind, "attempt_no": c.attempt_no, "academic_year": academic_year}
+            "attempt_kind": c.attempt_kind, "attempt_no": c.attempt_no, "academic_year": academic_year, "non_credit": c.status in ug_calc.SU_STATUSES, "ncc": c.ncc,
+            "grace_theory": ug_calc.display2(c.grace_theory), "grace_practical": ug_calc.display2(c.grace_practical)}
 
 
 async def _load_result(db: AsyncSession, rid: UUID) -> Optional[UgYearResult]:
@@ -590,3 +686,76 @@ async def result_detail(result_id: UUID, db: AsyncSession = Depends(get_db), use
             "total_credits": None if r.total_credits is None else float(r.total_credits), "owed": r.obligations or [], "courses": await _course_dicts(db, r, marks=True),
             "versions": [{"version": v.version, "outcome": v.outcome, "status": v.status, "gpa": _gpa_text(v.gpa), "compiled_at": _iso(v.compiled_at), "published_at": _iso(v.published_at),
                           "superseded_at": _iso(v.superseded_at), "courses": v.snapshot.get("courses", [])} for v in versions]}
+
+
+# ── Whole-year repeat limits: report and Super Admin overrides ───────────────
+
+@router.get("/repeat-limits/report")
+async def repeat_limit_report(db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.SUPER_ADMIN, _COE))):
+    """Read-only impact report: every UG student who has a whole-year repeat event, with the derived counts and whether the limits block a repeat - run it before
+    switching UG_REPEAT_LIMITS_ENFORCED on."""
+    ids = list((await db.execute(select(User.id).join(Program, Program.id == User.program_id).where(Program.level == "UG", student_user_clause()))).scalars().all())
+    rs = await ug.repeat_status(db, ids) if ids else {}
+    names = {u.id: u for u in (await db.execute(select(User).where(User.id.in_(ids)))).scalars().all()} if ids else {}
+    rows = [{"student_id": str(sid), "name": names[sid].full_name, "roll": names[sid].student_roll, **_repeat_dict(v)} for sid, v in rs.items() if v["usage"]["total"] or v["blocked"]]
+    return {"enforced": settings.UG_REPEAT_LIMITS_ENFORCED, "year_limit": settings.UG_YEAR_REPEAT_LIMIT, "lifecycle_limit": settings.UG_LIFECYCLE_REPEAT_LIMIT, "students": rows}
+
+
+class OverrideIn(BaseModel):
+    student_id: UUID
+    scope: str
+    professional_year: Optional[int] = None
+    additional_repeats: int = 1
+    reason: str
+
+    @field_validator("reason")
+    @classmethod
+    def _reason(cls, v: str) -> str:
+        if len((v or "").strip()) < 10:
+            raise ValueError("A reason of at least 10 characters is required.")
+        return v.strip()
+
+
+class RevokeIn(BaseModel):
+    reason: str
+
+    @field_validator("reason")
+    @classmethod
+    def _reason(cls, v: str) -> str:
+        if len((v or "").strip()) < 10:
+            raise ValueError("A reason of at least 10 characters is required.")
+        return v.strip()
+
+
+@router.post("/repeat-overrides", status_code=201)
+async def create_repeat_override(body: OverrideIn, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.SUPER_ADMIN))):
+    """Super Admin: allow additional whole-year repeat(s) for ONE student - for one professional year (`scope`='year') or the lifecycle limit (`scope`='lifecycle').
+    The derived repeat count is never changed or reset; the allowance grows. Audited (actor, time, student, scope, reason)."""
+    await _ug_student(db, body.student_id)
+    if body.scope not in ("year", "lifecycle"):
+        raise HTTPException(422, "Scope must be 'year' or 'lifecycle'.")
+    if (body.scope == "year") != (body.professional_year in (1, 2, 3, 4)) or (body.scope == "lifecycle" and body.professional_year is not None):
+        raise HTTPException(422, "A 'year' override needs the professional year (1-4); a 'lifecycle' override has none.")
+    if not 1 <= body.additional_repeats <= 4:
+        raise HTTPException(422, "Additional repeats must be between 1 and 4.")
+    o = UgRepeatOverride(student_id=body.student_id, scope=body.scope, professional_year=body.professional_year, additional_repeats=body.additional_repeats,
+                         reason=body.reason, authorised_by=user.id)
+    db.add(o)
+    await db.flush()
+    ug.audit(db, user, "ug.repeat_override.create", "ug_repeat_override", o.id, {"student_id": str(body.student_id), "scope": body.scope,
+             "professional_year": body.professional_year, "additional_repeats": body.additional_repeats, "reason": body.reason})
+    await db.commit()
+    return {"id": str(o.id)}
+
+
+@router.post("/repeat-overrides/{override_id}/revoke")
+async def revoke_repeat_override(override_id: UUID, body: RevokeIn, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.SUPER_ADMIN))):
+    o = (await db.execute(select(UgRepeatOverride).where(UgRepeatOverride.id == override_id).with_for_update())).scalar_one_or_none()
+    if not o:
+        raise HTTPException(404, "Override not found.")
+    if o.revoked_at is not None:
+        raise HTTPException(409, "This override is already revoked.")
+    o.revoked_at, o.revoked_by, o.revoke_reason = datetime.now(timezone.utc), user.id, body.reason
+    ug.audit(db, user, "ug.repeat_override.revoke", "ug_repeat_override", o.id, {"student_id": str(o.student_id), "reason": body.reason})
+    await db.commit()
+    return {"message": "Override revoked."}

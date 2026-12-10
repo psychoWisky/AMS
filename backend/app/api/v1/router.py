@@ -1,4 +1,5 @@
 from fastapi import APIRouter
+from app.api.v1.endpoints import ug_moderation, ug_internship
 from app.api.v1.endpoints import (
     auth, academic_calendar, courses, enrollment, grading,
     research, notifications, departments, admit_card, admission,
@@ -37,6 +38,8 @@ api_router.include_router(requests.router)
 api_router.include_router(revisions.router)
 api_router.include_router(results.router)
 api_router.include_router(ug.router)
+api_router.include_router(ug_moderation.router)
+api_router.include_router(ug_internship.router)
 api_router.include_router(sap_auth.router)
 api_router.include_router(sap_portal.router)
 api_router.include_router(sap_admin_foundations.router)

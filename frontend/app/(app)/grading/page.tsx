@@ -8,7 +8,7 @@ import { api } from "@/services/api";
 import { useRole } from "@/stores/auth.store";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { GradesheetStructureModal } from "@/components/ui/gradesheet-modal";
-import { UgCreateModal, UgMarksGrid } from "@/components/ui/ug-gradesheet";
+import { UgCreateModal, UgMarksGrid, UgSuGrid } from "@/components/ui/ug-gradesheet";
 import { UG_YEAR_LABELS } from "@/lib/ug";
 import { PastGradesheetsButton } from "@/components/ui/past-gradesheets";
 import {
@@ -231,7 +231,7 @@ function ManageOffering({ offeringId, onBack }: { offeringId: string; onBack: ()
           </div>
           {/* UG: a full navigation — router.push after this modal's mutation left the page on the offering in the production build (browser run) */}
           {showCreate && data.offering.professional_year && (
-            <UgCreateModal offeringId={data.offering.id} onClose={() => setShowCreate(false)} onSaved={(id) => { window.location.assign(`/grading?sheet=${id}`); }} />
+            <UgCreateModal offeringId={data.offering.id} su={!!data.offering.ug_su} onClose={() => setShowCreate(false)} onSaved={(id) => { window.location.assign(`/grading?sheet=${id}`); }} />
           )}
           {showCreate && !data.offering.professional_year && (
             <GradesheetStructureModal key={data.offering.id} mode="create" offering={data.offering} students={data.students} sheets={data.sheets}
@@ -413,7 +413,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
             <div key={l}><p className="text-gray-600">{l}</p><p className="font-semibold">{v ?? "—"}</p></div>
           ))}
         </div>
-        {su ? <p className="text-sm text-gray-700 mt-3">Non-credit course — graded S / US / I (not counted in the GPA).</p> : <p className="text-sm text-gray-700 mt-3">
+        {su ? <p className="text-sm text-gray-700 mt-3">{isUg ? "Non-credit course — graded S / US (no grade point; not counted in the GPA)." : "Non-credit course — graded S / US / I (not counted in the GPA)."}</p> : <p className="text-sm text-gray-700 mt-3">
           Theory {fmt(d.structure.total_theory_marks)} (pass {fmt(d.structure.theory_pass_marks)}) · Practical {fmt(d.structure.total_practical_marks)} (pass {fmt(d.structure.practical_pass_marks)})
         </p>}
       </div>
@@ -423,7 +423,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
           <h2 className="text-base font-bold text-gray-900">Student Grades</h2>
           {editable && dirty && <span className="text-sm text-amber-700 font-semibold">Unsaved changes — save to recalculate grades</span>}
         </div>
-        {isUg ? <UgMarksGrid d={d} sheetId={sheetId} onSaved={refresh} onDirty={setDirty} /> : su ? (
+        {isUg ? (su ? <UgSuGrid d={d} sheetId={sheetId} onSaved={refresh} onDirty={setDirty} /> : <UgMarksGrid d={d} sheetId={sheetId} onSaved={refresh} onDirty={setDirty} />) : su ? (
           <div className="overflow-auto max-h-[70vh]">
             <table className="w-full text-sm border-collapse">
               <thead className="bg-gray-50 sticky top-0 z-10"><tr>

@@ -99,7 +99,7 @@ from app.core import ug as ug_core
 from app.core.student_scope import (
     resolve_student_scope as _resolve_student_scope,
     resolve_student_department_id as _student_department_id,
-    INCHARGE_SCOPE_ROLES, incharge_scopes_held, incharge_can_access_program, resolve_student_program,
+    INCHARGE_SCOPE_ROLES, incharge_scopes_held, incharge_can_access_program, resolve_student_program, ug_student_program,
     incharge_scope_clause, course_open_to_student_level,
 )
 # Major/Minor/Supporting discipline validation (this task) — shared with PPW
@@ -722,11 +722,11 @@ async def enroll(
         raise HTTPException(400, "Course offering not available for enrollment.")
 
     # Server-side eligibility authorization — never trust the frontend's course list.
+    if await ug_student_program(user, db):      # UG (college-based, no department needed): courses are allocated automatically per professional year
+        raise HTTPException(403, ug_core.UG_SELF_REGISTRATION_MESSAGE)
     scope = await _resolve_student_scope(user, db)
     if not scope:
         raise HTTPException(403, "Your academic program is not configured; contact administration.")
-    if scope["level"] == "UG":     # UG workflow: courses are allocated automatically per professional year; no selection, no registration card
-        raise HTTPException(403, ug_core.UG_SELF_REGISTRATION_MESSAGE)
     # Course-visibility change: department is no longer part of eligibility —
     # a student may enroll in any department's offering, subject to every
     # OTHER existing rule (program level, published status, capacity,
@@ -847,12 +847,11 @@ async def register_courses(
     if len(set(body.offering_ids)) != len(body.offering_ids):
         raise HTTPException(400, "Duplicate course selected.")
 
+    if await ug_student_program(user, db):      # UG (college-based, no department needed): courses are allocated automatically per professional year
+        raise HTTPException(403, ug_core.UG_SELF_REGISTRATION_MESSAGE)
     scope = await _resolve_student_scope(user, db)
     if not scope:
         raise HTTPException(403, "Your academic program is not configured; contact administration.")
-
-    if scope["level"] == "UG":     # UG workflow: courses are allocated automatically per professional year; no selection, no registration card
-        raise HTTPException(403, ug_core.UG_SELF_REGISTRATION_MESSAGE)
     semester = await db.get(Semester, body.semester_id)
     if not semester or semester.sem_type == ug_core.UG_SESSION_TYPE:
         raise HTTPException(404, "Semester not found.")

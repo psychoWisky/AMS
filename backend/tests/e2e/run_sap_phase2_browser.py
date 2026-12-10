@@ -7,6 +7,7 @@
     ./.venv/Scripts/python.exe -m tests.e2e.run_sap_phase2_browser --integration   # AMS-SAP integration: semester mapping, repeat placement, AMS registration gate
     ./.venv/Scripts/python.exe -m tests.e2e.run_sap_phase2_browser --ug-sheet      # UG gradesheet screens: teacher, peer, HOD, Incharge, CoE, 24-hour peer timeout
     ./.venv/Scripts/python.exe -m tests.e2e.run_sap_phase2_browser --ug            # UG professional-year workflow: year assignment, CoE compile/publish, student view
+    ./.venv/Scripts/python.exe -m tests.e2e.run_sap_phase2_browser --ug-expansion  # UG moderation committee + grace, VCC internship, non-credit S / US gradesheet
 
 What it does (and refuses to do):
   * creates a DISPOSABLE database (tests/sap_harness.py: loopback only, cloned from the local development schema, dropped at the end) and
@@ -131,8 +132,53 @@ async def _seed_ug() -> dict:
     assert (await T.api("POST", f"/grading/sheets/{sid}/submit", "fac1")).status_code == 200
     await T.finish_chain(sid, {"s1": (100, 100), "s2": (100, 100)}, peer="fac2")
     await H.sql("update ams_users set date_of_birth = '2003-01-01', gender = 'Male', father_name = 'ZZTEST', address = 'ZZTEST address' where id in (:a, :b, :c)", a=T.W["u"]["s1"], b=T.W["u"]["s2"], c=T.W["u"]["s3"])
+    await T.mk("dean", UserRole.DEAN)          # mandatory moderation: the batch is moderated (API) between the browser compile and publication
     return {"pw": H.PW, "adm": H.email("adm"), "coe": H.email("coe"), "s1": H.email("s1"), "s2": H.email("s2"), "s3": H.email("s3"), "s3_name": "ZZTEST UGs3", "s1_name": "ZZTEST UGs1",
-            "s2_name": "ZZTEST UGs2", "offering": T.W["off"]["c1"]}
+            "s2_name": "ZZTEST UGs2", "offering": T.W["off"]["c1"], "incv": H.email("incv"), "fac2": H.email("fac2"), "fac3": H.email("fac3"), "dean": H.email("dean"),
+            "fac2_id": str(T.W["u"]["fac2"]), "fac3_id": str(T.W["u"]["fac3"]), "cal": str(T.W["cal"]), "prog": str(T.W["pa"])}
+
+
+async def _seed_ug_expansion() -> dict:
+    """UG expansion journeys (`--ug-expansion`, backend with UG_NONCREDIT_ENABLED + UG_INTERNSHIP_ENABLED): (a) intern i1 completed years 1-4 (one passed course per year,
+    calendar X; the 4th Professional moderated + published via API) - the browser forwards, the VCC Director enters S, the CoE compiles and publishes, i1 sees the final
+    result; (b) a year-1 batch (calendar Y: credit course gA - s1 passes, s2 has theory 29.5/60 = F) compiled via API - the browser forms the committee, appoints the
+    professors, Professor 1 proposes +1 theory grace with the live preview, Professor 2 and the Dean approve, the CoE sees publication refused, recompiles and publishes;
+    (c) a non-credit course nc (calendar Z, year 1) - the teacher generates an S / US sheet (no practical fields) and grades it."""
+    from tests import test_ug_workflow as T
+    from tests import test_ug_academic_rules as A
+    from tests import test_ug_expansion as E
+    await T.t_a_world()
+    await T.mk("dean", UserRole.DEAN)
+    await T.mk("vcc", UserRole.VCC_DIRECTOR)
+    cx, cy, cz = await H.new_calendar("ugex_x", 2097), T.W["cal"], await H.new_calendar("ugex_z", 2098)
+    await T.mk("i1", UserRole.STUDENT, T.W["d1"], T.W["pa"])
+    for y in (1, 2, 3, 4):                                                    # nobody else holds a year yet, so only i1 is enrolled in these
+        assert (await T.api("PUT", f"/ug/students/{T.uid('i1')}/professional-year", "adm", json={"professional_year": y})).status_code == 200
+        await A.mk_course(f"y{y}", 2, 1)
+        await A.mk_off(f"y{y}@x", cx, f"y{y}", y)
+        await A.run_sheet(f"y{y}@x", {"i1": E.PASS}, student_ids=["i1"])
+    await A.compile_(("i1",), cx, 4)
+    await T.moderate(cx, T.W["pa"], 4)
+    out = await A.compile_(("i1",), cx, 4)
+    r = await T.api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": [out["compiled"][0]["result_id"]]})
+    assert r.json()["published"], r.text
+    for k in ("s1", "s2"):
+        assert (await T.api("PUT", f"/ug/students/{T.uid(k)}/professional-year", "adm", json={"professional_year": 1})).status_code == 200
+    await A.mk_course("gA", 2, 1)
+    await A.mk_off("gA@y", cy, "gA", 1)
+    await A.run_sheet("gA@y", {"s1": E.PASS, "s2": E.F295}, student_ids=["s1", "s2"])
+    out = await A.compile_(("s1", "s2"), cy, 1)
+    assert not out["errors"], out
+    await E.mk_course("nc", credit_type="non_credit", th=1, pr=0)
+    await A.mk_off("nc@z", cz, "nc", 1)
+    await H.sql("update ams_users set date_of_birth = '2003-01-01', gender = 'Male', father_name = 'ZZTEST', address = 'ZZTEST address' where id in (:a, :b, :c)",
+                a=T.W["u"]["s1"], b=T.W["u"]["s2"], c=T.W["u"]["i1"])
+    names = {k: f"ZZTEST UG{k}" for k in ("s1", "s2", "i1")}
+    return {"pw": H.PW, **{k: H.email(k) for k in ("adm", "coe", "incv", "fac1", "fac2", "fac3", "dean", "vcc", "s1", "s2", "i1")}, "names": names,
+            "year_y": (await H.scalar("select academic_year from ams_academic_calendars where id = :c", c=cy)),
+            "year_x": (await H.scalar("select academic_year from ams_academic_calendars where id = :c", c=cx)),
+            "gA": (await H.scalar("select course_number from ams_courses where id = :c", c=A.W["course"]["gA"])),
+            "off_nc": T.W["off"]["nc@z"], "off_gA": T.W["off"]["gA@y"], "fac2_id": str(T.W["u"]["fac2"]), "fac3_id": str(T.W["u"]["fac3"]), "prog_id": str(T.W["pa"]), "prog_name": await H.scalar("select name from ams_programs where id = :p", p=T.W["pa"])}
 
 
 async def _seed_ug_sheet() -> dict:
@@ -152,6 +198,7 @@ async def _seed_ug_sheet() -> dict:
 async def main() -> int:
     finance, admin_ui, integration, ug = "--finance" in sys.argv, "--admin" in sys.argv, "--integration" in sys.argv, "--ug" in sys.argv
     ug_sheet = "--ug-sheet" in sys.argv
+    ug_exp = "--ug-expansion" in sys.argv
     print(f"SAP {'AMS-SAP integration' if integration else 'Phase 5B administrator UI' if admin_ui else 'Phase 4 Finance' if finance else 'Phase 2'} browser run — disposable database {H.TEST_DB}")
     await H.verify_connection()
     procs: list[subprocess.Popen] = []
@@ -162,12 +209,13 @@ async def main() -> int:
                 raise SystemExit(f"Port {port} is already in use: refusing to start (and never to drive an already-running stack).")
         if not (FRONTEND_DIR / ".next").exists():
             raise SystemExit("The frontend is not built. Run: cd frontend && NEXT_PUBLIC_API_URL=http://localhost:8001/api/v1 npm run build")
-        cfg = await (_seed_ug_sheet() if ug_sheet else _seed_ug() if ug else _seed_integration() if integration else _seed_admin_ui() if admin_ui else _seed_finance() if finance else _seed())
+        cfg = await (_seed_ug_expansion() if ug_exp else _seed_ug_sheet() if ug_sheet else _seed_ug() if ug else _seed_integration() if integration else _seed_admin_ui() if admin_ui else _seed_finance() if finance else _seed())
         cfg_path = Path(tempfile.mkdtemp(prefix="sap_e2e_")) / "config.json"
         cfg_path.write_text(json.dumps(cfg))
         env = {**os.environ, "DATABASE_URL": os.environ["DATABASE_URL"], "ENVIRONMENT": "development", "SAP_PAYMENT_GATEWAY": "simulator",
                "SAP_FRONTEND_URL": f"http://localhost:{WEB_PORT}", "SAP_PUBLIC_API_URL": f"http://localhost:{API_PORT}",
-               **({"SAP_STANDING_ENFORCED": "true", "SAP_REGISTRATION_GATE_ENABLED": "true"} if integration else {})}      # this process only; no environment file is touched
+               **({"SAP_STANDING_ENFORCED": "true", "SAP_REGISTRATION_GATE_ENABLED": "true"} if integration else {}),
+               **({"UG_NONCREDIT_ENABLED": "true", "UG_INTERNSHIP_ENABLED": "true"} if ug_exp else {})}      # this process only; no environment file is touched
         procs.append(subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(API_PORT)], cwd=BACKEND_DIR, env=env,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         _wait(f"http://127.0.0.1:{API_PORT}/docs")
@@ -175,7 +223,7 @@ async def main() -> int:
         procs.append(subprocess.Popen([npx, "next", "start", "-p", str(WEB_PORT)], cwd=FRONTEND_DIR, env={**os.environ},
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         _wait(f"http://localhost:{WEB_PORT}/sap/login")
-        r = subprocess.run([sys.executable, "-m", "tests.e2e.ug_gradesheet_browser" if ug_sheet else "tests.e2e.ug_browser" if ug else "tests.e2e.sap_integration_browser" if integration else "tests.e2e.sap_phase5_admin_browser" if admin_ui else "tests.e2e.sap_phase4_finance_browser" if finance else "tests.e2e.sap_phase2_browser"], cwd=BACKEND_DIR, env={**env, "SAP_E2E_CONFIG": str(cfg_path)})
+        r = subprocess.run([sys.executable, "-m", "tests.e2e.ug_expansion_browser" if ug_exp else "tests.e2e.ug_gradesheet_browser" if ug_sheet else "tests.e2e.ug_browser" if ug else "tests.e2e.sap_integration_browser" if integration else "tests.e2e.sap_phase5_admin_browser" if admin_ui else "tests.e2e.sap_phase4_finance_browser" if finance else "tests.e2e.sap_phase2_browser"], cwd=BACKEND_DIR, env={**env, "SAP_E2E_CONFIG": str(cfg_path)})
         rc = r.returncode
     finally:
         for p in procs:
