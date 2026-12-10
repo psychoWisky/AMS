@@ -339,6 +339,11 @@ async def t_receipt_required_and_viewable():
         assert r.status_code == 200 and r.content.startswith(b"\x89PNG"), (key, r.status_code)
     d = (await _call("GET", f"/comprehensive-exam/applications/{S['APP_PG']}", TOK["s_pg"])).json()
     assert d["receipt_filename"] == "receipt.png"
+    mine = (await _call("GET", "/comprehensive-exam/external-panel/mine", TOK["ma_x"])).json()   # "Your students" (PhD only, own advisees)
+    assert S["APP_PHD"] in {r["application_id"] for r in mine} and all(r["status_label"] for r in mine)
+    assert (await _call("GET", "/comprehensive-exam/external-panel/mine", TOK["ma_y"])).json() == []
+    assert (await _call("GET", "/comprehensive-exam/external-panel/completed", TOK["hod_a"])).status_code == 200
+    assert (await _call("GET", "/comprehensive-exam/external-panel/completed", TOK["ma_x"])).status_code == 403
 
 
 async def t_major_below_20_rejected():

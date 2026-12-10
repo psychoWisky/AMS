@@ -74,6 +74,7 @@ router = APIRouter(prefix="/comprehensive-exam", tags=["Comprehensive Examinatio
 
 # (Major, Minor) completed credits needed to apply, by degree level.
 CREDITS_REQUIRED = {"PG": (20, 8), "PhD": (12, 6)}
+PANEL_STAGE_LABELS = {"hod": "HOD", "incharge_academic_cell": "Incharge Academic Cell", "dpgs": "DPGS", "vc": "Vice Chancellor"}
 _APPROVER_ROLES = (UserRole.SUPER_ADMIN, UserRole.FACULTY, UserRole.HOD, *INCHARGE_SCOPE_ROLES, UserRole.DPGS)
 _SUBTITLES = {"PG": "( Internal Oral Comprehensive )", "PhD": "( Pre Oral Comprehensive )"}
 _MAX_BYTES = settings.MAX_FILE_SIZE_MB * 1024 * 1024
@@ -1061,6 +1062,41 @@ async def list_external_panel_eligible(db: AsyncSession = Depends(get_db), user:
     return eligible
 
 
+@router.get("/external-panel/mine")
+async def list_my_external_panels(db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.FACULTY, UserRole.HOD, UserRole.SUPER_ADMIN))):
+    """Every PhD Comprehensive Examination student in the caller's scope (Major Advisor: own advisees; HOD: department) with where their
+    External Examiner panel stands — the "Your students" table, like Thesis's. `can_propose` is the same rule as `/external-panel/eligible`."""
+    q = (select(ComprehensiveExamApplication).options(selectinload(ComprehensiveExamApplication.student))
+         .where(ComprehensiveExamApplication.degree_level == "PhD"))
+    if user.active_role == UserRole.FACULTY:
+        q = q.where(ComprehensiveExamApplication.ma_id == user.id)
+    elif user.active_role == UserRole.HOD:
+        if not user.active_department_id:
+            return []
+        q = q.join(User, User.id == ComprehensiveExamApplication.student_id).where(User.department_id == user.active_department_id)
+    rows = []
+    for a in (await db.execute(q)).scalars().all():
+        viva_ok = await _first_approved_viva_report_exists(a.id, db)
+        panel = (await db.execute(select(ComprehensiveExamExternalPanelSelection).options(selectinload(ComprehensiveExamExternalPanelSelection.cycles))
+                                  .where(ComprehensiveExamExternalPanelSelection.application_id == a.id))).scalar_one_or_none()
+        cycle = max(panel.cycles, key=lambda c: c.cycle_number) if panel and panel.cycles else None
+        if cycle and cycle.status == "active":
+            stage = _panel_current_stage(cycle)
+            status, label = "pending", f"Pending: {PANEL_STAGE_LABELS.get(stage, stage)}"
+        elif cycle and cycle.status == "approved":
+            status, label = "approved", "External Examiner selected"
+        elif cycle:
+            status, label = "reverted", "Reverted"
+        elif viva_ok:
+            status, label = "not_proposed", "Not proposed yet"
+        else:
+            status, label = "waiting_viva", "Waiting for the first Internal Viva Report approval"
+        rows.append({"application_id": str(a.id), "student_name": a.student.full_name if a.student else None,
+                     "student_roll": a.student.student_roll if a.student else None, "status": status, "status_label": label,
+                     "can_propose": viva_ok and status in ("not_proposed", "reverted")})
+    return rows
+
+
 @router.post("/external-panel", status_code=201)
 async def propose_external_panel(body: ExternalPanelProposeIn, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.FACULTY, UserRole.SUPER_ADMIN))):
     """Major Advisor proposes exactly 5 external examiners for a PhD student's Comprehensive
@@ -1189,6 +1225,40 @@ async def list_external_panel_pending_approvals(
             "submitted_at": c.submitted_at.isoformat() if c.submitted_at else None,
         })
     rows.sort(key=lambda r: r["submitted_at"] or "")
+    return await drop_withdrawn(db, rows)
+
+
+@router.get("/external-panel/completed")
+async def list_external_panel_completed(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_roles(UserRole.HOD, *INCHARGE_SCOPE_ROLES, UserRole.DPGS, UserRole.VICE_CHANCELLOR, UserRole.SUPER_ADMIN)),
+):
+    """Panels whose External Examiner the VC has already selected, within the caller's own scope (HOD: department; Incharge: programme scope;
+    DPGS / VC / Super Admin: all). Declared before `/external-panel/{cycle_id}` like `pending-approvals`."""
+    cycles = (await db.execute(
+        select(ComprehensiveExamExternalPanelCycle).options(
+            selectinload(ComprehensiveExamExternalPanelCycle.selection).selectinload(ComprehensiveExamExternalPanelSelection.application)
+            .selectinload(ComprehensiveExamApplication.student).selectinload(User.department),
+            selectinload(ComprehensiveExamExternalPanelCycle.selection).selectinload(ComprehensiveExamExternalPanelSelection.application)
+            .selectinload(ComprehensiveExamApplication.student).selectinload(User.program),
+        ).where(ComprehensiveExamExternalPanelCycle.status == "approved")
+    )).scalars().all()
+    rows = []
+    for c in cycles:
+        app_row = c.selection.application
+        student = app_row.student
+        if user.active_role == UserRole.HOD and not await _hod_dept_matches(app_row.student_id, user, db):
+            continue
+        if user.active_role in INCHARGE_SCOPE_ROLES and not incharge_can_access_program(incharge_scopes_held(user), student.program if student else None):
+            continue
+        rows.append({
+            "cycle_id": str(c.id), "application_id": str(app_row.id),
+            "student_name": student.full_name if student else None, "student_roll": student.student_roll if student else None,
+            "department_name": student.department.name if student and student.department else None,
+            "degree_level": app_row.degree_level, "current_stage": "approved",
+            "submitted_at": c.submitted_at.isoformat() if c.submitted_at else None,
+        })
+    rows.sort(key=lambda r: r["submitted_at"] or "", reverse=True)
     return await drop_withdrawn(db, rows)
 
 
