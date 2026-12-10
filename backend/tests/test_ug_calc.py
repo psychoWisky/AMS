@@ -177,6 +177,27 @@ def t_coe_conversion_is_exact_to_three_decimals_and_prescribed_only():
     assert r["practical_40"] == D("26.666667") and c(40, 60, "pr1") * 2 == D("26.666")
 
 
+def t_internal_and_theory_maxima_and_theory_pass_are_the_teachers_choice():
+    mx = {"it1": 50, "it2": 50, "it3": 50, "th1": 80, "th2": 80}
+    r = calc(marks(it=(50, 25, 0), th=(80, 40)), mx)
+    assert r["internal_20"] == D(15) and r["theory_papers_40"] == D(30) and r["theory_60"] == D(45), r      # 10 + 5; 20 + 10
+    assert calc(marks(), mx)["internal_20"] == D("12")                                                       # 30/50 -> 6 each (marks above a maximum are refused at entry)
+    border = calc(marks(it=(50, 50, 0), th=(40, 0)), mx)                                                   # theory = 20 + 10 = 30 / 60
+    assert border["theory_60"] == D(30)
+    assert border["theory_pass"] is True and calc(marks(it=(50, 50, 0), th=(40, 0)), mx, theory_pass=D(32))["theory_pass"] is False
+    assert calc(marks(it=(50, 50, 0), th=(48, 0)), mx, theory_pass=D(32))["theory_pass"] is True            # 20 + 12 = 32: exactly the chosen mark
+    assert calc(marks(it=(30, 30, 0), th=(100, 0)), None, theory_pass=D(0))["theory_pass"] is True           # 0 / unset = the 30 / 60 default (40 >= 30)
+    assert calc(marks(it=(0, 0, 0), th=(100, 40)), None, theory_pass=D(0))["theory_pass"] is False           # 28 < 30
+    specs = {s["code"]: s["max_marks"] for s in ug_calc.component_specs(D(25), D(50), D(80))}
+    assert specs == {"it1": D(50), "it2": D(50), "it3": D(50), "pr1": D(25), "pr2": D(25), "th1": D(80), "th2": D(80)}, specs
+    for bad in ((D(20), D(0), D(100)), (D(20), D(30), D(-1))):
+        try:
+            ug_calc.component_specs(*bad)
+            raise AssertionError(f"accepted {bad}")
+        except ValueError:
+            pass
+
+
 TESTS = [
     ("full marks = 100 (theory 60 + practical 40)", t_full_marks_is_100_with_60_theory_and_40_practical),
     ("internal: best two of three tests, each converted to 10", t_best_two_of_three_internal_tests_each_converted_out_of_10),
@@ -193,6 +214,7 @@ TESTS = [
     ("absence: authorised = AB, unauthorised = F; the P-and-absence overlap is pending (AVFU)", t_absence_authorised_is_ab_unauthorised_is_f_and_the_p_absence_overlap_is_pending),
     ("the practical pass mark is chosen by the teacher (exact boundary, default 20 / 40)", t_the_practical_pass_mark_is_the_teachers_choice),
     ("CoE conversion: prescribed maxima, 3 decimals (40/60 = 13.333), previews the calculation", t_coe_conversion_is_exact_to_three_decimals_and_prescribed_only),
+    ("internal test / theory paper maxima and the theory pass mark are the teacher's choice (exact boundary, defaults kept)", t_internal_and_theory_maxima_and_theory_pass_are_the_teachers_choice),
 ]
 
 if __name__ == "__main__":

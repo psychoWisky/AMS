@@ -88,6 +88,34 @@ def run():
         got = (t.get_by_label(f"Grade for {N['s1']}").input_value(), t.get_by_label(f"Grade for {N['s2']}").input_value())
         check("S / US grades are saved and shown after a reload", got == ("S", "US"), got)
 
+        # 1b. credit UG gradesheet: maxima / theory pass prefilled and editable; deleting the draft leaves the deleted sheet's page
+        t.goto(f"{FE}/grading?offering={D['off_dl']}")
+        t.get_by_role("button", name="Generate Gradesheet").click()
+        t.get_by_text("Generate UG Gradesheet").wait_for(timeout=20000)
+        pre = {k: t.locator(f"#ug-{k}").input_value() for k in ("imax", "pmax", "tmax", "tpass")}
+        check("UG dialog: internal test, practical, theory paper maxima and theory pass prefilled (30 / 20 / 100 / 30)", pre == {"imax": "30", "pmax": "20", "tmax": "100", "tpass": "30"}, pre)
+        t.locator("#ug-imax").fill("50"); t.locator("#ug-tmax").fill("80"); t.locator("#ug-tpass").fill("32")
+        t.locator(".fixed.inset-0").get_by_role("button", name="Generate", exact=True).click()
+        t.wait_for_url(lambda u: "sheet=" in u, timeout=30000)
+        sid = t.url.split("sheet=")[-1].split("&")[0]
+        ugd = (get(f"/grading/sheets/{sid}", token(D["fac1"])).json().get("ug") or {})
+        check("the teacher's maxima and theory pass are stored on the sheet", ugd.get("raw_max", {}).get("it1") == 50 and ugd.get("raw_max", {}).get("th1") == 80 and ugd.get("theory_pass_marks") == 32, ugd)
+        t.get_by_text("Theory ≥ 32/60").first.wait_for(timeout=30000)
+        logs = []
+        t.on("console", lambda m: logs.append(f"{m.type}: {m.text}"[:200]))
+        t.on("framenavigated", lambda f: logs.append(f"nav: {f.url}") if f == t.main_frame else None)
+        t.on("request", lambda r: logs.append(f"req: {r.method} {r.url}") if ("grading" in r.url or "_rsc" in r.url) else None)
+        t.get_by_role("button", name="Delete Draft").click()
+        t.locator("[role=dialog], .fixed.inset-0").get_by_role("button", name="Delete", exact=True).click()
+        try:
+            t.wait_for_url(lambda u: "sheet=" not in u, timeout=15000)
+            t.get_by_role("button", name="Generate Gradesheet").wait_for(timeout=20000)
+            left = True
+        except Exception:  # noqa: BLE001
+            left = False
+        check("deleting a draft leaves the deleted gradesheet's page (back to the course)", left, t.url + " | " + " | ".join(logs[-25:]))
+        check("the draft is gone", get(f"/grading/sheets/{sid}", token(D["fac1"])).status_code == 404)
+
         # 2. mandatory moderation
         coe = login(br, D["coe"])
         coe_group(coe)

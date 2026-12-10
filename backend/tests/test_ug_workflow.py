@@ -566,6 +566,38 @@ async def t_a_configurable_practical_maximum_scales_through_the_whole_chain():
     assert (str(row[0]), row[1], row[2], row[3], str(row[4])) == ("19.600000", False, True, False, "79.600000"), tuple(row)   # a high aggregate (79.6) never compensates 19.6 < 20
 
 
+async def t_teacher_set_internal_theory_maxima_and_theory_pass_scale_through_the_chain():
+    async with H.AsyncSessionLocal() as db:
+        c = Course(course_number=f"ZZU{H.TAG}ct", title="ZZTEST UG course ct", department_id=W["d1"], credit_theory=2, credit_practical=1, course_type="both", program_level="UG", category="core", credit_type="credit")
+        db.add(c)
+        await db.commit()
+        W["course"]["ct"] = c.id
+    assert (await offer("ct", "ct", year=3)).status_code == 201
+    assert (await api("PATCH", f"/courses/offerings/{W['off']['ct']}/status?status=published", "hod1")).status_code == 200
+    off = W["off"]["ct"]
+    for bad in ({"ug_internal_max": 0}, {"ug_theory_max": -1}, {"ug_theory_pass_marks": 61}, {"ug_theory_pass_marks": 0}):
+        r = await api("POST", "/grading/sheets", "fac1", json={"offering_id": off, **bad})
+        assert r.status_code == 400, (bad, r.status_code, r.text)
+    r = await api("POST", "/grading/sheets", "fac1", json={"offering_id": off, "ug_internal_max": 50, "ug_theory_max": 80, "ug_theory_pass_marks": 32})
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
+    d = await sheet_detail(sid, "fac1")
+    assert d["ug"]["raw_max"] == {"it1": 50, "it2": 50, "it3": 50, "pr1": 20, "pr2": 20, "th1": 80, "th2": 80} and d["ug"]["theory_pass_marks"] == 32, d["ug"]
+    assert (await fill(sid, {"s4": ((51, 50, 0), (20, 20))})).status_code == 400                       # above the teacher's internal maximum
+    assert (await fill(sid, {"s4": ((50, 50, 0), (20, 20))})).status_code == 200                       # best two 10 + 10 = 20
+    assert (await api("POST", f"/grading/sheets/{sid}/submit", "fac1")).status_code == 200
+    for who in ("fac2", "hod1", "incv"):
+        assert (await api("POST", f"/grading/sheets/{sid}/approve", who)).status_code == 200, who
+    r = await api("PUT", f"/ug/gradesheets/{sid}/theory-marks", "coe", json={"entries": [{"student_id": uid("s4"), "th1": 81, "th2": 0}]})
+    assert r.status_code == 400, r.text                                                                 # above the theory paper maximum (80)
+    r = await api("PUT", f"/ug/gradesheets/{sid}/theory-marks", "coe", json={"entries": [{"student_id": uid("s4"), "th1": 40, "th2": 0}]})
+    assert r.status_code == 200, r.text
+    r = await api("POST", f"/grading/sheets/{sid}/approve", "coe")
+    assert r.status_code == 200 and r.json()["status"] == "approved", r.text
+    row = (await H.sql("select theory_60, theory_pass, practical_pass, course_pass from ams_ug_entry_outcomes o join ams_grade_entries e on e.id = o.entry_id where e.sheet_id = :s", s=sid)).one()
+    assert (str(row[0]), row[1], row[2], row[3]) == ("30.000000", False, True, False), tuple(row)      # 20 + 40/80 x 20 = 30 < the teacher's 32: theory fails
+
+
 TESTS = [
     ("world: calendar, departments, UG / PG programmes, staff and students", t_a_world),
     ("schema at head 0076; existing gradesheets stay `standard`", t_schema_is_at_head_and_existing_gradesheets_stay_standard),
@@ -586,6 +618,7 @@ TESTS = [
     ("PG/PhD and SAP protection: semesters, lists, result compilation, registration, standing, gate", t_ug_never_enters_pg_semesters_result_compilation_registration_or_sap),
     ("audit coverage, role scope and revert", t_every_ug_action_is_audited_and_scoped),
     ("a configured practical raw maximum (50) scales through marks entry, approval and the outcome", t_a_configurable_practical_maximum_scales_through_the_whole_chain),
+    ("teacher-set internal / theory paper maxima and theory pass mark: validated, enforced at entry, used for the outcome", t_teacher_set_internal_theory_maxima_and_theory_pass_scale_through_the_chain),
 ]
 
 if __name__ == "__main__":

@@ -51,12 +51,14 @@ SU_STATUSES = ("S", "US")               # UG non-credit courses (no marks, no gr
 CONVERTED_MAX = {"it1": Decimal(10), "it2": Decimal(10), "it3": Decimal(10), "pr1": Decimal(20), "pr2": Decimal(20), "th1": Decimal(20), "th2": Decimal(20)}
 
 
-def component_specs(practical_max: Decimal = DEFAULT_PRACTICAL_RAW_MAX) -> list[dict]:
-    """The fixed gradesheet components of a UG course (same shape as the PG `GradesheetComponent` specs)."""
-    pm = Decimal(practical_max)
-    if pm <= 0:
-        raise ValueError("The practical maximum must be greater than zero.")
-    raw = {"it1": INTERNAL_RAW_MAX, "it2": INTERNAL_RAW_MAX, "it3": INTERNAL_RAW_MAX, "pr1": pm, "pr2": pm, "th1": THEORY_RAW_MAX, "th2": THEORY_RAW_MAX}
+def component_specs(practical_max: Decimal = DEFAULT_PRACTICAL_RAW_MAX, internal_max: Decimal = INTERNAL_RAW_MAX, theory_max: Decimal = THEORY_RAW_MAX) -> list[dict]:
+    """The fixed gradesheet components of a UG course (same shape as the PG `GradesheetComponent` specs). The RAW maximum of each internal test, practical and theory
+    paper is chosen by the course teacher per gradesheet (defaults 30 / 20 / 100); the CONVERTED maxima (10 / 20 / 20) never change."""
+    pm, im, tm = Decimal(practical_max), Decimal(internal_max), Decimal(theory_max)
+    for value, label in ((pm, "practical"), (im, "internal test"), (tm, "theory paper")):
+        if value <= 0:
+            raise ValueError(f"The {label} maximum must be greater than zero.")
+    raw = {"it1": im, "it2": im, "it3": im, "pr1": pm, "pr2": pm, "th1": tm, "th2": tm}
     return [{"code": c, "name": NAMES[c], "component_type": "practical" if c in PRACTICAL_CODES else "theory", "max_marks": raw[c], "sort_order": n} for n, c in enumerate(UG_CODES)]
 
 
@@ -140,8 +142,10 @@ def entry_status(attendance, is_absent: bool, absent_type: Optional[str], course
     return "pass" if course_pass else "F"
 
 
-def compute_course(marks: Mapping[str, object], practical_max: Optional[Mapping[str, object]] = None, practical_pass=None, grace_theory=None, grace_practical=None) -> dict:
-    """`marks`: code -> raw mark (None / missing = not entered). `practical_max`: code -> raw maximum of pr1 / pr2 (default 20). `practical_pass`: the raw pass mark of a practical
+def compute_course(marks: Mapping[str, object], practical_max: Optional[Mapping[str, object]] = None, practical_pass=None, grace_theory=None, grace_practical=None,
+                   theory_pass=None) -> dict:
+    """`marks`: code -> raw mark (None / missing = not entered). `practical_max`: code -> raw maximum of ANY component (the gradesheet's own; missing codes default to
+    internal 30, practical 20, theory paper 100). `theory_pass`: the gradesheet's Theory pass mark out of 60 (default 30). `practical_pass`: the raw pass mark of a practical
     examination chosen by the gradesheet's teacher (same scale as its maximum); the practical passes when the converted total reaches the same proportion of 40
     (default: half the maximum = 20 / 40).
     Returns the converted figures as Decimals plus the completeness / pass flags. A part that can not be computed yet is None; `course_pass` is None until every
@@ -149,7 +153,9 @@ def compute_course(marks: Mapping[str, object], practical_max: Optional[Mapping[
     MODERATION GRACE (`grace_theory` / `grace_practical`, from an approved moderation proposal): added to the converted Theory (/60) or Practical (/40) total BEFORE the
     pass decision, capped at the component maximum (58 + 3 -> 60, applied 2; unused grace is never redistributed). The raw marks are never changed; the grace actually
     applied is returned as `grace_theory_applied` / `grace_practical_applied`. Exact arithmetic, so recomputing is idempotent."""
-    pmax = {c: _frac((practical_max or {}).get(c)) or Fraction(DEFAULT_PRACTICAL_RAW_MAX) for c in PRACTICAL_CODES}
+    defaults = {**{c: INTERNAL_RAW_MAX for c in INTERNAL_CODES}, **{c: DEFAULT_PRACTICAL_RAW_MAX for c in PRACTICAL_CODES}, **{c: THEORY_RAW_MAX for c in THEORY_CODES}}
+    raw_max = {c: _frac((practical_max or {}).get(c)) or Fraction(defaults[c]) for c in UG_CODES}
+    pmax = {c: raw_max[c] for c in PRACTICAL_CODES}
     it = [_frac(marks.get(c)) for c in INTERNAL_CODES]
     pr = [_frac(marks.get(c)) for c in PRACTICAL_CODES]
     th = [_frac(marks.get(c)) for c in THEORY_CODES]
@@ -157,12 +163,12 @@ def compute_course(marks: Mapping[str, object], practical_max: Optional[Mapping[
 
     internal = practical = papers = None
     if internal_ok:
-        converted = sorted((x * INTERNAL_EACH / Fraction(INTERNAL_RAW_MAX) for x in it), reverse=True)          # best two of the three converted scores
+        converted = sorted((x * INTERNAL_EACH / raw_max[c] for x, c in zip(it, INTERNAL_CODES)), reverse=True)          # best two of the three converted scores
         internal = sum(converted[:INTERNAL_COUNTED], Fraction(0))
     if practical_ok:
         practical = sum((x * PRACTICAL_EACH / pmax[c] for x, c in zip(pr, PRACTICAL_CODES)), Fraction(0))
     if theory_ok:
-        papers = sum((x * THEORY_PAPER_EACH / Fraction(THEORY_RAW_MAX) for x in th), Fraction(0))
+        papers = sum((x * THEORY_PAPER_EACH / raw_max[c] for x, c in zip(th, THEORY_CODES)), Fraction(0))
 
     theory = internal + papers if internal is not None and papers is not None else None
     gt = gp = None
@@ -174,7 +180,8 @@ def compute_course(marks: Mapping[str, object], practical_max: Optional[Mapping[
         practical += gp
     total = theory + practical if theory is not None and practical is not None else None
     p_threshold = PRACTICAL_PASS if practical_pass is None else Fraction(PRACTICAL_MAX) * _frac(practical_pass) / pmax["pr1"]
-    theory_pass = None if theory is None else theory >= THEORY_PASS
+    t_threshold = _frac(theory_pass) if _frac(theory_pass) else THEORY_PASS      # an unset / zero stored value means the 30 / 60 default
+    theory_pass = None if theory is None else theory >= t_threshold
     practical_pass = None if practical is None else practical >= p_threshold
     course_pass = None if total is None else bool(theory_pass and practical_pass)
     d = lambda x: None if x is None else q6(x)   # noqa: E731

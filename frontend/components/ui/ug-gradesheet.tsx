@@ -73,7 +73,7 @@ export function UgMarksGrid({ d, sheetId, onSaved, onDirty }: { d: GradesheetDet
   return (
     <div data-testid="ug-grid">
       <div className="flex items-center justify-between mb-3">
-        <p className="text-sm text-gray-700">Best two of the three internal tests (each ÷3 → /10) count for 20 · each practical → /20 · each theory paper (÷5) → /20 (converted figures to 3 decimals). Pass: Theory ≥ 30/60 <b>and</b> Practical ≥ {d.ug?.practical_pass_marks ?? 10}/{d.ug?.practical_max?.pr1 ?? 20} per practical (default: half) — independently. Attendance of 60% or below = <b>P</b> (the course is repeated with the next batch); an authorised absence = <b>AB</b> (Make-up gradesheet).</p>
+        <p className="text-sm text-gray-700">Best two of the three internal tests (each /{maxOf("it1")} → /10) count for 20 · each practical (/{maxOf("pr1")}) → /20 · each theory paper (/{maxOf("th1")}) → /20 (converted figures to 3 decimals). Pass: Theory ≥ {d.ug?.theory_pass_marks ?? 30}/60 <b>and</b> Practical ≥ {d.ug?.practical_pass_marks ?? 10}/{d.ug?.practical_max?.pr1 ?? 20} per practical (default: half) — independently. Attendance of 60% or below = <b>P</b> (the course is repeated with the next batch); an authorised absence = <b>AB</b> (Make-up gradesheet).</p>
         {(canTeacher || canCoe) && (
           <div className="flex items-center gap-3">
             {canCoe && <button type="button" onClick={() => setShowConv((v) => !v)} className="px-3 py-2 border border-[#0D6E6E] text-[#0D6E6E] rounded-xl font-semibold hover:bg-[#E6F4F4]">{showConv ? "Hide" : "Show"} conversion</button>}
@@ -233,22 +233,29 @@ export function UgCreateModal({ offeringId, su = false, onClose, onSaved }: { of
   const [type, setType] = useState<"new" | "revised" | "make_up">("new");
   const [pmax, setPmax] = useState("20");
   const [ppass, setPpass] = useState("");
+  const [imax, setImax] = useState("30");      // raw maximum of each internal test (converted to 10)
+  const [tmax, setTmax] = useState("100");     // raw maximum of each theory paper (converted to 20; marks entered later by the CoE)
+  const [tpass, setTpass] = useState("30");    // Theory pass mark out of 60 (best-two internal 20 + papers 40)
+  const isNew = type === "new";                // a Revised / Make-up sheet keeps the earlier gradesheet's maxima and pass marks (server-enforced)
+  const valid = su || !isNew || (Number(imax) > 0 && Number(pmax) > 0 && Number(tmax) > 0 && Number(tpass) > 0 && Number(tpass) <= 60);
   const [repeat, setRepeat] = useState<string[]>([]);
   const create = useMutation({
     mutationFn: async () => (await api.post("/grading/sheets", su
       ? { offering_id: offeringId, gradesheet_type: type }
-      : { offering_id: offeringId, gradesheet_type: type, ug_practical_max: Number(pmax), ...(ppass.trim() === "" ? {} : { ug_practical_pass_marks: Number(ppass) }), ...(type !== "new" && repeat.length ? { ug_repeat_components: { "*": repeat } } : {}) })).data.id as string,
+      : { offering_id: offeringId, gradesheet_type: type,
+          ...(isNew ? { ug_internal_max: Number(imax), ug_practical_max: Number(pmax), ug_theory_max: Number(tmax), ug_theory_pass_marks: Number(tpass), ...(ppass.trim() === "" ? {} : { ug_practical_pass_marks: Number(ppass) }) } : {}),
+          ...(!isNew && repeat.length ? { ug_repeat_components: { "*": repeat } } : {}) })).data.id as string,
     onSuccess: (id) => { toast.success("UG gradesheet created."); onSaved(id); },
     onError: (e) => toast.error(apiErrorMessage(e, "Could not create the gradesheet.")),
   });
   const field = "w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]";
   return (
     <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6 max-h-[90vh] overflow-y-auto">
         <h3 className="text-xl font-bold text-gray-900 mb-1">Generate UG Gradesheet</h3>
         <p className="text-sm text-gray-700 mb-4">{su
           ? "Non-credit course: each student is graded S (Satisfactory) or US (Unsatisfactory). No marks, practicals or theory papers; not counted in the GPA."
-          : "Fixed structure: attendance, 3 internal tests (30 each), 2 practicals and 2 theory papers (entered later by the Controller of Examination)."}</p>
+          : "Attendance, 3 internal tests (best two count, each converted to 10), 2 practicals (each converted to 20) and 2 theory papers (each converted to 20, entered later by the Controller of Examination). The maximum marks below are prefilled with the defaults; change them if your examinations differ."}</p>
         <label className="block text-base font-semibold text-gray-700 mb-1">Gradesheet type</label>
         <select value={type} onChange={(e) => setType(e.target.value as typeof type)} className={field} aria-label="Gradesheet type">
           <option value="new">New — all enrolled students not yet on a gradesheet</option>
@@ -266,16 +273,26 @@ export function UgCreateModal({ offeringId, su = false, onClose, onSaved }: { of
             </div>
           </fieldset>
         )}
-        {!su && (<>
-          <label className="block text-base font-semibold text-gray-700 mb-1 mt-3">Maximum marks of each practical</label>
-          <input type="number" min={1} step="0.01" value={pmax} onChange={(e) => setPmax(e.target.value)} className={field} />
+        {!su && isNew && (<>
+          <label className="block text-base font-semibold text-gray-700 mb-1 mt-3" htmlFor="ug-imax">Maximum marks of each internal test</label>
+          <input id="ug-imax" type="number" min={1} step="0.01" value={imax} onChange={(e) => setImax(e.target.value)} className={field} />
+          <p className="text-xs text-gray-500 mt-1">Applies to all 3 internal tests; each is converted to a score out of 10.</p>
+          <label className="block text-base font-semibold text-gray-700 mb-1 mt-3" htmlFor="ug-pmax">Maximum marks of each practical</label>
+          <input id="ug-pmax" type="number" min={1} step="0.01" value={pmax} onChange={(e) => setPmax(e.target.value)} className={field} />
           <p className="text-xs text-gray-500 mt-1">Each practical is converted to a score out of 20.</p>
-          <label className="block text-base font-semibold text-gray-700 mb-1 mt-3">Passing marks of each practical</label>
-          <input type="number" min={0} step="0.01" value={ppass} onChange={(e) => setPpass(e.target.value)} placeholder={`Default: ${Number(pmax) > 0 ? Number(pmax) / 2 : "half the maximum"}`} className={field} />
+          <label className="block text-base font-semibold text-gray-700 mb-1 mt-3" htmlFor="ug-ppass">Passing marks of each practical</label>
+          <input id="ug-ppass" type="number" min={0} step="0.01" value={ppass} onChange={(e) => setPpass(e.target.value)} placeholder={`Default: ${Number(pmax) > 0 ? Number(pmax) / 2 : "half the maximum"}`} className={field} />
+          <label className="block text-base font-semibold text-gray-700 mb-1 mt-3" htmlFor="ug-tmax">Maximum marks of each theory paper</label>
+          <input id="ug-tmax" type="number" min={1} step="0.01" value={tmax} onChange={(e) => setTmax(e.target.value)} className={field} />
+          <p className="text-xs text-gray-500 mt-1">The 2 theory papers are entered later by the Controller of Examination; each is converted to a score out of 20.</p>
+          <label className="block text-base font-semibold text-gray-700 mb-1 mt-3" htmlFor="ug-tpass">Theory pass marks (out of 60)</label>
+          <input id="ug-tpass" type="number" min={0} max={60} step="0.01" value={tpass} onChange={(e) => setTpass(e.target.value)} className={field} />
+          <p className="text-xs text-gray-500 mt-1">Theory = best two internal tests (20) + theory papers (40) = 60. Theory and practical must each be passed.</p>
         </>)}
+        {!su && !isNew && <p className="text-xs text-gray-500 mt-3">The maximum and pass marks of the earlier gradesheet are kept for a repeat.</p>}
         <div className="flex gap-3 mt-5">
           <button onClick={onClose} className="flex-1 py-2.5 border border-gray-200 rounded-xl font-medium hover:bg-gray-50">Cancel</button>
-          <button onClick={() => create.mutate()} disabled={create.isPending || (!su && !(Number(pmax) > 0))} className="flex-1 py-2.5 bg-[#0D6E6E] text-white rounded-xl font-bold hover:bg-[#178F8F] disabled:opacity-60">{create.isPending ? "Creating…" : "Generate"}</button>
+          <button onClick={() => create.mutate()} disabled={create.isPending || !valid} className="flex-1 py-2.5 bg-[#0D6E6E] text-white rounded-xl font-bold hover:bg-[#178F8F] disabled:opacity-60">{create.isPending ? "Creating…" : "Generate"}</button>
         </div>
       </div>
     </div>

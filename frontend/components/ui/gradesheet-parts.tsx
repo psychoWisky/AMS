@@ -59,7 +59,7 @@ export interface GradesheetDetail {
   created_at: string | null; submitted_at: string | null; finalized_at: string | null;
   grading_mode?: "su" | "marks";
   scheme?: "standard" | "ug";
-  ug?: { professional_year: number | null; teacher_codes: string[]; theory_codes: string[]; practical_max: Record<string, number | null>; practical_pass_marks: number | null; converted_max: Record<string, number> } | null;
+  ug?: { professional_year: number | null; teacher_codes: string[]; theory_codes: string[]; practical_max: Record<string, number | null>; practical_pass_marks: number | null; raw_max?: Record<string, number | null>; theory_pass_marks?: number | null; converted_max: Record<string, number> } | null;
   course: { college: string | null; degree: string | null; department: string | null; course_number: string; course_title: string; credit: string; credit_type: string; semester: string | null; session: string | null };
   students: { total: number; male: number; female: number };
   structure: { total_theory_marks: number; theory_pass_marks: number; total_practical_marks: number; practical_pass_marks: number; components: ComponentDef[] };

@@ -178,6 +178,8 @@ async def _seed_ug_expansion() -> dict:
     assert not out["errors"], out
     await E.mk_course("nc", credit_type="non_credit", th=1, pr=0)
     await A.mk_off("nc@z", cz, "nc", 1)
+    await A.mk_course("dl", 2, 1)              # a credit course with no gradesheet: the teacher sets the maxima, creates a draft and deletes it
+    await A.mk_off("dl@z", cz, "dl", 1)
     await H.sql("update ams_users set date_of_birth = '2003-01-01', gender = 'Male', father_name = 'ZZTEST', address = 'ZZTEST address' where id in (:a, :b, :c)",
                 a=T.W["u"]["s1"], b=T.W["u"]["s2"], c=T.W["u"]["i1"])
     names = {k: f"ZZTEST UG{k}" for k in ("s1", "s2", "i1")}
@@ -185,7 +187,7 @@ async def _seed_ug_expansion() -> dict:
             "year_y": (await H.scalar("select academic_year from ams_academic_calendars where id = :c", c=cy)),
             "year_x": (await H.scalar("select academic_year from ams_academic_calendars where id = :c", c=cx)),
             "gA": (await H.scalar("select course_number from ams_courses where id = :c", c=A.W["course"]["gA"])),
-            "off_nc": T.W["off"]["nc@z"], "off_gA": T.W["off"]["gA@y"], "fac2_id": str(T.W["u"]["fac2"]), "fac3_id": str(T.W["u"]["fac3"]), "prog_id": str(T.W["pa"]), "prog_name": await H.scalar("select name from ams_programs where id = :p", p=T.W["pa"])}
+            "off_nc": T.W["off"]["nc@z"], "off_dl": T.W["off"]["dl@z"], "off_gA": T.W["off"]["gA@y"], "fac2_id": str(T.W["u"]["fac2"]), "fac3_id": str(T.W["u"]["fac3"]), "prog_id": str(T.W["pa"]), "prog_name": await H.scalar("select name from ams_programs where id = :p", p=T.W["pa"])}
 
 
 async def _seed_ug_sheet() -> dict:

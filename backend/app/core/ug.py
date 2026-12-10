@@ -327,8 +327,9 @@ def entry_marks(sheet, entry) -> dict:
     return marks
 
 
-def practical_maxima(sheet) -> dict:
-    return {c.code: c.max_marks for c in sheet.components if c.code in ug_calc.PRACTICAL_CODES}
+def component_maxima(sheet) -> dict:
+    """code -> the gradesheet's own raw maximum of every UG component (internal tests, practicals, theory papers)."""
+    return {c.code: c.max_marks for c in sheet.components if c.code in ug_calc.UG_CODES}
 
 
 def absent_kind(entry) -> Optional[str]:
@@ -353,8 +354,8 @@ def compute_entry(sheet, entry, grace: Optional[dict] = None) -> dict:
     ({"theory": marks, "practical": marks}) is the approved moderation grace - only `graced_outcome` passes it."""
     if is_su_sheet(sheet):
         return {**_NO_FIGURES, "status": entry.grade_letter if entry.grade_letter in ug_calc.SU_STATUSES else "pending"}
-    out = ug_calc.compute_course(entry_marks(sheet, entry), practical_maxima(sheet), sheet.practical_pass_marks,
-                                 (grace or {}).get("theory"), (grace or {}).get("practical"))
+    out = ug_calc.compute_course(entry_marks(sheet, entry), component_maxima(sheet), sheet.practical_pass_marks,
+                                 (grace or {}).get("theory"), (grace or {}).get("practical"), sheet.theory_pass_marks)
     out["status"] = ug_calc.entry_status(entry.attendance_percent, entry.is_absent, absent_kind(entry), out["course_pass"])
     if out["status"] in ("P", "AB") or entry.is_absent:       # a student below the attendance bar, or absent, has no marks to convert (whatever was typed is ignored)
         out.update(internal_20=None, practical_40=None, theory_papers_40=None, theory_60=None, total_100=None, percent=None, grade_point=None, practical_pass=None, theory_pass=None, course_pass=None)

@@ -333,7 +333,8 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
   });
   const del = useMutation({
     mutationFn: () => api.delete(`/grading/sheets/${sheetId}`),
-    onSuccess: () => { toast.success("Gradesheet deleted."); qc.invalidateQueries({ queryKey: ["gs-offering"] }); qc.invalidateQueries({ queryKey: ["gs-assigned"] }); router.push(d ? `/grading?offering=${d.offering_id}` : "/grading"); },
+    // A full navigation (as after creating a UG sheet): a soft router.push from this page was silently dropped, leaving the deleted sheet on screen.
+    onSuccess: () => { toast.success("Gradesheet deleted."); setConfirm(null); qc.removeQueries({ queryKey: ["gs-detail", sheetId] }); window.location.assign(d ? `/grading?offering=${d.offering_id}` : "/grading"); },
     onError: (e) => { setConfirm(null); toast.error(apiErrorMessage(e, "Could not delete the gradesheet.")); },
   });
   const revert = useMutation({

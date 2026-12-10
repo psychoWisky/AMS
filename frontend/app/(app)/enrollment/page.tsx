@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { useRole, useUser } from "@/stores/auth.store";
+import { canAccessRoute } from "@/lib/navigation";
 import { toast } from "sonner";
 import Link from "next/link";
 import { ClipboardList, CheckCircle2, XCircle, Loader2, ArrowRight, Eye, X, Download, FileText } from "lucide-react";
@@ -183,7 +184,8 @@ export default function EnrollmentPage() {
         <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2 mb-2"><ClipboardList size={24} className="text-[#0D6E6E]" />My Courses</h1>
         <p className="text-gray-700 text-sm mb-6">Courses selected/approved for your semester(s).</p>
 
-        <Link href="/course-registration"
+        {/* Same rule as the menu: Course Registration is PG/PhD only (UG courses are allocated automatically). */}
+        {canAccessRoute("/course-registration", role, user?.program_level) && <Link href="/course-registration"
           className="flex items-center justify-between gap-4 bg-teal-50 border border-teal-200 rounded-2xl p-4 mb-6 hover:bg-teal-100 transition-colors">
           <p className="text-sm text-teal-800">
             To browse courses across all Departments and register for new ones, use <span className="font-semibold">Course Registration</span>.
@@ -191,7 +193,7 @@ export default function EnrollmentPage() {
           <span className="shrink-0 flex items-center gap-1.5 px-4 py-2 bg-[#0D6E6E] text-white rounded-xl text-sm font-semibold">
             Go to Course Registration <ArrowRight size={14} />
           </span>
-        </Link>
+        </Link>}
 
         <div className="flex flex-wrap gap-3 mb-5">
           <select value={myCalendarId} onChange={(e) => { setMyCalendarId(e.target.value); setMySemesterId(""); }}

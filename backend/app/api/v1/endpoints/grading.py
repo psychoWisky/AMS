@@ -125,6 +125,11 @@ class SheetCreateIn(StructureIn):
     ug_practical_max: Optional[Decimal] = None
     # UG only: the raw pass mark of a practical examination, chosen by the teacher on the same scale as the maximum (default: half of it = the 20 / 40 rule).
     ug_practical_pass_marks: Optional[Decimal] = None
+    # UG only, prefilled with the defaults and editable by the teacher: the raw maximum of each internal test (default 30) and of each theory paper (default 100, the
+    # papers are entered later by the CoE), and the Theory pass mark out of 60 (default 30). The converted structure (10 / 20 / 20, theory 60, practical 40) is fixed.
+    ug_internal_max: Optional[Decimal] = None
+    ug_theory_max: Optional[Decimal] = None
+    ug_theory_pass_marks: Optional[Decimal] = None
     # UG Revised / Make-up only: student id -> the assessment components (it1..it3, pr1, pr2, th1, th2) that student repeats. Only those are repeated; every other approved mark is
     # retained. The key "*" applies to every student without an entry of their own. A Revised sheet needs it for every student; a Make-up defaults to the components the student missed.
     ug_repeat_components: Optional[Dict[str, List[str]]] = None
@@ -633,6 +638,8 @@ async def _sheet_detail(db: AsyncSession, sheet: GradeSheet, user: User, access:
         "scheme": sheet.scheme,
         "ug": ({"professional_year": sheet.offering.professional_year, "teacher_codes": list(ug_calc.TEACHER_CODES), "theory_codes": list(ug_calc.THEORY_CODES),
                 "practical_max": {c.code: _num(c.max_marks) for c in sheet.components if c.code in ug_calc.PRACTICAL_CODES},
+                "raw_max": {c.code: _num(c.max_marks) for c in sheet.components if c.code in ug_calc.UG_CODES},
+                "theory_pass_marks": _num(sheet.theory_pass_marks) if sheet.theory_pass_marks else ug_calc.THEORY_PASS.numerator,
                 "practical_pass_marks": _num(sheet.practical_pass_marks), "converted_max": {k: _num(v) for k, v in ug_calc.CONVERTED_MAX.items()}} if _is_ug(sheet) else None),
         "teacher": sheet.creator.full_name if sheet.creator else None,
         "created_at": _iso(sheet.created_at), "submitted_at": _iso(sheet.submitted_at), "finalized_at": _iso(sheet.finalized_at),
@@ -775,17 +782,22 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
     non_credit = offering.course.credit_type == "non_credit" and not is_ug
     # UG non-credit (incl. NCC): an S / US gradesheet with no components (UG_NONCREDIT_ENABLED). The PG/PhD non-credit path above is unchanged.
     ug_su = is_ug and offering.course.credit_type == "non_credit" and settings.UG_NONCREDIT_ENABLED
-    ug_pass = None
+    ug_pass = ug_theory_pass = None
     if ug_su:
         specs = []
     elif is_ug:
         try:
-            specs = ug_calc.component_specs(body.ug_practical_max if body.ug_practical_max is not None else ug_calc.DEFAULT_PRACTICAL_RAW_MAX)
+            specs = ug_calc.component_specs(body.ug_practical_max if body.ug_practical_max is not None else ug_calc.DEFAULT_PRACTICAL_RAW_MAX,
+                                            body.ug_internal_max if body.ug_internal_max is not None else ug_calc.INTERNAL_RAW_MAX,
+                                            body.ug_theory_max if body.ug_theory_max is not None else ug_calc.THEORY_RAW_MAX)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
         ug_pass = body.ug_practical_pass_marks if body.ug_practical_pass_marks is not None else specs[3]["max_marks"] / 2
         if not (0 < ug_pass <= specs[3]["max_marks"]):
             raise HTTPException(400, "The practical pass marks must be above 0 and not more than the practical maximum.")
+        ug_theory_pass = body.ug_theory_pass_marks if body.ug_theory_pass_marks is not None else Decimal(ug_calc.THEORY_PASS.numerator)
+        if not (0 < ug_theory_pass <= ug_calc.THEORY_MAX):
+            raise HTTPException(400, f"The theory pass marks must be above 0 and not more than {ug_calc.THEORY_MAX} (the converted theory total).")
     else:
         specs = [] if non_credit else _validate_structure(body)   # AX.3 — non-credit: S / US / I, no marks structure
 
@@ -869,14 +881,17 @@ async def create_sheet(body: SheetCreateIn, db: AsyncSession = Depends(get_db), 
                 who = await db.get(User, e.student_id)
                 raise HTTPException(400, f"{who.student_roll or who.full_name}: {err}")
             plans[e.student_id] = (repeat, retained, helds[e.student_id]["entry"])
-    if plans:       # the retained practical marks are raw marks of the earlier sheet: a repeat sheet keeps that sheet's practical maximum and pass mark (never re-scaled)
-        scales = {(next(c.max_marks for c in helds[sid]["sheet"].components if c.code == "pr1"), helds[sid]["sheet"].practical_pass_marks) for sid in plans}
+    if plans:       # the retained marks are raw marks of the earlier sheet: a repeat sheet keeps that sheet's maxima and pass marks (never re-scaled)
+        def _scale(s):
+            mx = {c.code: c.max_marks for c in s.components}
+            return mx["pr1"], s.practical_pass_marks, mx["it1"], mx["th1"], s.theory_pass_marks
+        scales = {_scale(helds[sid]["sheet"]) for sid in plans}
         if len(scales) != 1:
-            raise HTTPException(400, "These students come from gradesheets with different practical maxima / pass marks; create their repeat gradesheets separately.")
-        pmax, ug_pass = next(iter(scales))
-        specs = ug_calc.component_specs(pmax)
+            raise HTTPException(400, "These students come from gradesheets with different maxima / pass marks; create their repeat gradesheets separately.")
+        pmax, ug_pass, imax, tmax, ug_theory_pass = next(iter(scales))
+        specs = ug_calc.component_specs(pmax, imax, tmax)
 
-    totals = ((Decimal("0"),) * 4 if ug_su else (Decimal("60"), Decimal("30"), Decimal("40"), round2(ug_pass)) if is_ug else
+    totals = ((Decimal("0"),) * 4 if ug_su else (Decimal("60"), round2(ug_theory_pass), Decimal("40"), round2(ug_pass)) if is_ug else
               ((Decimal("0"),) * 4 if non_credit else (round2(body.total_theory_marks), round2(body.theory_pass_marks), round2(body.total_practical_marks), round2(body.practical_pass_marks))))
     sheet = GradeSheet(
         offering_id=offering.id, sheet_type="final", gradesheet_type=body.gradesheet_type, related_sheet_id=related_id,
