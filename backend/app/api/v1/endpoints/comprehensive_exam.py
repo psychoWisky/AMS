@@ -72,8 +72,8 @@ from app.utils.pdf_merge import InvalidPdf, inspect_pdf
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/comprehensive-exam", tags=["Comprehensive Examination"])
 
-MAJOR_CREDITS_REQUIRED = 20
-MINOR_CREDITS_REQUIRED = 8
+# (Major, Minor) completed credits needed to apply, by degree level.
+CREDITS_REQUIRED = {"PG": (20, 8), "PhD": (12, 6)}
 _APPROVER_ROLES = (UserRole.SUPER_ADMIN, UserRole.FACULTY, UserRole.HOD, *INCHARGE_SCOPE_ROLES, UserRole.DPGS)
 _SUBTITLES = {"PG": "( Internal Oral Comprehensive )", "PhD": "( Pre Oral Comprehensive )"}
 _MAX_BYTES = settings.MAX_FILE_SIZE_MB * 1024 * 1024
@@ -136,7 +136,7 @@ async def _completed_credits_by_classification(student_id: UUID, db: AsyncSessio
 # ── Document rendering / storage (Playwright/Chromium — SAME infra as thesis.py, no new engine) ──
 
 _TEMPLATES_DIR = Path(__file__).resolve().parents[3] / "templates"
-_STORED_NAME_RE = re.compile(r"^[0-9a-f]{32}\.pdf$")
+_STORED_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(pdf|docx|jpg|png)$")
 _jinja_env = None
 
 
@@ -443,10 +443,11 @@ async def _notify_signers(db: AsyncSession, report, application_id, student_id, 
 
 @router.post("/applications", status_code=201)
 async def create_application(
+    receipt: Optional[UploadFile] = File(None),
     db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.STUDENT)),
 ):
     """Student creates their own Comprehensive Exam application. `student_id` is ALWAYS
-    `user.id` — never accepted from the request (there is no request body at all). Every value
+    `user.id` — never accepted from the request (the only input is the payment receipt file). Every value
     on the created row is computed/resolved server-side: Program.level, the accepted Major
     Advisor, and the completed-credit totals — the client supplies nothing but the click."""
     existing = await db.execute(select(ComprehensiveExamApplication.id).where(ComprehensiveExamApplication.student_id == user.id))
@@ -461,24 +462,31 @@ async def create_application(
         raise HTTPException(403, "Comprehensive Examination applies only to PG and PhD students.")
 
     ma_id = await resolve_accepted_major_advisor(user.id, db)
+    if receipt is None or not receipt.filename:
+        raise HTTPException(400, "Upload your payment receipt before submitting the application.")
+    # Same formats as the thesis supporting documents (PDF, Word, JPG, PNG), validated by content, not name.
+    from app.api.v1.endpoints.thesis import _stored_ext_for, _validate_upload_for_type
+    receipt_data, _, receipt_type = await _validate_upload_for_type("payment_receipt", "initial", receipt)
 
+    major_required, minor_required = CREDITS_REQUIRED[program.level]
     credits = await _completed_credits_by_classification(user.id, db)
     major_total, minor_total = credits["major"]["total"], credits["minor"]["total"]
-    short = major_total < MAJOR_CREDITS_REQUIRED or minor_total < MINOR_CREDITS_REQUIRED
+    short = major_total < major_required or minor_total < minor_required
     if short and settings.COMPREHENSIVE_EXAM_CREDIT_CHECK_BYPASS and program.level == "PhD":
         # TESTING ONLY (config flag, default off): the credit check is skipped for a PhD student; the snapshot below still records the TRUE credits.
         logger.warning("COMPREHENSIVE_EXAM_CREDIT_CHECK_BYPASS is ON: credit requirement skipped for student %s (Major %s/%s, Minor %s/%s).",
-                       user.id, major_total, MAJOR_CREDITS_REQUIRED, minor_total, MINOR_CREDITS_REQUIRED)
+                       user.id, major_total, major_required, minor_total, minor_required)
     elif short:
         raise HTTPException(
             400,
             f"You do not yet meet the Comprehensive Examination credit requirement "
-            f"(Major: {major_total}/{MAJOR_CREDITS_REQUIRED}, Minor: {minor_total}/{MINOR_CREDITS_REQUIRED}).",
+            f"(Major: {major_total}/{major_required}, Minor: {minor_total}/{minor_required}).",
         )
 
     now = _now()
     app_row = ComprehensiveExamApplication(
         student_id=user.id, degree_level=program.level, status="ma_pending",
+        major_credits_required=major_required, minor_credits_required=minor_required,
         major_credits_completed=major_total, minor_credits_completed=minor_total,
         generated_at=now, student_signed_at=now, ma_id=ma_id,
     )
@@ -500,6 +508,11 @@ async def create_application(
     app_row.stored_filename = stored_name
     app_row.original_filename = "Comprehensive_Exam_Application.pdf"
     app_row.content_type = "application/pdf"
+    receipt_name = f"{secrets.token_hex(16)}.{_stored_ext_for('payment_receipt', 'initial', receipt_type)}"
+    _write_stored("applications", app_row.id, receipt_name, receipt_data)
+    app_row.receipt_stored_filename = receipt_name
+    app_row.receipt_original_filename = os.path.basename((receipt.filename or "receipt").replace("\\", "/"))[:255]
+    app_row.receipt_content_type = receipt_type
     await db.commit()
     return {"id": str(app_row.id), "message": "Application submitted.", "status": app_row.status}
 
@@ -639,6 +652,7 @@ async def get_application(application_id: UUID, db: AsyncSession = Depends(get_d
         "major_credits_required": app_row.major_credits_required, "minor_credits_required": app_row.minor_credits_required,
         "major_credits_completed": app_row.major_credits_completed, "minor_credits_completed": app_row.minor_credits_completed,
         "ma_id": str(app_row.ma_id) if app_row.ma_id else None,
+        "receipt_filename": app_row.receipt_original_filename if app_row.receipt_stored_filename else None,
         "revert_remark": app_row.revert_remark if app_row.status == "reverted" else None,
         "vivas": [{
             "id": str(v.id), "attempt_number": v.attempt_number, "viva_date": v.viva_date.isoformat(),
@@ -662,6 +676,18 @@ async def download_application_document(application_id: UUID, db: AsyncSession =
     context = {**_application_pdf_context(app_row, student, ma_user), **await _approver_names(app_row, db)}
     data = await _render_or_503("comprehensive_exam_application.html", context)
     return _download_response(data, app_row.original_filename or "Comprehensive_Exam_Application.pdf")
+
+
+@router.get("/applications/{application_id}/receipt")
+async def download_application_receipt(application_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """The payment receipt — view-only for the student and everyone in the approval chain (same access as the application)."""
+    app_row = await _get_application(application_id, db)
+    await _authorize_view_application(app_row, user, db)
+    if not app_row.receipt_stored_filename:
+        raise HTTPException(404, "No payment receipt was uploaded for this application.")
+    data = _read_stored("applications", app_row.id, app_row.receipt_stored_filename)
+    return Response(content=data, media_type=app_row.receipt_content_type or "application/octet-stream",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(app_row.receipt_original_filename or 'receipt', safe='')}"})
 
 
 @router.post("/applications/{application_id}/approve")

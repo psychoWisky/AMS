@@ -58,6 +58,8 @@ def record(name: str, ok: bool, detail: str = "") -> None:
 
 async def _call(method: str, url: str, token, **kw) -> httpx.Response:
     headers = {"Authorization": f"Bearer {token}"} if token else {}
+    if method == "POST" and url == "/comprehensive-exam/applications" and "files" not in kw:   # a payment receipt is part of every application
+        kw["files"] = {"receipt": ("receipt.png", b"\x89PNG\r\n\x1a\n" + b"0" * 20, "image/png")}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=120) as c:
         return await c.request(method, f"/api/v1{url}", headers=headers, **kw)
 
@@ -325,6 +327,18 @@ async def t_frozen_snapshot_survives_later_enrollment_change():
         e = (await db.execute(select(StudentEnrollment).where(StudentEnrollment.student_id == U["s_pg"], StudentEnrollment.offering_id == OFF["maj1"]))).scalar_one()
         e.status = "approved"
         await db.commit()
+
+
+async def t_receipt_required_and_viewable():
+    r = await _call("POST", "/comprehensive-exam/applications", TOK["s_low"], files={})
+    assert r.status_code == 400 and "payment receipt" in r.text, r.text
+    r = await _call("POST", "/comprehensive-exam/applications", TOK["s_low"], files={"receipt": ("r.exe", b"MZ", "application/octet-stream")})
+    assert r.status_code == 400, r.text
+    for key in ("s_pg", "ma_y", "hod_a"):   # student and the approval chain can open it
+        r = await _call("GET", f"/comprehensive-exam/applications/{S['APP_PG']}/receipt", TOK[key])
+        assert r.status_code == 200 and r.content.startswith(b"\x89PNG"), (key, r.status_code)
+    d = (await _call("GET", f"/comprehensive-exam/applications/{S['APP_PG']}", TOK["s_pg"])).json()
+    assert d["receipt_filename"] == "receipt.png"
 
 
 async def t_major_below_20_rejected():
@@ -949,6 +963,7 @@ async def main() -> None:
             "HOD Dept B cannot approve or revert the External Viva Report (IDOR)": t_hod_dept_b_cannot_approve_or_revert_external_report,
             "HOD reverts the External Viva Report with a remark": t_hod_reverts_external_report_with_remark,
             "External Viva Report upload version 2 preserves version 1 (row and file)": t_external_report_upload_version2_preserves_v1,
+            "RECEIPT: required, validated, viewable by student and approvers": t_receipt_required_and_viewable,
             "External Viva Report full approval chain (wrong-role/stage blocked at each step, no signature payload required)": t_external_report_full_approval_chain,
             "Unrelated faculty cannot download the External Viva Report document (IDOR)": t_unrelated_faculty_cannot_download_external_report_document,
         }.items():

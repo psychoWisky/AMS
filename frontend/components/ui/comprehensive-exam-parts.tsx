@@ -44,7 +44,7 @@ export interface ApplicationDetail {
   id: string; student_id: string; degree_level: string; status: string; application_label: string;
   major_credits_required: number; minor_credits_required: number;
   major_credits_completed: number; minor_credits_completed: number;
-  ma_id: string | null; revert_remark: string | null;
+  ma_id: string | null; receipt_filename: string | null; revert_remark: string | null;
   vivas: VivaSummary[]; latest_viva_report: LatestReport | null;
   external_panel: ApplicationExternalPanelSummary | null;
   external_viva_report: ExternalReportDetail | null;
@@ -100,7 +100,8 @@ export const STATUS_STYLE: Record<string, string> = {
 
 export function ComprehensiveExamStatusBadge({ status, label: labelOverride }: { status: string; label?: string }) {
   const style = STATUS_STYLE[status] ?? "bg-amber-100 text-amber-800";
-  const label = labelOverride ?? status.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  // Every "<who>_pending" stage reads simply "Pending" (who it is waiting on is shown by the approval chain).
+  const label = labelOverride ?? (status.endsWith("_pending") ? "Pending" : status.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()));
   return <span className={`inline-flex px-2.5 py-1 rounded-full text-sm font-semibold ${style}`}>{label}</span>;
 }
 

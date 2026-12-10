@@ -31,6 +31,7 @@ function StudentView() {
   const [showCreate, setShowCreate] = useState(false);
   const [selectedType, setSelectedType] = useState(APPLICATION_TYPE_OPTIONS[0]);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<File | null>(null);
 
   const { data: applications = [], isLoading } = useQuery<ApplicationListItem[]>({
     queryKey: ["ams-comp-exam-applications"],
@@ -38,9 +39,14 @@ function StudentView() {
   });
 
   const create = useMutation({
-    mutationFn: () => api.post("/comprehensive-exam/applications", {}),
+    mutationFn: () => {
+      const fd = new FormData();
+      if (receipt) fd.append("receipt", receipt);
+      return api.post("/comprehensive-exam/applications", fd, { headers: { "Content-Type": "multipart/form-data" } });
+    },
     onSuccess: () => {
       toast.success("Application submitted.");
+      setReceipt(null);
       qc.invalidateQueries({ queryKey: ["ams-comp-exam-applications"] });
       setShowCreate(false);
     },
@@ -100,11 +106,17 @@ function StudentView() {
                 className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]">
                 {APPLICATION_TYPE_OPTIONS.map((t) => <option key={t} value={t}>{t}</option>)}
               </select>
-              <p className="text-xs text-gray-500 mt-2">Eligibility (Major ≥ 20 credits, Minor ≥ 8 credits, excluding research) is verified automatically by the server.</p>
+              <p className="text-xs text-gray-500 mt-2">Eligibility (PhD: Major ≥ 12, Minor ≥ 6 credits; PG: Major ≥ 20, Minor ≥ 8; excluding research) is verified automatically by the server.</p>
+            </div>
+            <div>
+              <label className="block text-sm font-semibold text-gray-700 mb-1">Payment Receipt <span className="text-red-600">*</span></label>
+              <input type="file" accept=".pdf,.docx,.jpg,.jpeg,.png" onChange={(e) => setReceipt(e.target.files?.[0] ?? null)}
+                className="w-full text-sm border border-gray-300 rounded-xl px-3 py-2" />
+              <p className="text-xs text-gray-500 mt-1">Accepted: PDF, Word (.docx), JPG, PNG. Required before you can submit.</p>
             </div>
             <div className="flex justify-end gap-3">
               <button onClick={() => setShowCreate(false)} className="px-4 py-2 border border-gray-200 rounded-xl text-sm font-semibold text-gray-700 hover:bg-gray-50">Close</button>
-              <button onClick={() => create.mutate()} disabled={create.isPending} className="px-4 py-2 bg-[#0D6E6E] text-white rounded-xl text-sm font-semibold hover:bg-[#178F8F] disabled:opacity-50">
+              <button onClick={() => create.mutate()} disabled={create.isPending || !receipt} className="px-4 py-2 bg-[#0D6E6E] text-white rounded-xl text-sm font-semibold hover:bg-[#178F8F] disabled:opacity-50">
                 {create.isPending ? "Saving…" : "Save Changes"}
               </button>
             </div>
@@ -346,6 +358,11 @@ function DetailModal({ applicationId, onClose }: { applicationId: string; onClos
                 <ComprehensiveExamStatusBadge status={detail.status} />
               </div>
               <p className="text-sm text-gray-600">Major: {detail.major_credits_completed}/{detail.major_credits_required} credits · Minor: {detail.minor_credits_completed}/{detail.minor_credits_required} credits</p>
+              {detail.receipt_filename && (
+                <p className="text-sm text-gray-600">Payment Receipt: {detail.receipt_filename}{" "}
+                  <button onClick={() => viewDoc(`/comprehensive-exam/applications/${applicationId}/receipt`, "payment receipt")} className="ml-1 text-[#0D6E6E] font-semibold hover:underline">View</button>
+                </p>
+              )}
               {detail.status === "reverted" && detail.revert_remark && <p className="text-sm text-red-600">Revert remark: {detail.revert_remark}</p>}
               <div className="flex flex-wrap gap-2 pt-2">
                 <button onClick={() => viewDoc(`/comprehensive-exam/applications/${detail.id}/document`, "application")} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View / Print</button>

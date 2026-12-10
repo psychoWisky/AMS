@@ -107,6 +107,10 @@ class ComprehensiveExamApplication(Base):
     stored_filename: Mapped[str | None] = mapped_column(String(100))
     original_filename: Mapped[str | None] = mapped_column(String(255))
     content_type: Mapped[str | None] = mapped_column(String(100))
+    # Payment receipt uploaded by the student with the application (applications made before this existed have none).
+    receipt_stored_filename: Mapped[str | None] = mapped_column(String(100))
+    receipt_original_filename: Mapped[str | None] = mapped_column(String(255))
+    receipt_content_type: Mapped[str | None] = mapped_column(String(100))
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
