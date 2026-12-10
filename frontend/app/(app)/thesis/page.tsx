@@ -100,7 +100,10 @@ export default function ThesisManagementPage() {
   });
 
   const generateDeclaration = useMutation({
-    mutationFn: () => api.post(`/thesis/${openId}/declaration/generate`),
+    mutationFn: () => api.post(`/thesis/${openId}/declaration/generate`, {
+      plagiarism_student_percent: percent === "" ? null : Number(percent),
+      plagiarism_software_name: software || null,
+    }),
     onSuccess: () => { toast.success("Student Declaration generated."); refetch(); },
     onError: (e) => toast.error(apiErrorMessage(e, "Could not generate the Student Declaration.")),
   });
@@ -260,21 +263,11 @@ export default function ThesisManagementPage() {
                       className="border border-gray-300 rounded-lg px-3 py-2 text-sm" />
                   </div>
                 ) : null}
-                <div className="flex items-center gap-2">
-                  {detail.documents.plagiarism_student_report && <button onClick={() => download(detail.documents.plagiarism_student_report!.id)} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">View Report</button>}
-                  {detail.can_edit && (
-                    <>
-                      <input ref={(el) => { fileInputs.current.plagiarism_student_report = el; }} type="file" accept=".pdf,application/pdf" hidden
-                        onChange={(e) => e.target.files?.[0] && uploadDoc.mutate({ type: "plagiarism_student_report", file: e.target.files[0] })} />
-                      <button onClick={() => pickFile("plagiarism_student_report")} className="px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg text-xs font-semibold hover:bg-[#178F8F]">Upload</button>
-                    </>
-                  )}
-                </div>
               </div>
 
               <div className="bg-white rounded-2xl border border-gray-200 p-5">
                 <p className="text-sm font-semibold text-gray-700">Plagiarism by Library: {detail.plagiarism_library_percent ?? "—"}%</p>
-                <p className="text-xs text-gray-500 mt-1">The library plagiarism report is confidential and is not shown to students.</p>
+                <p className="text-xs text-gray-500 mt-1">The library report appears under Student Documents once the Librarian approves.</p>
               </div>
 
               {detail.can_edit && detail.thesis_type === "final" && (
@@ -336,7 +329,9 @@ export default function ThesisManagementPage() {
                   const systemGenerated = SYSTEM_GENERATED_DOCUMENT_TYPES.has(type);
                   const isDeclaration = type === "declaration_annexure1";
                   const isPg25a = type === "pg25a_certificate";
-                  const accept = ".pdf";
+                  const flex = ["payment_receipt", "seminar_proceedings", "clearance", "declaration_annexure1"].includes(type);
+                  const accept = flex ? ".pdf,.docx,.jpg,.jpeg,.png" : ".pdf";
+                  const acceptLabel = flex ? "PDF, Word (.docx), JPG, PNG" : "PDF only (.pdf)";
                   return (
                     <div key={type} className="flex items-center justify-between px-5 py-3">
                       <div>
@@ -344,6 +339,8 @@ export default function ThesisManagementPage() {
                         {doc ? <p className="text-xs text-gray-500">{doc.original_filename}</p> : (
                           <p className="text-xs text-gray-400">{systemGenerated ? "Not yet available" : "Not uploaded"}</p>
                         )}
+                        {type === "plagiarism_library_report" && doc && <p className="text-xs text-gray-500">Plagiarism: {detail.plagiarism_library_percent ?? "—"}%</p>}
+                        {detail.can_edit && !systemGenerated && <p className="text-[11px] text-gray-400">Accepted: {acceptLabel}</p>}
                       </div>
                       <div className="flex gap-2">
                         {doc && <button onClick={() => download(doc.id)} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-50">{printable ? "View / Print" : "View"}</button>}
@@ -396,6 +393,7 @@ export default function ThesisManagementPage() {
             {detail.stages && (
               <section className="space-y-2">
                 <h3 className="text-lg font-bold text-gray-900">Approval Progress</h3>
+                {detail.pending_with && <p className="text-sm font-semibold text-amber-700">Currently pending with: {detail.pending_with}</p>}
                 <StageTimeline stages={detail.stages} />
               </section>
             )}

@@ -775,8 +775,15 @@ async def t_upload_validation():
     # PDF-format documents (Section 5, this revision): Payment Receipt, Proceedings of the
     # Thesis Seminar, Clearance, and the Student Declaration (Annexure-I upload path).
     good_pdf = _pdf()
-    for doc_type in ("payment_receipt", "seminar_proceedings", "clearance", "declaration_annexure1", "plagiarism_student_report"):
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 20
+    for doc_type in ("payment_receipt", "seminar_proceedings", "clearance", "declaration_annexure1"):   # PDF, Word, JPG or PNG
+        assert (await _upload_doc(sid, doc_type, tok, data=good_docx, filename="x.docx", ct="application/vnd.openxmlformats-officedocument.wordprocessingml.document")).status_code == 201
+        assert (await _upload_doc(sid, doc_type, tok, data=png, filename="x.png", ct="image/png")).status_code == 201
+        assert (await _upload_doc(sid, doc_type, tok, data=b"not an image", filename="x.jpg", ct="image/jpeg")).status_code == 400
+        assert (await _upload_doc(sid, doc_type, tok, data=b"x", filename="x.exe", ct="application/octet-stream")).status_code == 400
+    for doc_type in ("plagiarism_student_report",):
         assert (await _upload_doc(sid, doc_type, tok, data=good_docx, filename="x.docx", ct="application/vnd.openxmlformats-officedocument.wordprocessingml.document")).status_code == 400, "docx rejected for a PDF-only type"
+    for doc_type in ("payment_receipt", "seminar_proceedings", "clearance", "declaration_annexure1", "plagiarism_student_report"):
         assert (await _upload_doc(sid, doc_type, tok, data=b"plain text", filename="x.pdf", ct="application/pdf")).status_code == 400, "renamed .txt"
         assert (await _upload_doc(sid, doc_type, tok, data=b"", filename="x.pdf", ct="application/pdf")).status_code == 400, "empty file"
         assert (await _upload_doc(sid, doc_type, tok, data=b"%PDF-1.4\n" + b"not a real pdf structure" * 5, filename="x.pdf", ct="application/pdf")).status_code == 400, "corrupt/unparseable pdf"
@@ -834,10 +841,7 @@ async def t_submission_validation():
     r = await _call("PATCH", f"/thesis/{sid}", tok, json={"plagiarism_software_name": long_name})
     assert r.status_code == 200 and r.json()["plagiarism_software_name"] == long_name, r.text
     assert (await _call("PATCH", f"/thesis/{sid}", tok, json={"plagiarism_software_name": "ZZTEST Software"})).status_code == 200
-    # no plagiarism report
-    r = await _submit("s_val", expect=400)
-    assert "plagiarism report" in r.json()["detail"], r.text
-    assert (await _upload_pdf(sid, "plagiarism_student_report", tok)).status_code == 201
+    # the student no longer uploads a plagiarism report (only % and software name)
     # Initial Thesis has no abstract (0066): it cannot be entered and is not required
     r = await _call("PATCH", f"/thesis/{sid}", tok, json={"abstract": "ZZTEST abstract."})
     assert r.status_code == 400 and "Final Thesis" in r.json()["detail"], r.text
@@ -924,7 +928,7 @@ async def t_full_approval_chain():
                      "ZZTEST Turnitin", "8%", "21823", "Plagiarism Checking Authority", "Signed", "IST"):
         assert expected in text_, (expected, text_[:600])
     assert "Assam Agricultural" not in text_ and "AAU" not in text_ and "Jorhat" not in text_
-    assert (await _call("GET", f"/thesis/{sid}/documents/{gen['id']}/download", TOK["s1"])).status_code == 404, "hidden from the student"
+    assert (await _call("GET", f"/thesis/{sid}/documents/{gen['id']}/download", TOK["s1"])).status_code == 200, "visible to the student once the Librarian approved"
     assert (await _detail(sid, TOK["s1"]))["plagiarism_library_percent"] == 8.0, "the student still sees the percentage"
     await _approve(sid, TOK["incharge"])
     assert (await _row(sid)).status == "dpgs_pending"
@@ -1124,6 +1128,8 @@ async def t_librarian_mechanics():
         await _approve(TH[k], TOK["hod1"])
         assert (await _row(TH[k])).status == "librarian_pending"
     await _set_library_data(TH["s_lib1"], TOK["librarian1"])
+    # hidden from the student until the Librarian approves
+    assert (await _detail(TH["s_lib1"], TOK["s_lib1"]))["documents"]["plagiarism_library_report"] is None
     await _approve(TH["s_lib1"], TOK["librarian1"])
     assert (await _row(TH["s_lib1"])).status == "incharge_pending"
     await _set_library_data(TH["s_lib2"], TOK["librarian2"])
@@ -1144,7 +1150,7 @@ async def t_confidentiality_library_report():
     d = await _detail(sid, TOK["s_lib1"])
     assert d["plagiarism_library_percent"] == 12.5
     doc_id = d["documents"]["plagiarism_library_report"]["id"]
-    assert (await _call("GET", f"/thesis/{sid}/documents/{doc_id}/download", TOK["s_lib1"])).status_code == 404
+    assert (await _call("GET", f"/thesis/{sid}/documents/{doc_id}/download", TOK["s_lib1"])).status_code == 200  # visible after approval
     for tok in (TOK["ma1"], TOK["hod1"], TOK["librarian1"], TOK["incharge"], TOK["dpgs"]):
         r = await _call("GET", f"/thesis/{sid}/documents/{doc_id}/download", tok)
         assert r.status_code == 200, r.text
@@ -1328,8 +1334,10 @@ async def t_declaration_generate_and_upload():
     one document, not two separate concepts)."""
     sid = TH["s2"]
     tok = TOK["s2"]
-    r = await _call("POST", f"/thesis/{sid}/declaration/generate", tok)
+    assert (await _call("POST", f"/thesis/{sid}/declaration/generate", tok, json={"plagiarism_software_name": "  "})).status_code == 400
+    r = await _call("POST", f"/thesis/{sid}/declaration/generate", tok, json={"plagiarism_student_percent": 7, "plagiarism_software_name": "ZZTEST Turnitin"})
     assert r.status_code == 201, r.text
+    assert (await _detail(sid, tok))["plagiarism_software_name"] == "ZZTEST Turnitin"
     v1 = r.json()["version"]
     doc_id = (await _detail(sid, tok))["documents"]["declaration_annexure1"]["id"]
     dl = await _call("GET", f"/thesis/{sid}/documents/{doc_id}/download", tok)
@@ -1891,9 +1899,6 @@ async def t_final_thesis_submission_gate_and_main_chain():
     r = await _submit_final(fid, tok, expect=400)
     assert "plagiarism percentage" in r.json()["detail"], r.text
     await _call("PATCH", f"/thesis/{fid}", tok, json={"plagiarism_student_percent": 4.0, "plagiarism_software_name": "ZZTEST Turnitin"})
-    r = await _submit_final(fid, tok, expect=400)
-    assert "plagiarism report" in r.json()["detail"], r.text
-    assert (await _upload_pdf(fid, "plagiarism_student_report", tok)).status_code == 201
     r = await _submit_final(fid, tok, expect=400)
     assert "Abstract" in r.json()["detail"], r.text   # Final Thesis keeps the abstract
     await _call("PATCH", f"/thesis/{fid}", tok, json={"abstract": "ZZTEST final abstract."})

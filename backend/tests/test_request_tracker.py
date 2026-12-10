@@ -170,6 +170,10 @@ async def t_rejected_and_logged():
     summary = (await _call("GET", "/requests/summary", TOK["stu"])).json()
     assert summary["counts"]["rejected"] >= 1 and summary["counts"]["history"] >= 3
     assert {m["key"] for m in summary["modules"]} >= {"synopsis", "migration", "advisory_committee"}
+    # "work to do": the Incharge's summary lists the committee as New; the student (who only waits) has none for it
+    inc = (await _call("GET", "/requests/summary", TOK["inc"])).json()
+    assert any(x["id"] == com and x["is_new"] and x["href"] for x in inc["action"]) and inc["action_total"] >= 1
+    assert not any(x["id"] == com for x in summary["action"])
 
 
 async def main():

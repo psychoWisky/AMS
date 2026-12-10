@@ -18,7 +18,7 @@ interface RequestRow {
   module: string; module_label: string; id: string; title: string; student_name: string | null; student_roll: string | null;
   initiated_by: string | null; state: string; state_label: string; resubmitted: boolean; current_stage: string | null;
   current_holders: string[]; waiting_for_me: boolean; steps_done: number; steps_total: number; steps_left: number;
-  updated_at: string | null; href: string;
+  updated_at: string | null; href: string; tabs: string[];
 }
 interface TimelineEntry { at: string | null; action: string; stage: string; by: string | null; remark: string | null }
 interface Summary { counts: Record<TabKey, number>; modules: { key: string; label: string }[] }
@@ -177,8 +177,8 @@ export default function RequestTrackerPage() {
               </thead>
               <tbody>
                 {rows.map((r) => (
-                  <tr key={`${r.module}:${r.id}`} className={`border-b border-gray-50 last:border-0 ${r.waiting_for_me ? "bg-amber-50/40" : ""}`}>
-                    <td className="px-4 py-2.5"><p className="font-medium text-gray-900">{r.title}</p><p className="text-xs text-gray-500">{r.module_label}{r.resubmitted ? " · resubmitted" : ""}</p></td>
+                  <tr key={`${r.module}:${r.id}`} className={`border-b border-gray-50 last:border-0 ${r.tabs.includes("new") ? "bg-sky-50" : r.waiting_for_me ? "bg-amber-50/40" : ""}`}>
+                    <td className="px-4 py-2.5"><p className="font-medium text-gray-900">{r.tabs.includes("new") && <span className="mr-1.5 px-1.5 py-0.5 rounded bg-sky-600 text-white text-xs font-semibold">New</span>}{r.title}</p><p className="text-xs text-gray-500">{r.module_label}{r.resubmitted ? " · resubmitted" : ""}</p></td>
                     <td className="px-4 py-2.5 text-gray-700">{r.student_name ?? r.initiated_by ?? "—"}</td>
                     <td className="px-4 py-2.5 text-gray-700">
                       {r.state === "in_progress" ? (<>{r.current_stage ?? "—"}{r.waiting_for_me && <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 text-xs font-semibold">You</span>}</>) : "—"}

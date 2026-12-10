@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import Image from "next/image";
 import { visibleNav } from "@/lib/navigation";
+import { useActionItems } from "@/lib/use-action-items";
 
 export const SIDEBAR_EXPANDED_PX = 280;
 export const SIDEBAR_COLLAPSED_PX = 64;
@@ -17,6 +18,7 @@ export function AMSSidebar({ collapsed, onToggle, onNavigate }: { collapsed: boo
   const pathname = usePathname();
   const role = useRole();
   const items = visibleNav(role);
+  const counts = useActionItems().countsFor(items.map((i) => i.href));
 
   return (
     <aside style={{ width: collapsed ? SIDEBAR_COLLAPSED_PX : SIDEBAR_EXPANDED_PX }}
@@ -42,6 +44,7 @@ export function AMSSidebar({ collapsed, onToggle, onNavigate }: { collapsed: boo
       <nav className="flex-1 overflow-y-auto overflow-x-hidden py-3 px-2" aria-label="Main navigation">
         {items.map((item) => {
           const active = pathname === item.href || pathname.startsWith(item.href + "/");
+          const n = counts[item.href] ?? 0;
           return (
             <Link key={item.href} href={item.href} onClick={onNavigate} title={collapsed ? item.label : undefined}
               aria-current={active ? "page" : undefined}
@@ -51,6 +54,9 @@ export function AMSSidebar({ collapsed, onToggle, onNavigate }: { collapsed: boo
               {active && <div className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-full bg-[#0D6E6E]" />}
               <item.icon size={18} className={cn("shrink-0", active ? "text-[#0D6E6E]" : "text-gray-600 group-hover:text-[#0D6E6E]")} />
               {!collapsed && <span className="text-base leading-snug break-words min-w-0">{item.label}</span>}
+              {n > 0 && (collapsed
+                ? <span aria-label="Needs your action" className="absolute top-1.5 right-2 w-2.5 h-2.5 rounded-full bg-red-600" />
+                : <span aria-label="Needs your action" className="ml-auto min-w-5 h-5 px-1.5 rounded-full bg-red-600 text-white text-xs font-bold flex items-center justify-center">{n}</span>)}
             </Link>
           );
         })}

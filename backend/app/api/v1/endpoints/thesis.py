@@ -143,10 +143,14 @@ _EXAMINER_DOCUMENT_TYPES = {"thesis_file", "plagiarism_student_report", "plagiar
 # filename/extension alone). Every other student document type not listed here (currently only
 # `plagiarism_student_report`) keeps the original, unrelated .docx validation this phase.
 # 0066: the student's plagiarism report is PDF; thesis_file is .docx for Initial and PDF for Final (`_is_pdf_type`).
+# The supporting documents a student uploads before the thesis may be PDF, Word or a JPG/PNG scan.
+_FLEX_DOCUMENT_TYPES = {"payment_receipt", "seminar_proceedings", "clearance", "declaration_annexure1"}
+_FLEX_CONTENT_TYPES = {".pdf": "application/pdf", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                       ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
 _PDF_DOCUMENT_TYPES = {"payment_receipt", "seminar_proceedings", "clearance", "declaration_annexure1", "pg05a", "pg05b", "plagiarism_student_report"}
 
 _MAX_BYTES = settings.MAX_FILE_SIZE_MB * 1024 * 1024
-_STORED_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(docx|pdf)$")
+_STORED_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(docx|pdf|jpg|png)$")
 _ALLOWED_DOCX_CONTENT_TYPES = {"", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/octet-stream"}
 _ALLOWED_PDF_CONTENT_TYPES = {"", "application/pdf", "application/x-pdf", "application/octet-stream"}
 _TEMPLATES_DIR = Path(__file__).resolve().parents[3] / "templates"
@@ -190,6 +194,13 @@ class ThesisUpdate(BaseModel):
     abstract: Optional[str] = None
 
 
+class DeclarationIn(BaseModel):
+    """What the student has typed on screen — saved first so Annexure-I never prints a stale/blank value."""
+    model_config = ConfigDict(extra="forbid")
+    plagiarism_student_percent: Optional[float] = None
+    plagiarism_software_name: Optional[str] = None
+
+
 class LibraryPlagiarismIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     plagiarism_library_percent: float
@@ -227,6 +238,12 @@ async def _get_thesis(thesis_id: UUID, db: AsyncSession) -> Thesis:
     if not t:
         raise _not_found()
     return t
+
+
+def _librarian_approved(t: Thesis) -> bool:
+    """The student sees the Library plagiarism files only after the Librarian has approved."""
+    cycle = _latest_cycle(t)
+    return bool(cycle and any(st.stage_type == "librarian" and st.status == "approved" for st in cycle.stages))
 
 
 def _latest_cycle(t: Thesis) -> Optional[ThesisApprovalCycle]:
@@ -328,6 +345,23 @@ def _is_pdf_type(document_type: str, thesis_type: str) -> bool:
 async def _validate_upload_for_type(document_type: str, thesis_type: str, upload: UploadFile) -> tuple[bytes, str, str]:
     """Dispatches to the correct validator by document type and returns
     (bytes, sha256, content_type) so callers never have to re-derive the stored content type."""
+    if document_type in _FLEX_DOCUMENT_TYPES:
+        ext = os.path.splitext((upload.filename or "").strip())[1].lower()
+        if ext == ".pdf":
+            data, digest = await _validate_pdf_upload(upload)
+        elif ext == ".docx":
+            data, digest = await _validate_docx_upload(upload)
+        elif ext in (".jpg", ".jpeg", ".png"):
+            data = await upload.read(_MAX_BYTES + 1)
+            if len(data) > _MAX_BYTES:
+                raise HTTPException(413, f"The file exceeds the {settings.MAX_FILE_SIZE_MB} MB limit.")
+            magic = b"\x89PNG\r\n\x1a\n" if ext == ".png" else b"\xff\xd8\xff"
+            if not data.startswith(magic):
+                raise HTTPException(400, "The file is not a valid image.")
+            digest = hashlib.sha256(data).hexdigest()
+        else:
+            raise HTTPException(400, "Only PDF, Word (.docx), JPG or PNG files are accepted.")
+        return data, digest, _FLEX_CONTENT_TYPES[ext]
     if _is_pdf_type(document_type, thesis_type):
         data, digest = await _validate_pdf_upload(upload)
         return data, digest, "application/pdf"
@@ -335,7 +369,9 @@ async def _validate_upload_for_type(document_type: str, thesis_type: str, upload
     return data, digest, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
-def _stored_ext_for(document_type: str, thesis_type: str) -> str:
+def _stored_ext_for(document_type: str, thesis_type: str, content_type: str = "") -> str:
+    if document_type in _FLEX_DOCUMENT_TYPES:
+        return {"application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png"}.get(content_type, "docx")
     return "pdf" if _is_pdf_type(document_type, thesis_type) or document_type in SYSTEM_GENERATED_DOCUMENT_TYPES else "docx"
 
 
@@ -786,6 +822,34 @@ def _pg25_summary(cert: Optional[ThesisSeminarCertificate]) -> Optional[dict]:
     }
 
 
+async def _role_holders(role: UserRole, department_id, db: AsyncSession) -> list[str]:
+    q = select(User).join(UserRoleAssignment, UserRoleAssignment.user_id == User.id).where(UserRoleAssignment.role == role)
+    if department_id and role == UserRole.HOD:
+        q = q.where(UserRoleAssignment.department_id == department_id)
+    return sorted({_name_designation(u) for u in (await db.execute(q)).scalars().all()})
+
+
+_HOLDER_ROLE = {"hod": UserRole.HOD, "dpgs": UserRole.DPGS, "dpgs_final": UserRole.DPGS}
+
+
+async def _stages_with_holders(t: Thesis, cycle: Optional[ThesisApprovalCycle], dept_names: dict, db: AsyncSession) -> tuple[list[dict], Optional[str]]:
+    """Stage rows for the student's tracker. HOD/DPGS stages have no fixed assignee, so show who holds the role; also the one-line 'pending with'."""
+    if not cycle:
+        return [], None
+    department_id = await resolve_student_department_id(t.student_id, db)
+    holders = {st: await _role_holders(r, department_id, db) for st, r in _HOLDER_ROLE.items()}
+    rows = [_stage_dict(st, dept_names) for st in cycle.stages]
+    for row in rows:
+        if not row["assigned_to"] and row["stage_type"] in holders:
+            row["assigned_to"] = ", ".join(holders[row["stage_type"]]) or None
+    pending = [r for r in rows if r["status"] == "pending"]
+    if not pending:
+        return rows, None
+    kind = pending[0]["stage_type"]
+    names = "; ".join(r["assigned_to"] for r in pending if r["stage_type"] == kind and r["assigned_to"])
+    return rows, f"{pending[0]['role_label']}" + (f" ({names})" if names else "")
+
+
 async def _thesis_dict(t: Thesis, viewer: User, db: AsyncSession) -> dict:
     dept_names = await _department_names(db)
     cycle = _latest_cycle(t)
@@ -826,6 +890,9 @@ async def _thesis_dict(t: Thesis, viewer: User, db: AsyncSession) -> dict:
         if dt == "viva_voce_certificate" and viewer.active_role == UserRole.STUDENT and (not viva_cert or viva_cert.status != "approved"):
             documents[dt] = None
             continue
+        if dt in CONFIDENTIAL_DOCUMENT_TYPES and viewer.active_role == UserRole.STUDENT and not _librarian_approved(t):
+            documents[dt] = None
+            continue
         documents[dt] = _document_dict(_latest_document(t, dt))
 
     body = {
@@ -862,7 +929,7 @@ async def _thesis_dict(t: Thesis, viewer: User, db: AsyncSession) -> dict:
         "can_create_final": t.status == "incharge_final_pending" and viewer.active_role in INCHARGE_SCOPE_ROLES,
     }
     if not is_examiner:
-        body["stages"] = [_stage_dict(st, dept_names) for st in cycle.stages] if cycle else []
+        body["stages"], body["pending_with"] = await _stages_with_holders(t, cycle, dept_names, db)
         body["signature_table"] = _signature_table(t, cycle)
         viva_sent = not is_final and await _viva_sent(t.student_id, db)
         body["can_send_viva"] = (not is_final and t.status == "approved" and not viva_sent and viewer.active_role in INCHARGE_SCOPE_ROLES)
@@ -1127,7 +1194,7 @@ async def upload_document(
         raise HTTPException(400, "This Thesis is under approval or approved and can no longer be edited.")
     data, digest, content_type = await _validate_upload_for_type(document_type, t.thesis_type, file)
     next_version = max((d.version_number for d in t.documents if d.document_type == document_type), default=0) + 1
-    stored_name = f"{secrets.token_hex(16)}.{_stored_ext_for(document_type, t.thesis_type)}"
+    stored_name = f"{secrets.token_hex(16)}.{_stored_ext_for(document_type, t.thesis_type, content_type)}"
     _write_stored(t.id, stored_name, data)
     doc = ThesisDocument(
         thesis_id=t.id, document_type=document_type, version_number=next_version,
@@ -1142,7 +1209,7 @@ async def upload_document(
 
 @router.post("/{thesis_id}/declaration/generate", status_code=201)
 async def generate_declaration(
-    thesis_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.STUDENT)),
+    thesis_id: UUID, body: Optional[DeclarationIn] = None, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.STUDENT)),
 ):
     """The Student Declaration (Annexure-I), system-generated from live AMS data (Section 6 of
     the confirmed rules). Generate and Upload (the endpoint above, `document_type=
@@ -1151,6 +1218,15 @@ async def generate_declaration(
     special is invented for this pair beyond that."""
     t = await _get_thesis(thesis_id, db)
     _require_owned_editable_thesis(t, user)
+    if body:
+        data = body.model_dump(exclude_unset=True)
+        pct = data.get("plagiarism_student_percent")
+        if pct is not None and not (0 <= pct <= 100):
+            raise HTTPException(400, "Plagiarism percentage must be between 0 and 100.")
+        for k, v in data.items():
+            setattr(t, k, v)
+    if not (t.plagiarism_software_name or "").strip():
+        raise HTTPException(400, "Enter the plagiarism-check software name before generating the Declaration.")
     committee = (await db.execute(
         select(AdvisoryCommittee).options(selectinload(AdvisoryCommittee.members).selectinload(CommitteeMember.faculty))
         .where(AdvisoryCommittee.student_id == user.id)
@@ -1181,14 +1257,14 @@ async def download_document(
     """Streamed through this authorized endpoint only — no path or public URL is ever exposed.
     `thesis_id`/`document_id` are both re-verified against the real record (a mismatched pair,
     or a document belonging to a different Thesis, is a 404, never a 403 that would confirm
-    the id exists elsewhere). The Library plagiarism report is confidential from the student —
+    the id exists elsewhere). The Library plagiarism files are hidden from the student until the Librarian approves —
     enforced HERE, never by omitting a frontend button."""
     t = await _get_thesis(thesis_id, db)
     await _authorize_view(t, user, db)
     doc = next((d for d in t.documents if d.id == document_id), None)
     if not doc:
         raise HTTPException(404, "Document not found.")
-    if user.active_role == UserRole.STUDENT and doc.is_confidential:
+    if user.active_role == UserRole.STUDENT and doc.is_confidential and not _librarian_approved(t):
         raise HTTPException(404, "Document not found.")
     if user.active_role == UserRole.EXTERNAL_EXAMINER and doc.document_type not in _EXAMINER_DOCUMENT_TYPES:
         raise HTTPException(404, "Document not found.")
@@ -1340,12 +1416,6 @@ async def submit_thesis(thesis_id: UUID, db: AsyncSession = Depends(get_db), use
         raise HTTPException(400, "Enter your plagiarism percentage before submitting.")
     if not (t.plagiarism_software_name or "").strip():
         raise HTTPException(400, "Enter the plagiarism-check software name before submitting.")
-    # A Final Thesis is its own, separate `Thesis` row (`thesis_id` differs from Initial's) —
-    # `_latest_document(t, ...)` is already scoped to THIS row, so Initial Thesis's own
-    # plagiarism report can never satisfy this check for Final Thesis (Section 26 of the
-    # confirmed rules: never query by `student_id` alone for this reason).
-    if not _latest_document(t, "plagiarism_student_report"):
-        raise HTTPException(400, "Upload your plagiarism report before submitting.")
     if is_final and not (t.abstract or "").strip():
         raise HTTPException(400, "Enter your Thesis Abstract before submitting.")
 

@@ -47,7 +47,7 @@ export interface ThesisDetail {
   revert_info: RevertInfo | null;
   my_pending_stage: { stage_type: string; role_label: string } | null;
   my_evaluation: ExternalReportRow | null;
-  stages?: ThesisStage[]; signature_table?: SignatureRow[];
+  stages?: ThesisStage[]; pending_with?: string | null; signature_table?: SignatureRow[];
   external_report?: ExternalReportRow[]; external_evaluation_completed?: boolean;
   final_marks?: number | null; has_final_gradesheet?: boolean; can_create_final?: boolean; can_send_viva?: boolean; viva_sent?: boolean;
 }
@@ -64,6 +64,8 @@ export const STUDENT_DOCUMENT_LABELS: Record<string, string> = {
   declaration_annexure1: "Student Declaration (Annexure-I)",
   seminar_certificate_pg25: "Thesis Seminar Certificate (Form No. PG 25)",
   certificate_i_pg27: "Certificate I (Form No. PG 27)",
+  plagiarism_library_report: "Plagiarism Report (Library)",
+  plagiarism_library_avfu_report: "Plagiarism Report (Library, AVFU Format)",
 };
 // Final Thesis's exactly-4 Student Documents (no Certificate I, no Annexure-IV, no External
 // Examiner documents). PG-05(A)/(B) are plain student uploads; PG-25(A) is student-generated;
@@ -71,6 +73,8 @@ export const STUDENT_DOCUMENT_LABELS: Record<string, string> = {
 export const FINAL_DOCUMENT_LABELS: Record<string, string> = {
   pg05a: "Form No. PG-05(A)", pg05b: "Form No. PG-05(B)",
   pg25a_certificate: "Form No. PG-25(A)", viva_voce_certificate: "Viva Voce Certificate",
+  plagiarism_library_report: "Plagiarism Report (Library)",
+  plagiarism_library_avfu_report: "Plagiarism Report (Library, AVFU Format)",
 };
 // These support "print"/view framing in the UI (generated business-form documents).
 export const PRINTABLE_DOCUMENT_TYPES = new Set([
@@ -80,6 +84,7 @@ export const PRINTABLE_DOCUMENT_TYPES = new Set([
 // System-generated only — never a plain student "Upload" button.
 export const SYSTEM_GENERATED_DOCUMENT_TYPES = new Set([
   "seminar_certificate_pg25", "certificate_i_pg27", "pg25a_certificate", "viva_voce_certificate",
+  "plagiarism_library_report", "plagiarism_library_avfu_report",
 ]);
 
 export function formatDateTime(iso: string | null | undefined): string {

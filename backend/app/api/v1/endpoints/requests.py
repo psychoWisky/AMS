@@ -165,7 +165,16 @@ async def summary(db: AsyncSession = Depends(get_db), user: User = Depends(get_c
         modules[t.module] = t.module_label
         for tab in ctx.tabs(t):
             counts[tab] += 1
-    return {"counts": counts, "modules": [{"key": k, "label": v} for k, v in sorted(modules.items(), key=lambda kv: kv[1])]}
+    # Work for THIS user: requests waiting on them, or (students) returned for correction. Drives the red dots and the dashboard list.
+    action = []
+    for t in items:
+        row = _row(t, ctx)
+        if row["waiting_for_me"] or (ctx.role == UserRole.STUDENT and t.state == "revised" and t.student_id == user.id):
+            action.append({k: row[k] for k in ("module", "module_label", "id", "title", "student_name", "student_roll", "current_stage", "href", "updated_at")}
+                          | {"is_new": "new" in row["tabs"], "returned": t.state == "revised"})
+    action.sort(key=lambda r: (not r["is_new"], r["updated_at"] or ""), reverse=False)
+    return {"counts": counts, "action": action[:100], "action_total": len(action),
+            "modules": [{"key": k, "label": v} for k, v in sorted(modules.items(), key=lambda kv: kv[1])]}
 
 
 @router.get("/{module}/{request_id}")

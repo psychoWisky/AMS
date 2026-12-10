@@ -6,6 +6,7 @@ import { useUser, useRole } from "@/stores/auth.store";
 import { ROLES } from "@/lib/utils";
 import { DASHBOARD_ROUTE, STUDENT_PROFILE_GATE_ALLOWLIST, visibleNav, type NavItem } from "@/lib/navigation";
 import { Pencil } from "lucide-react";
+import { useActionItems } from "@/lib/use-action-items";
 import { SapGateBanner } from "@/components/ui/sap-gate-banner";
 import Link from "next/link";
 
@@ -114,7 +115,36 @@ function RevisedRequestsSection() {
   );
 }
 
+// Everything waiting on this user, whichever module — each row opens the place to act. "New" = not opened yet.
+function NeedsAction() {
+  const { items, total } = useActionItems();
+  if (!total) return null;
+  return (
+    <div className="bg-white rounded-2xl border border-red-200 p-5 mb-6">
+      <h2 className="font-bold text-gray-800 mb-3 flex items-center gap-2">
+        <span className="min-w-6 h-6 px-1.5 rounded-full bg-red-600 text-white text-xs font-bold flex items-center justify-center">{total}</span>
+        Needs your action
+      </h2>
+      <ul className="divide-y divide-gray-100">
+        {items.slice(0, 8).map((it) => (
+          <li key={`${it.module}:${it.id}`}>
+            <Link href={it.href} className={`flex items-center justify-between gap-3 py-2 px-2 rounded-lg hover:bg-gray-50 ${it.is_new ? "bg-sky-50" : ""}`}>
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold text-gray-900 truncate">{it.title}</span>
+                <span className="block text-xs text-gray-500 truncate">{it.module_label}{it.student_name ? ` · ${it.student_name}` : ""}{it.returned ? " · returned for correction" : it.current_stage ? ` · ${it.current_stage}` : ""}</span>
+              </span>
+              {it.is_new && <span className="px-2 py-0.5 rounded-full bg-sky-600 text-white text-xs font-semibold shrink-0">New</span>}
+            </Link>
+          </li>
+        ))}
+      </ul>
+      {total > 8 && <Link href="/requests?tab=new" className="block mt-2 text-sm font-semibold text-[#0D6E6E] hover:underline">View all {total}</Link>}
+    </div>
+  );
+}
+
 function ModuleTiles({ items, describe, blocked }: { items: NavItem[]; describe: (item: NavItem) => string | undefined; blocked?: (item: NavItem) => boolean }) {
+  const counts = useActionItems().countsFor(items.map((i) => i.href));
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
       {items.map((item, i) => {
@@ -134,7 +164,10 @@ function ModuleTiles({ items, describe, blocked }: { items: NavItem[]; describe:
         return (
           <Link key={item.href} href={item.href}
             className="bg-white rounded-2xl border border-gray-200 p-5 hover:shadow-md transition-all group hover:border-[#0D6E6E]">
-            <div className={`w-12 h-12 rounded-xl flex items-center justify-center mb-4 ${color}`}><item.icon size={22} aria-hidden="true" /></div>
+            <div className={`w-12 h-12 rounded-xl flex items-center justify-center mb-4 ${color} relative`}>
+              <item.icon size={22} aria-hidden="true" />
+              {(counts[item.href] ?? 0) > 0 && <span aria-label="Needs your action" className="absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-red-600 text-white text-xs font-bold flex items-center justify-center">{counts[item.href]}</span>}
+            </div>
             <h3 className="font-bold text-gray-900 group-hover:text-[#0D6E6E] transition-colors">{item.label}</h3>
             {desc && <p className="text-sm text-gray-700 mt-1">{desc}</p>}
           </Link>
@@ -215,6 +248,7 @@ function StudentDashboard({ user }: { user: NonNullable<ReturnType<typeof useUse
 
       {/* Module tiles — the same items as the sidebar. Section 28.15: an incomplete profile gates every tile except
           the allowlisted ones (same list the layout's route gate uses). */}
+      <NeedsAction />
       <RequestSummary />
       <RevisedRequestsSection />
       <h2 className="font-bold text-gray-800 mb-3">Modules</h2>
@@ -265,6 +299,7 @@ export default function DashboardPage() {
           <div><p className="text-gray-700">College/Outstation</p><p className="font-semibold">{user?.college_name ?? "Not assigned"}</p></div>
         </div>
       </div>
+      <NeedsAction />
       <RequestSummary />
       <RevisedRequestsSection />
       <ModuleTiles items={tiles} describe={describe} />
