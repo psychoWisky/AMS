@@ -8,7 +8,7 @@ import re
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -49,10 +49,18 @@ async def gateway_callback(gateway: str, request: Request, db: AsyncSession = De
     return {"received": True, "outcome": result["outcome"]}
 
 
-async def _return(gateway: str, request: Request, ref: str, db: AsyncSession) -> RedirectResponse:
+# BillDesk ACE SDK with `childWindow: true`: the guide requires the return URL to answer with a page whose onload closes the window (the parent checkout
+# page keeps polling the payment status). Nothing in it depends on the payment; the visible text is only for a browser that refuses window.close().
+_ACE_CLOSE_PAGE = ('<html><head><title>BillDesk</title></head><body onload="window.close();">'
+                   "<p>Your payment is being confirmed. You can close this window and return to the AVFU portal.</p></body></html>")
+
+
+async def _return(gateway: str, request: Request, ref: str, db: AsyncSession, close_window: bool = False):
     _rate_limit(request, "return")
     ref = ref if _REF_RE.match(ref or "") else ""
     await verification.handle_return(db, gateway, ref)
+    if close_window:
+        return HTMLResponse(_ACE_CLOSE_PAGE, headers={"Cache-Control": "no-store"})
     target = f"{settings.SAP_FRONTEND_URL.rstrip('/')}/sap/payments/return" + (f"?ref={ref}" if ref else "")
     return RedirectResponse(target, status_code=303)
 
@@ -66,7 +74,8 @@ async def gateway_return(gateway: str, request: Request, ref: str = "", db: Asyn
 async def gateway_return_post(gateway: str, request: Request, ref: str = "", db: AsyncSession = Depends(get_db)):
     """The browser comes back from a gateway that returns it with a POST (BillDesk POSTs `transaction_response` / `orderid` to the merchant's `ru`).
     The POSTED BODY IS IGNORED - it is not even read: only the opaque payment reference in the query string (put there by us when the order was
-    created) is used, to look the payment up and trigger the AUTHORITATIVE server-side status query. 303 sends the browser on to the student portal.
+    created) is used, to look the payment up and trigger the AUTHORITATIVE server-side status query. For BillDesk (ACE child window) the answer is a minimal
+    page that closes the window; for any other gateway a 303 sends the browser on to the student portal.
     ONLY when the query string carries no usable reference (BillDesk's guide shows some returns without one) is the posted `orderid` read, size-capped,
     and used the same way: purely to find the payment (it equals our own reference). Nothing else in the body is ever read or trusted."""
     if not _REF_RE.match(ref or ""):
@@ -76,4 +85,4 @@ async def gateway_return_post(gateway: str, request: Request, ref: str = "", db:
         except (ValueError, HTTPException):
             posted = ""
         ref = posted
-    return await _return(gateway, request, ref, db)
+    return await _return(gateway, request, ref, db, close_window=gateway == "billdesk")

@@ -1,5 +1,5 @@
 "use client";
-import { launchCheckout, type CheckoutInstruction } from "@/lib/sap/checkout";
+import { CheckoutLaunchError, launchAce, launchCheckout, type CheckoutInstruction } from "@/lib/sap/checkout";
 import { useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -35,7 +35,7 @@ export default function AdmissionDetail() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const qc = useQueryClient();
-  const q = useQuery<Adm>({ queryKey: ["sap", "student", "admission", id], queryFn: async () => (await api.get(`/sap/student/admissions/${id}`)).data, refetchInterval: 15000 });
+  const q = useQuery<Adm>({ queryKey: ["sap", "student", "admission", id], queryFn: async () => (await api.get(`/sap/student/admissions/${id}`)).data, refetchInterval: (query) => (query.state.data?.payments.some((p) => ["created", "initiated", "pending"].includes(p.status)) ? 5000 : 15000) });
   const instr = useQuery<{ instructions: string | null }>({ queryKey: ["sap", "student", "instructions"], queryFn: async () => (await api.get("/sap/student/offline-instructions")).data });
   const refresh = () => qc.invalidateQueries({ queryKey: ["sap", "student"] });
   // One idempotency key per payment INTENT: a retried click re-sends the same key and gets the same payment back.
@@ -53,7 +53,11 @@ export default function AdmissionDetail() {
     onSuccess: (r) => {
       onlineKey.current = newIdempotencyKey();
       if (r.checkout?.kind === "simulator") router.push(`/sap/payments/simulator?ref=${encodeURIComponent(r.ref)}`);
-      else if (r.checkout?.url) launchCheckout(r.checkout);
+      else if (r.checkout?.kind === "billdesk_ace") {
+        // The SDK opens on THIS page (the parent keeps polling the payment below); the status page is only for a launch that never started.
+        refresh();
+        launchAce(r.checkout).catch((e) => toast.error(e instanceof CheckoutLaunchError ? `${e.message} Your payment has not failed, but the one-time payment link is lost: cancel this payment below and start again, or check its status.` : "Could not open the payment window."));
+      } else if (r.checkout?.url) launchCheckout(r.checkout);
       else router.push(`/sap/payments/return?ref=${encodeURIComponent(r.ref)}`);
     },
     onError: (e) => errToast(e, "Could not start the online payment."),

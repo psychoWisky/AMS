@@ -201,7 +201,7 @@ def _jose() -> Jose:
 def order_ok(request: httpx.Request) -> httpx.Response:
     j = _jose()
     body = j.unprotect(request.content.decode())
-    resp = {"objectid": "order", "orderid": body["orderid"], "bdorderid": "OAZY21S8GXAC", "mercid": body["mercid"], "status": "ACTIVE", "links": [
+    resp = {"objectid": "order", "orderid": body["orderid"], "bdorderid": "OAZY21S8GXAC", "mercid": body["mercid"], "amount": body["amount"], "currency": "356", "status": "ACTIVE", "links": [
         {"href": "https://uat1.billdesk.com/u2/web/v1_2/sdk", "rel": "redirect", "method": "POST", "valid_date": "2099-01-01T00:30:00+05:30",
          "parameters": {"mercid": body["mercid"], "bdorderid": "OAZY21S8GXAC", "rdata": "RDATA-SECRET-VALUE"}, "headers": {"authorization": "OToken SECRET-AUTH"}}]}
     return httpx.Response(200, text=j.protect(resp))
@@ -247,7 +247,8 @@ async def t_a_supported_device_starts_the_payment_with_the_billdesk_adapter():
             r = await start_from(sc2, host, {"X-Forwarded-For": "6.6.6.6"})             # a spoofed header changes nothing
             assert r.status_code == 201, r.text
             body = r.json()
-            assert body["checkout"]["kind"] == "billdesk_redirect" and body["checkout"]["method"] == "POST"
+            assert body["checkout"]["kind"] == "billdesk_ace" and body["checkout"]["url"].startswith("https://uat1.billdesk.com/")
+            assert body["checkout"]["fields"]["authToken"] == "OToken SECRET-AUTH" and r.headers["cache-control"] == "no-store"
             assert await status(body["id"]) == "initiated"
             assert await H.scalar("select gateway_order_ref from ams_sap_payments where id = :p", p=body["id"]) == "OAZY21S8GXAC"
         assert seen[0]["ip"] == "203.0.113.7" and seen[1]["ip"] == "198.51.100.9", seen

@@ -1,11 +1,12 @@
-"""BillDesk adapter: Create Order + Retrieve Transaction over SYM JOSE, launched as Neo - Full Redirect.
+"""BillDesk adapter: Create Order + Retrieve Transaction over SYM JOSE, launched with the ACE SDK (docs.billdesk.io/docs/ace-sdk).
 
-Sources (the pages BillDesk gave AVFU): docs.billdesk.io Neo - Full Redirect, Authentications and Endpoints, Retrieve Transaction and the Create
+Sources (the pages BillDesk gave AVFU): the ACE SDK guide, Authentications and Endpoints, Retrieve Transaction and the Create
 Order reference. Not guessed: where the guide is silent the adapter FAILS CLOSED (raises, or reports `unknown`), it never invents an answer.
 
-  * `create_checkout`: POST /payments/ve1_2/orders/create. The answer's `links` entry with `rel == "redirect"` (method POST) carries the launch
-    `href` and `parameters` {mercid, bdorderid, rdata}; the browser POSTs exactly those to `href` (a form post, see `lib/sap/checkout.ts`).
-    The link's `authorization` header is NOT sent to the browser (the Neo guide does not use it). `href` must be https on BillDesk's launch host.
+  * `create_checkout`: POST /payments/ve1_2/orders/create. From the answer: `bdorderid` and the redirect link's `headers.authorization` (must start with
+    "OToken ", passed on unchanged). The instruction (`kind="billdesk_ace"`) carries the environment's SDK script URL and {merchantId, bdOrderId,
+    authToken, returnUrl}; `returnUrl` is our own `ru`. The token is a one-order, 30-minute credential for the student's own browser: it is never
+    stored, logged or put in an exception. `rdata` is not used (the ACE guide does not list it).
   * `query_status`: POST /payments/ve1_2/transactions/get by mercid + orderid. auth_status 0300 success, 0002 pending, 0399 = the latest attempt failed:
     reported as `pending` with `attempt_failed` (BillDesk may accept another attempt on the same order; SAP closes the payment as failed only after its
     deadline, see `verification._apply_locked`); anything else is `unknown`. The browser return is never read as a status; there is no webhook, so
@@ -19,7 +20,6 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from ipaddress import IPv4Address, IPv6Address, ip_address
 from typing import Mapping, Optional
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -31,11 +31,14 @@ from app.core.sap.gateways.base import (
 )
 from app.core.sap.gateways.billdesk_jose import Jose, JoseError
 
-# (API base, hosts a launch `href` may point to). Hosts are matched exactly.
+# (API base, ACE SDK script URL). The script URLs are the ones in the ACE SDK guide (Step 2); the guide's Step 6 summary shows a UAT URL without
+# "/merchant-uat" - an unexplained inconsistency in BillDesk's page, to be confirmed in UAT.
 _ENVS = {
-    "uat": ("https://uat1.billdesk.com/u2", ("uat1.billdesk.com",)),
-    "prod": ("https://api.billdesk.com", ("pay.billdesk.com",)),
+    "uat": ("https://uat1.billdesk.com/u2", "https://uat1.billdesk.com/merchant-uat/websdk/shared/billdesksdk.esm.js"),
+    "prod": ("https://api.billdesk.com", "https://pay.billdesk.com/websdk/shared/billdesksdk.esm.js"),
 }
+_TOKEN_PREFIX = "OToken "
+_TOKEN = re.compile(r"^OToken [\x21-\x7e]{1,2000}$")                # printable, no whitespace after the prefix
 _AMOUNT = re.compile(r"^[1-9][0-9]{0,7}(\.[0-9]{1,2})?$")           # Create Order `amount` pattern
 _IST = timezone(timedelta(hours=5, minutes=30))
 _STATUS_MAP = {"0300": STATUS_SUCCESS, "0002": STATUS_PENDING, "0399": STATUS_PENDING}   # the only documented auth_status values; 0399 is pending + attempt_failed
@@ -127,7 +130,7 @@ class BillDeskGateway(PaymentGateway):
                         enc_password=settings.BILLDESK_ENCRYPTION_PASSWORD or "", sign_password=settings.BILLDESK_SIGNING_PASSWORD or "")
         except JoseError:
             raise GatewayNotConfigured("The BillDesk credentials are incomplete or malformed.") from None
-        self._base, self._launch_hosts = _ENVS[env]
+        self._base, self._sdk_url = _ENVS[env]
         self._mercid, self._jose, self._ready_for = mercid, jose, cfg
 
     # ── transport ────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -170,20 +173,27 @@ class BillDeskGateway(PaymentGateway):
         data = await self._post("/payments/ve1_2/orders/create", body)
         if data.get("orderid") != request.merchant_order_ref or data.get("mercid") != self._mercid or data.get("status") != "ACTIVE":
             raise GatewayProtocolError("order response does not match the request")
+        try:
+            same_amount = Decimal(str(data.get("amount"))) == request.amount
+        except InvalidOperation:
+            same_amount = False
+        if not same_amount or data.get("currency") != "356":
+            raise GatewayProtocolError("order response amount or currency does not match the request")
         bdorderid = data.get("bdorderid")
         link = next((l for l in (data.get("links") or []) if isinstance(l, dict) and l.get("rel") == "redirect"), None)
-        if not isinstance(bdorderid, str) or not bdorderid or link is None or str(link.get("method", "")).upper() != "POST":
+        if not isinstance(bdorderid, str) or not bdorderid or link is None:
             raise GatewayProtocolError("order response has no usable redirect link")
         params = link.get("parameters")
-        href = link.get("href")
-        if (not isinstance(params, dict) or not isinstance(href, str) or params.get("bdorderid") != bdorderid or params.get("mercid") != self._mercid
-                or not isinstance(params.get("rdata"), str) or not params["rdata"]):
-            raise GatewayProtocolError("redirect link is incomplete")
-        u = urlsplit(href)
-        if u.scheme != "https" or (u.hostname or "").lower() not in self._launch_hosts or u.username or u.password or (u.port not in (None, 443)):
-            raise GatewayProtocolError("redirect link points outside BillDesk's launch host")
+        if isinstance(params, dict) and params.get("bdorderid") not in (None, bdorderid):
+            raise GatewayProtocolError("redirect link belongs to another order")
+        headers = link.get("headers")
+        token = headers.get("authorization") if isinstance(headers, dict) else None
+        # The guide passes the value exactly as returned (it shows "OToken ..." as authToken): the prefix is required, never added or stripped.
+        if not isinstance(token, str) or not token.startswith(_TOKEN_PREFIX) or not _TOKEN.match(token):
+            raise GatewayProtocolError("order response has no usable authorization token")
         return CheckoutInstruction(
-            kind="billdesk_redirect", url=href, method="POST", fields={"mercid": params["mercid"], "bdorderid": bdorderid, "rdata": params["rdata"]},
+            kind="billdesk_ace", url=self._sdk_url,
+            fields={"merchantId": self._mercid, "bdOrderId": bdorderid, "authToken": token, "returnUrl": request.return_url},
             gateway_order_ref=bdorderid, valid_until=_parse_dt(link.get("valid_date")))
 
     def check_device(self, client_ip: Optional[str] = None, user_agent: Optional[str] = None, accept_header: Optional[str] = None) -> None:

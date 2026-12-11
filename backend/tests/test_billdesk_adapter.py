@@ -196,10 +196,11 @@ async def t_create_checkout_builds_the_documented_order_and_returns_the_form_pos
     assert body["ru"] == "https://api.example/return?ref=" + REF
     assert body["order_date"].endswith("+05:30") and len(body["order_date"]) == 25
     assert body["device"] == {"init_channel": "internet", "ip": "203.0.113.7", "user_agent": "Mozilla/5.0 (X11; Linux x86_64) Firefox/120.0", "accept_header": "text/html,application/xhtml+xml"}
-    assert inst.kind == "billdesk_redirect" and inst.method == "POST" and inst.url == HREF
-    assert dict(inst.fields) == {"mercid": "MERC1", "bdorderid": "OAZY21S8GXAC", "rdata": "RDATA-SECRET-VALUE"}, "exactly the documented parameters; no authorization header"
+    assert inst.kind == "billdesk_ace" and inst.url == "https://uat1.billdesk.com/merchant-uat/websdk/shared/billdesksdk.esm.js"
+    assert dict(inst.fields) == {"merchantId": "MERC1", "bdOrderId": "OAZY21S8GXAC", "authToken": "OToken SECRET-AUTH", "returnUrl": "https://api.example/return?ref=" + REF}
+    assert "RDATA-SECRET-VALUE" not in json.dumps(dict(inst.fields)), "rdata is not part of the ACE contract"
     assert inst.gateway_order_ref == "OAZY21S8GXAC" and inst.valid_until is not None and inst.valid_until.utcoffset() is not None
-    assert "OToken" not in json.dumps(dict(inst.fields))
+    assert dict(inst.fields)["returnUrl"] == body["ru"], "returnUrl must equal the ru sent to Create Order"
 
 
 async def t_create_checkout_refuses_bad_or_unsafe_answers():
@@ -208,19 +209,33 @@ async def t_create_checkout_refuses_bad_or_unsafe_answers():
             return await Mock(answer).gw().create_checkout(req(**kw))
     links = order_response()["links"]
     evil = json.loads(json.dumps(links))
-    for mutate in (lambda l: l[1].update(href="https://evil.example/pay"), lambda l: l[1].update(href="http://uat1.billdesk.com/x"),
-                   lambda l: l[1].update(href="https://uat1.billdesk.com@evil.example/x"), lambda l: l[1].update(href="https://uat1.billdesk.com:8443/x"),
-                   lambda l: l[1].update(href="https://pay.billdesk.com/web/v1_2/sdk"),                          # the PRODUCTION host is refused on UAT
-                   lambda l: l[1]["parameters"].update(bdorderid="OTHER"), lambda l: l[1]["parameters"].update(mercid="EVIL"),
-                   lambda l: l[1]["parameters"].pop("rdata"), lambda l: l[1].update(method="GET"), lambda l: l.pop(1), lambda l: l[1].update(rel="self")):
+    for mutate in (lambda l: l[1]["headers"].pop("authorization"), lambda l: l[1].pop("headers"), lambda l: l[1]["headers"].update(authorization="SECRET-AUTH"),
+                   lambda l: l[1]["headers"].update(authorization="Bearer SECRET-AUTH"), lambda l: l[1]["headers"].update(authorization="OToken "),
+                   lambda l: l[1]["headers"].update(authorization="OToken two parts"), lambda l: l[1]["headers"].update(authorization=123),
+                   lambda l: l[1]["parameters"].update(bdorderid="OTHER"), lambda l: l.pop(1), lambda l: l[1].update(rel="self")):
         ls = json.loads(json.dumps(links))
         mutate(ls)
         await raises(GatewayProtocolError, run(order_response(links=ls)))
-    for over in (dict(orderid="SAP-someone-else"), dict(mercid="EVIL"), dict(status="CLOSED"), dict(bdorderid="")):
+    # wrong merchant / order / status / amount / currency, missing or empty bdorderid
+    for over in (dict(orderid="SAP-someone-else"), dict(mercid="EVIL"), dict(status="CLOSED"), dict(bdorderid=""), dict(bdorderid=None), dict(amount="1.00"),
+                 dict(amount=None), dict(amount="abc"), dict(currency="840"), dict(currency=None)):
         await raises(GatewayProtocolError, run(order_response(**over)))
+    try:
+        await run(order_response(links=[{"rel": "redirect", "headers": {"authorization": "Bearer SECRET-AUTH"}}]))
+    except GatewayProtocolError as e:
+        assert "SECRET-AUTH" not in str(e) and "SECRET-AUTH" not in repr(e), "the token never reaches an exception message"
     await raises(GatewayProtocolError, run("not a jose token"))
     await raises(GatewayProtocolError, run(OTHER.protect(order_response())))                 # signed with other keys
     del evil
+
+
+async def t_ace_sdk_url_follows_the_environment():
+    with Cfg(**GOOD):
+        uat = await Mock(order_response()).gw().create_checkout(req())
+    with Cfg(**{**GOOD, "BILLDESK_ENV": "prod"}):
+        prod = await Mock(order_response()).gw().create_checkout(req())
+    assert uat.url == "https://uat1.billdesk.com/merchant-uat/websdk/shared/billdesksdk.esm.js"
+    assert prod.url == "https://pay.billdesk.com/websdk/shared/billdesksdk.esm.js"
 
 
 async def t_create_checkout_validates_amount_currency_and_the_device_before_any_call():
@@ -427,11 +442,20 @@ async def t_return_post_uses_the_posted_orderid_only_when_the_query_has_no_refer
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
             async def post(url, **kw):
+                # BillDesk ACE (childWindow): a minimal page that closes the window, never a redirect to the status page, never the posted data
                 r = await c.post(url, follow_redirects=False, **kw)
-                assert r.status_code == 303, r.status_code
-                return r.headers["location"]
-            loc = await post("/sap/payments/return/billdesk", data={"orderid": REF, "transaction_response": "x.y.z"})
-            assert seen[-1] == REF and loc.endswith("/sap/payments/return?ref=" + REF)
+                assert r.status_code == 200 and r.headers["content-type"].startswith("text/html"), r.status_code
+                assert 'onload="window.close();"' in r.text and "location" not in r.headers and "transaction_response" not in r.text
+                assert r.headers["cache-control"] == "no-store"
+                return r
+            await post("/sap/payments/return/billdesk", data={"orderid": REF, "transaction_response": "x.y.z"})
+            assert seen[-1] == REF
+            await post("/sap/payments/return/billdesk", data={"orderid": REF})
+            assert seen.count(REF) == 2, "a duplicate return POST is handled again (verification itself is idempotent and rate-limited)"
+            r = await c.post("/sap/payments/return/simulator?ref=" + REF, follow_redirects=False)
+            assert r.status_code == 303 and r.headers["location"].endswith("/sap/payments/return?ref=" + REF), "other gateways still redirect"
+            r = await c.get("/sap/payments/return/billdesk?ref=" + REF, follow_redirects=False)
+            assert r.status_code == 303, "a plain GET return (not the SDK's POST) still goes to the status page"
             await post("/sap/payments/return/billdesk?ref=SAP-fromquery", data={"orderid": REF})
             assert seen[-1] == "SAP-fromquery", "a reference in the query string always wins; the body is not even read"
             await post("/sap/payments/return/billdesk", data={"terminal_state": "111"})
