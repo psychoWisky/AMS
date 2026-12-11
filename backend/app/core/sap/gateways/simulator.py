@@ -63,6 +63,7 @@ class SimulatorGateway(PaymentGateway):
             if o is None:
                 raise KeyError(ref)
             o["status"] = outcome
+            o.pop("attempt_failed", None)
             if outcome == STATUS_SUCCESS and "paid_at" not in o:
                 o["paid_at"] = datetime.now(timezone.utc)
             if amount is not None:
@@ -70,6 +71,12 @@ class SimulatorGateway(PaymentGateway):
             if currency is not None:
                 o["currency"] = currency
             return dict(o)
+
+    def fail_attempt(self, ref: str) -> None:
+        """The latest attempt failed but the order can take another (a BillDesk `0399`): reported as `pending` with `attempt_failed`, order state unknown."""
+        with self._lock:
+            o = self._orders[ref]
+            o["status"], o["attempt_failed"], o["hold_open"] = STATUS_PENDING, True, True
 
     def keep_open(self, ref: str, value: bool = True) -> None:
         """Make the simulated gateway unable to say the order is closed (`order_closed=False`): an INCONCLUSIVE answer."""
@@ -141,7 +148,7 @@ class SimulatorGateway(PaymentGateway):
         return GatewayStatus(
             merchant_order_ref, o["status"], gateway_txn_ref=o["txn"], amount=o["amount"], currency=o["currency"], raw_status=o["status"],
             sanitized=payload, raw_sha256=hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest(),
-            transaction_date=o.get("paid_at"), order_closed=closed,
+            transaction_date=o.get("paid_at"), order_closed=closed, attempt_failed=bool(o.get("attempt_failed")),
         )
 
     # ── refunds ────────────────────────────────────────────────────────────────────────────────────────────────────

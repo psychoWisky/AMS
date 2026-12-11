@@ -6,7 +6,7 @@ upload payment proof and read their own records — they cannot change fees, adm
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -221,11 +221,14 @@ async def offline_instructions(user: User = Depends(require_sap_student)):
 
 
 @router.post("/obligations/{obligation_id}/payments/online", status_code=201)
-async def start_online_payment(obligation_id: UUID, idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+async def start_online_payment(obligation_id: UUID, request: Request, idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
                                db: AsyncSession = Depends(get_db), user: User = Depends(require_sap_student)):
     """Starts (or, for a repeated Idempotency-Key, returns) the online payment for the FULL obligation amount."""
+    # The student's browser, as the gateway may require it (BillDesk `device`): the address uvicorn resolved (`request.client`, which honours only the
+    # proxies it was told to trust), never a header read here.
+    device = {"client_ip": request.client.host if request.client else None, "user_agent": request.headers.get("user-agent"), "accept_header": request.headers.get("accept")}
     async with sap_txn(db):
-        p, instruction, created = await payments.initiate_online(db, user, obligation_id, idempotency_key)
+        p, instruction, created = await payments.initiate_online(db, user, obligation_id, idempotency_key, device)
     view = await _payment_view(db, p)
     view["checkout"] = {"kind": instruction.kind, "url": instruction.url, "method": instruction.method, "fields": dict(instruction.fields)} if instruction else None
     view["created"] = created

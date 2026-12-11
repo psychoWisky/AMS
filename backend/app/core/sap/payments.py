@@ -33,7 +33,7 @@ from app.core.sap import clearance, finance_requests
 from app.core.sap.common import need_remark, now
 from app.core.sap.gateways import client as gateway_client
 from app.core.sap.gateways import get_gateway
-from app.core.sap.gateways.base import CheckoutInstruction, CheckoutRequest, GatewayError, GatewayNotConfigured
+from app.core.sap.gateways.base import CheckoutInstruction, CheckoutRequest, GatewayError, GatewayNotConfigured, GatewayRejected
 from app.core.sap.sap_audit import audit
 from app.models.sap import (
     ADMISSION_TERMINAL, DUPLICATE_REVIEW_REASONS, OPEN_PAYMENT_STATUSES, FeeObligation, GatewayVerification, Payment, PaymentConfirmation,
@@ -137,7 +137,7 @@ async def _stale_online_ids(db: AsyncSession, obligation_id) -> list:
     ))).scalars().all())
 
 
-async def initiate_online(db: AsyncSession, student, obligation_id, key: Optional[str]) -> tuple[Payment, Optional[CheckoutInstruction], bool]:
+async def initiate_online(db: AsyncSession, student, obligation_id, key: Optional[str], device: Optional[dict] = None) -> tuple[Payment, Optional[CheckoutInstruction], bool]:
     """Returns (payment, checkout instruction | None on an idempotent replay, created). COMMITS internally in short steps so no row lock is
     held while the gateway is called. Stale (expired) in-flight attempts are resolved first so an abandoned attempt never blocks the student."""
     from app.core.sap import expiry
@@ -158,6 +158,11 @@ async def initiate_online(db: AsyncSession, student, obligation_id, key: Optiona
             await expiry.resolve_expired(db, pid)
     await _require_payable(db, ob, adm)
     await _assert_no_open(db, ob)
+    try:                                                                   # BEFORE any payment row exists: an unsupported device creates no attempt
+        gw.check_device(**(device or {}))
+    except GatewayRejected:
+        raise HTTPException(422, "Online payment cannot be started from this device or network connection (an IPv4 address and a browser identification are "
+                                 "required). Please try another network or browser, or use an offline payment.")
     prefix = "SIM-" if gw.is_simulated else "SAP-"
     p = Payment(
         obligation_id=ob.id, student_id=student.id, method="online", status="created", gateway_code=gw.code, is_simulated=gw.is_simulated,
@@ -175,7 +180,7 @@ async def initiate_online(db: AsyncSession, student, obligation_id, key: Optiona
         instruction = await gateway_client.create_checkout(gw, CheckoutRequest(       # timeout, NEVER retried (a retry could create a second order)
             merchant_order_ref=p.merchant_order_ref, amount=p.amount, currency=p.currency, description="AVFU semester fee",
             return_url=f"{base}/api/v1/sap/payments/return/{gw.code}?ref={p.merchant_order_ref}",
-            callback_url=f"{base}/api/v1/sap/payments/callback/{gw.code}", valid_until=p.expires_at), payment_id=p.id)
+            callback_url=f"{base}/api/v1/sap/payments/callback/{gw.code}", valid_until=p.expires_at, **(device or {})), payment_id=p.id)
     except GatewayError:
         locked = await lock_payment(db, p.id)
         if locked.status == "created":                                     # never overwrite a state set by a cancel/callback meanwhile

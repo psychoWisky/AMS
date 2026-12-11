@@ -5,6 +5,7 @@ by the gateway adapter's CRYPTOGRAPHIC verification (callbacks), a hard body-siz
 processing. Neither endpoint can confirm a payment: at most they record an event and trigger an authoritative server-side status
 query; confirmation is a SAP administrator's separate action. The browser return trusts nothing but the opaque payment reference."""
 import re
+from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
@@ -65,5 +66,14 @@ async def gateway_return(gateway: str, request: Request, ref: str = "", db: Asyn
 async def gateway_return_post(gateway: str, request: Request, ref: str = "", db: AsyncSession = Depends(get_db)):
     """The browser comes back from a gateway that returns it with a POST (BillDesk POSTs `transaction_response` / `orderid` to the merchant's `ru`).
     The POSTED BODY IS IGNORED - it is not even read: only the opaque payment reference in the query string (put there by us when the order was
-    created) is used, to look the payment up and trigger the AUTHORITATIVE server-side status query. 303 sends the browser on to the student portal."""
+    created) is used, to look the payment up and trigger the AUTHORITATIVE server-side status query. 303 sends the browser on to the student portal.
+    ONLY when the query string carries no usable reference (BillDesk's guide shows some returns without one) is the posted `orderid` read, size-capped,
+    and used the same way: purely to find the payment (it equals our own reference). Nothing else in the body is ever read or trusted."""
+    if not _REF_RE.match(ref or ""):
+        _rate_limit(request, "return-body")
+        try:
+            posted = parse_qs((await _read_capped(request)).decode("utf-8", "ignore"), max_num_fields=50).get("orderid", [""])[0]
+        except (ValueError, HTTPException):
+            posted = ""
+        ref = posted
     return await _return(gateway, request, ref, db)

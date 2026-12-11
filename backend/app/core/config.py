@@ -101,6 +101,14 @@ class Settings(BaseSettings):
     SAP_PUBLIC_RATE_LIMIT_PER_MINUTE: int = 120  # per client IP, for the public gateway callback/return endpoints (in-process limiter)
     SAP_OFFLINE_PAYMENT_INSTRUCTIONS: str = "" # shown to students verbatim; AVFU has not yet supplied the approved offline methods
     SAP_CALLBACK_MAX_BYTES: int = 65536        # hard cap on an incoming gateway callback body
+    # BillDesk (Neo Full Redirect, SYM JOSE). Credentials come from the environment / a secret store ONLY. BILLDESK_ENV picks the UAT or the production
+    # BillDesk hosts; it must match ENVIRONMENT (production <-> prod), see app.core.sap.gateways.assert_safe_gateway_configuration.
+    BILLDESK_ENV: str = "uat"
+    BILLDESK_MERCHANT_ID: str = ""
+    BILLDESK_CLIENT_ID: str = ""
+    BILLDESK_KEY_ID: str = ""                   # the single BillDesk Key ID, used as `kid` in both the JWE and the JWS header
+    BILLDESK_ENCRYPTION_PASSWORD: str = ""      # used as its UTF-8 bytes; must be exactly 32 bytes (AES-256-GCM)
+    BILLDESK_SIGNING_PASSWORD: str = ""         # used as its UTF-8 bytes (HMAC-SHA256)
     # AMS-SAP academic progression integration. BOTH default to OFF so deploying the code changes no behaviour; switch them on only after the readiness report
     # (SAP admin -> Integration readiness) shows no unresolved semester mappings.
     SAP_STANDING_ENFORCED: bool = False        # SAP eligibility / apply / confirm REFUSE a Master's / PhD student whose F-grade standing is repeat or unavailable

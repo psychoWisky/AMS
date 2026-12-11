@@ -28,6 +28,7 @@ class GatewayError(Exception):
     Messages are never persisted (they could carry secrets); only `kind` and the class name are."""
     kind = "error"
     transient = False
+    detail: Optional[str] = None      # a SANITISED, short diagnostic (e.g. "403 GNIAE0002"): HTTP status + validated gateway error identifiers only; goes to the attempt log, never to a student
 
 
 class GatewayNotConfigured(GatewayError):
@@ -76,6 +77,9 @@ class CheckoutRequest:
     return_url: str
     callback_url: str
     valid_until: Optional[datetime] = None        # SAP's own deadline for the attempt (a gateway may apply a shorter/longer validity of its own)
+    client_ip: Optional[str] = None               # the student's browser (BillDesk Create Order `device`): from the request, never from the body
+    user_agent: Optional[str] = None
+    accept_header: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -114,6 +118,8 @@ class GatewayStatus:
     raw_sha256: Optional[str] = None
     transaction_date: Optional[datetime] = None   # the gateway's own transaction date (a refund request needs it)
     order_closed: Optional[bool] = None           # True: the gateway states the order can no longer be paid; False: still payable; None: it cannot tell
+    attempt_failed: bool = False                  # the LATEST attempt failed but the gateway can still accept another on the same order (so `status` is `pending`, not `failed`):
+                                                  # SAP then closes the payment as failed only once its own deadline - which includes the gateway's order validity and a margin - has passed
 
 
 @dataclass(frozen=True)
@@ -143,6 +149,10 @@ class RefundResult:
 class PaymentGateway(ABC):
     code: str = ""
     is_simulated: bool = False
+
+    def check_device(self, client_ip: Optional[str] = None, user_agent: Optional[str] = None, accept_header: Optional[str] = None) -> None:
+        """Raise `GatewayRejected` when this gateway cannot accept the student's browser details. Called BEFORE a payment row exists, so an unsupported
+        device creates no payment attempt. Pure (no I/O). The default accepts everything."""
 
     @abstractmethod
     async def create_checkout(self, request: CheckoutRequest) -> CheckoutInstruction: ...

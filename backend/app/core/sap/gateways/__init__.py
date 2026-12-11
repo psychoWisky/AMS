@@ -63,6 +63,18 @@ def assert_safe_gateway_configuration() -> None:
     if code and _env() not in SIMULATOR_ENVIRONMENTS and settings.SAP_PAYMENT_RECONCILIATION_DAYS is None:
         raise RuntimeError("An online payment gateway is configured but SAP_PAYMENT_RECONCILIATION_DAYS is not set. Set it explicitly (1-365) "
                            "or unset SAP_PAYMENT_GATEWAY to keep online payment disabled. Refusing to start.")
+    if code == "billdesk":
+        missing = [n for n in ("BILLDESK_MERCHANT_ID", "BILLDESK_CLIENT_ID", "BILLDESK_KEY_ID", "BILLDESK_ENCRYPTION_PASSWORD", "BILLDESK_SIGNING_PASSWORD")
+                   if not (getattr(settings, n, "") or "").strip()]
+        if missing:
+            raise RuntimeError(f"SAP_PAYMENT_GATEWAY=billdesk but {', '.join(missing)} are not set. Refusing to start.")
+        if len(settings.BILLDESK_ENCRYPTION_PASSWORD.encode("utf-8")) != 32:
+            raise RuntimeError("BILLDESK_ENCRYPTION_PASSWORD must be exactly 32 bytes (AES-256-GCM). Refusing to start.")
+        bd_env = (settings.BILLDESK_ENV or "").strip().lower()
+        if bd_env not in ("uat", "prod"):
+            raise RuntimeError("BILLDESK_ENV must be 'uat' or 'prod'. Refusing to start.")
+        if (bd_env == "prod") != (_env() == "production"):            # production hosts only in production, and production never talks to UAT
+            raise RuntimeError(f"BILLDESK_ENV={bd_env} does not match ENVIRONMENT={_env()} (production <-> prod only). Refusing to start.")
 
 
 def get_gateway(code: str | None = None) -> PaymentGateway:

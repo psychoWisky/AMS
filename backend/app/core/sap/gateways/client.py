@@ -76,6 +76,8 @@ def _validate(st, ref: str) -> tuple[GatewayStatus, str]:
         raise GatewayProtocolError("bad currency")
     if st.order_closed is not None and not isinstance(st.order_closed, bool):
         raise GatewayProtocolError("bad order_closed")
+    if not isinstance(st.attempt_failed, bool):
+        raise GatewayProtocolError("bad attempt_failed")
     if st.status not in CANONICAL_STATUSES:
         return GatewayStatus(st.merchant_order_ref, STATUS_UNKNOWN, gateway_txn_ref=st.gateway_txn_ref, amount=st.amount, currency=st.currency,
                              raw_status=st.raw_status or str(st.status), sanitized=st.sanitized, raw_sha256=st.raw_sha256,
@@ -123,7 +125,7 @@ async def _query(kind: str, call, validate, gw: PaymentGateway, payment_id, sour
             break
     assert last is not None
     await record_attempt(kind=kind, gateway_code=gw.code, payment_id=payment_id, outcome=last.kind, error_class=type(last).__name__, tries=attempt, trace_id=tid,
-                         duration_ms=int((time.monotonic() - t0) * 1000), source=source)
+                         duration_ms=int((time.monotonic() - t0) * 1000), source=source, status_seen=last.detail)
     raise last
 
 
@@ -149,7 +151,7 @@ async def _once(kind: str, call, gw: PaymentGateway, payment_id, source: str = "
     except Exception as exc:  # noqa: BLE001
         err = classify(exc)
         await record_attempt(kind=kind, gateway_code=gw.code, payment_id=payment_id, outcome=err.kind, error_class=type(err).__name__, trace_id=tid,
-                             duration_ms=int((time.monotonic() - t0) * 1000), source=source)
+                             duration_ms=int((time.monotonic() - t0) * 1000), source=source, status_seen=err.detail)
         raise err
 
 
