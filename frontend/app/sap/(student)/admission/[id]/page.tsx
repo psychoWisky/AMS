@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { SAP_PORTALS } from "@/lib/sap/portals";
 import { ADMISSION_STATUS_LABEL, CLEARANCE_STATUS_LABEL, fmtDate, fmtMoney, newIdempotencyKey, PAYMENT_STATUS_LABEL } from "@/lib/sap/format";
-import { Badge, Btn, Card, downloadFile, Empty, errToast, Field, inputCls, Table, td } from "@/components/sap/ui";
+import { Badge, Btn, Card, downloadFile, Empty, errToast, Field, inputCls, Modal, Table, td } from "@/components/sap/ui";
 
 // SAP Student — one admission: clearance form (download template, upload, history, correction remarks), the fee, and payment (online or
 // offline). Nothing on this page decides anything: clearance, payment and admission statuses are read from the server, and a payment is
@@ -42,6 +42,7 @@ export default function AdmissionDetail() {
   const onlineKey = useRef(newIdempotencyKey());
   const offlineKey = useRef(newIdempotencyKey());
   const [clrNote, setClrNote] = useState("");
+  const [cancelId, setCancelId] = useState<string | null>(null);      // the payment the student is being asked to confirm cancelling
   const clrFile = useRef<HTMLInputElement>(null);
 
   const upload = useMutation({
@@ -66,7 +67,7 @@ export default function AdmissionDetail() {
     mutationFn: async () => (await api.post(`/sap/student/obligations/${q.data!.obligation!.id}/payments/offline`, null, { headers: { "Idempotency-Key": offlineKey.current } })).data,
     onSuccess: () => { offlineKey.current = newIdempotencyKey(); toast.success("Offline payment recorded. Pay using the instructions below, then upload your proof."); refresh(); }, onError: (e) => errToast(e, "Could not record the offline payment."),
   });
-  const cancel = useMutation({ mutationFn: async (pid: string) => (await api.post(`/sap/student/payments/${pid}/cancel`)).data, onSuccess: () => { toast.success("Cancelled."); refresh(); }, onError: (e) => errToast(e, "Could not cancel.") });
+  const cancel = useMutation({ mutationFn: async (pid: string) => (await api.post(`/sap/student/payments/${pid}/cancel`)).data, onSuccess: () => { toast.success("Cancelled."); setCancelId(null); refresh(); }, onError: (e) => { setCancelId(null); errToast(e, "Could not cancel."); } });
 
   const a = q.data;
   if (!a) return <p className="text-gray-600">{q.isError ? "This admission could not be loaded." : "Loading…"}</p>;
@@ -140,9 +141,22 @@ export default function AdmissionDetail() {
             </div>
           )}
           {!a.obligation.payable && a.obligation.status === "issued" && !a.payments.some((p) => ["created", "initiated", "pending", "gateway_verified", "awaiting_evidence", "awaiting_offline_review"].includes(p.status)) && <p className="text-sm text-amber-700 mb-3">Payment is not available right now{cl.approved ? "." : " — your clearance form must be approved first."}</p>}
-          {a.payments.length ? a.payments.map((p) => <PaymentBlock key={p.id} p={p} instructions={instr.data?.instructions ?? null} onChanged={refresh} onCancel={() => cancel.mutate(p.id)} />) : <Empty>No payments yet.</Empty>}
+          {a.payments.length ? a.payments.map((p) => <PaymentBlock key={p.id} p={p} instructions={instr.data?.instructions ?? null} onChanged={refresh} onCancel={() => setCancelId(p.id)} />) : <Empty>No payments yet.</Empty>}
         </Card>
       )}
+      {cancelId && (() => {
+        const cp = a.payments.find((x) => x.id === cancelId);
+        return (
+          <Modal title="Cancel this payment?" onClose={() => !cancel.isPending && setCancelId(null)}>
+            <p className="text-sm text-gray-700 mb-2">{cp?.method === "online" ? `Your online payment of ${fmtMoney(cp.amount, cp.currency)} will be cancelled.` : "Your offline payment claim will be cancelled."}</p>
+            <p className="text-sm text-gray-600 mb-4">{cp?.method === "online" ? "Do not cancel if you have already paid: a completed payment cannot be cancelled here and will be verified instead. You can start a new payment afterwards." : "You can record a new payment afterwards."}</p>
+            <div className="flex gap-2 justify-end">
+              <Btn tone="secondary" onClick={() => setCancelId(null)} disabled={cancel.isPending}>Keep this payment</Btn>
+              <Btn tone="danger" onClick={() => cancel.mutate(cancelId)} disabled={cancel.isPending}>Yes, cancel payment</Btn>
+            </div>
+          </Modal>
+        );
+      })()}
     </div>
   );
 }
