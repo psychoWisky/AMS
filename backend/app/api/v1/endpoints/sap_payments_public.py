@@ -50,9 +50,23 @@ async def gateway_callback(gateway: str, request: Request, db: AsyncSession = De
 
 
 # BillDesk ACE SDK with `childWindow: true`: the guide requires the return URL to answer with a page whose onload closes the window (the parent checkout
-# page keeps polling the payment status). Nothing in it depends on the payment; the visible text is only for a browser that refuses window.close().
-_ACE_CLOSE_PAGE = ('<html><head><title>BillDesk</title></head><body onload="window.close();">'
-                   "<p>Your payment is being confirmed. You can close this window and return to the AVFU portal.</p></body></html>")
+# page keeps polling the payment status). Nothing in it depends on the payment, and it must not claim an outcome: the same page answers a success, a failure and a
+# cancel, and the browser cannot be believed about which. The visible part is for a browser that refuses window.close() (e.g. a tab the script did not open): SAP colours,
+# a link back to the student's admission page, and no data from the request. The handler text must stay exactly `window.close();` (a CSP can allow it by its hash).
+_ACE_CLOSE_STYLE = ("body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f4f6fa;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#111827}"
+                    ".c{background:#fff;border:1px solid #e5e7eb;border-top:6px solid #0D6E6E;border-radius:16px;padding:28px 32px;max-width:420px;margin:16px;text-align:center;box-shadow:0 1px 3px rgba(0,0,0,.08)}"
+                    "h1{font-size:20px;margin:8px 0 6px;color:#0D6E6E}p{margin:0 0 18px;color:#4b5563;font-size:15px;line-height:1.5}"
+                    "a{display:inline-block;background:#0D6E6E;color:#fff;text-decoration:none;font-weight:700;padding:11px 22px;border-radius:12px}"
+                    "img{height:56px}")
+
+
+def _ace_close_page() -> str:
+    base = settings.SAP_FRONTEND_URL.rstrip("/")
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AVFU Admission &amp; Payment</title>'
+            f"<style>{_ACE_CLOSE_STYLE}</style></head>"
+            f'<body onload="window.close();"><div class="c"><img src="{base}/avfu-logo.png" alt="AVFU"><h1>You can close this window</h1>'
+            "<p>Return to the AVFU portal. The status of your payment is shown there.</p>"
+            f'<a href="{base}/sap/admission">Back to my admission</a></div></body></html>')
 
 
 async def _return(gateway: str, request: Request, ref: str, db: AsyncSession, close_window: bool = False):
@@ -60,7 +74,7 @@ async def _return(gateway: str, request: Request, ref: str, db: AsyncSession, cl
     ref = ref if _REF_RE.match(ref or "") else ""
     await verification.handle_return(db, gateway, ref)
     if close_window:
-        return HTMLResponse(_ACE_CLOSE_PAGE, headers={"Cache-Control": "no-store"})
+        return HTMLResponse(_ace_close_page(), headers={"Cache-Control": "no-store"})
     target = f"{settings.SAP_FRONTEND_URL.rstrip('/')}/sap/payments/return" + (f"?ref={ref}" if ref else "")
     return RedirectResponse(target, status_code=303)
 

@@ -463,6 +463,7 @@ async def t_return_post_uses_the_posted_orderid_only_when_the_query_has_no_refer
                 assert r.status_code == 200 and r.headers["content-type"].startswith("text/html"), r.status_code
                 assert 'onload="window.close();"' in r.text and "location" not in r.headers and "transaction_response" not in r.text
                 assert r.headers["cache-control"] == "no-store"
+                assert "/sap/admission" in r.text and "#0D6E6E" in r.text and "ENC.SECRET" not in r.text and "SAP-OTHER" not in r.text, "SAP-styled, a link back, nothing from the request"
                 return r
             await post("/sap/payments/return/billdesk", data={"orderid": REF, "transaction_response": "x.y.z"})
             assert seen[-1] == REF
