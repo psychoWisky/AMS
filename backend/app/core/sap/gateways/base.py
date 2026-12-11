@@ -120,6 +120,8 @@ class GatewayStatus:
     order_closed: Optional[bool] = None           # True: the gateway states the order can no longer be paid; False: still payable; None: it cannot tell
     attempt_failed: bool = False                  # the LATEST attempt failed but the gateway can still accept another on the same order (so `status` is `pending`, not `failed`):
                                                   # SAP then closes the payment as failed only once its own deadline - which includes the gateway's order validity and a margin - has passed
+    no_transaction: bool = False                  # the gateway has NO transaction for the order (nobody has paid or even attempted yet): `status` is `pending`; SAP leaves the payment
+                                                  # alone until its own closing time and then expires it (the order can no longer take a payment by then)
 
 
 @dataclass(frozen=True)

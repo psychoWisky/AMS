@@ -308,6 +308,15 @@ async def _apply_locked(db: AsyncSession, p: Payment, st: GatewayStatus, *, even
     if st.status == STATUS_PENDING:
         if expired and cur in _IN_FLIGHT and st.order_closed is True:
             return await expire()
+        if st.no_transaction:
+            # The gateway has no transaction for the order: nobody has paid or tried. Nothing changes (an `initiated` payment stays `initiated`, so the student can still cancel it)
+            # until the payment's closing time - the later of SAP's deadline and the gateway's order validity - when the order can no longer take a payment: then it expires.
+            # A transaction that shows up afterwards is still found by reconciliation and goes to review as any late success does.
+            closes = schedule.closes_at(p)
+            if cur in _IN_FLIGHT and closes is not None and now() >= closes:
+                return await expire()
+            await db.flush()
+            return "pending_no_transaction"
         if st.attempt_failed:
             # The gateway says the LATEST attempt failed but cannot say the order is closed (BillDesk can accept another attempt on the same order), so the payment
             # is NOT failed yet: a later success must still verify normally. It is closed as failed only once its own closing time has passed - the later of SAP's

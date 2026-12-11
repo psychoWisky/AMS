@@ -149,6 +149,26 @@ async def t_the_student_can_still_cancel_while_the_failed_attempt_is_pending():
     assert await status(p["id"]) == "needs_review"
 
 
+async def t_no_transaction_keeps_the_payment_open_and_cancellable_and_expires_only_after_closing():
+    nf = json.dumps({"status": 404, "error_type": "not_found_error", "error_code": "TRNFE0001", "message": "Transaction not found"}).encode()
+
+    def handler(request):
+        return order_ok(request) if request.url.path.endswith("/orders/create") else httpx.Response(404, content=nf)
+    sc = await payable("pn1")
+    sc2 = await payable("pn2")
+    with BillDeskMode(handler):
+        pid = (await start_from(sc, "203.0.113.7")).json()["id"]
+        assert await verify(pid) == "pending_no_transaction" and await status(pid) == "initiated", "nobody has paid yet: nothing changes"
+        assert await verifications(pid) == 0, "no verification row per poll"
+        r = await H.call("POST", f"/sap/student/payments/{pid}/cancel", sc["token"])
+        assert r.status_code == 200 and await status(pid) == "cancelled", r.text      # the student can cancel an order nobody paid
+        pid2 = (await start_from(sc2, "203.0.113.7")).json()["id"]
+        await backdate(pid2)                                                              # past SAP's deadline, but the gateway's validity (2099 in the mock) is not over
+        assert await verify(pid2) == "pending_no_transaction" and await status(pid2) == "initiated", "not closed yet: never expired early"
+        await H.sql("update ams_sap_payments set gateway_valid_until = now() - interval '1 minute' where id = :p", p=pid2)
+        assert await verify(pid2) == "expired" and await status(pid2) == "expired", "past both deadlines with no transaction: expired"
+
+
 async def t_other_gateway_behaviour_is_unchanged():
     sc = await payable("pa6")
     p = await online(sc)
@@ -293,6 +313,7 @@ TESTS = [
     ("an unsupported device is refused before any payment row exists", t_an_unsupported_device_is_refused_before_any_payment_row_exists),
     ("a supported device starts the payment with the BillDesk adapter", t_a_supported_device_starts_the_payment_with_the_billdesk_adapter),
     ("a BillDesk rejection leaves only sanitised diagnostics; the student sees nothing", t_a_billdesk_rejection_leaves_only_sanitised_diagnostics_and_the_student_sees_nothing),
+    ("no transaction: open and cancellable, expires only after closing", t_no_transaction_keeps_the_payment_open_and_cancellable_and_expires_only_after_closing),
 ]
 
 if __name__ == "__main__":

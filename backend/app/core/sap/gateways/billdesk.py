@@ -43,6 +43,7 @@ _AMOUNT = re.compile(r"^[1-9][0-9]{0,7}(\.[0-9]{1,2})?$")           # Create Ord
 _IST = timezone(timedelta(hours=5, minutes=30))
 _STATUS_MAP = {"0300": STATUS_SUCCESS, "0002": STATUS_PENDING, "0399": STATUS_PENDING}   # the only documented auth_status values; 0399 is pending + attempt_failed
 _ATTEMPT_FAILED = "0399"
+_NO_TRANSACTION = "TRNFE0001"                                      # Retrieve Transaction: 404 TRNFE0001 not_found_error = no transaction for this order (seen in UAT)
 _ERR_ID = re.compile(r"^[A-Za-z0-9_]{1,32}$")                     # what may leave a BillDesk error body: short identifiers only
 _SAFE_KEYS = ("objectid", "orderid", "mercid", "transactionid", "transaction_date", "amount", "currency", "auth_status", "transaction_error_code",
               "transaction_error_type", "transaction_error_desc", "payment_method_type", "txn_process_type")
@@ -205,7 +206,14 @@ class BillDeskGateway(PaymentGateway):
     # ── status ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
     async def query_status(self, merchant_order_ref: str) -> GatewayStatus:
         self._ready()
-        data = await self._post("/payments/ve1_2/transactions/get", {"mercid": self._mercid, "orderid": merchant_order_ref})
+        try:
+            data = await self._post("/payments/ve1_2/transactions/get", {"mercid": self._mercid, "orderid": merchant_order_ref})
+        except GatewayRejected as e:
+            # The order exists (we created it) but nobody has paid or even tried: BillDesk answers 404 TRNFE0001 rather than a status. That is "not paid yet", never a failure.
+            detail = (getattr(e, "detail", None) or "").split()
+            if detail[:1] == ["404"] and _NO_TRANSACTION in detail:
+                return GatewayStatus(merchant_order_ref=merchant_order_ref, status=STATUS_PENDING, raw_status=_NO_TRANSACTION, no_transaction=True, order_closed=None)
+            raise
         if data.get("orderid") != merchant_order_ref or data.get("mercid") != self._mercid:
             raise GatewayProtocolError("status response does not match the request")
         raw = data.get("auth_status")

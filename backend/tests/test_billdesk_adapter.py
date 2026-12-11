@@ -291,6 +291,22 @@ async def t_bd_timestamp_is_yyyymmddhhmmss_in_kolkata_for_both_endpoints():
         assert path.endswith(("orders/create", "transactions/get")), path
 
 
+async def t_no_transaction_for_an_order_is_pending_not_an_error():
+    nf = json.dumps({"status": 404, "error_type": "not_found_error", "error_code": "TRNFE0001", "message": "Transaction not found"}).encode()
+
+    async def ask(status, body):
+        gw = BillDeskGateway(transport=httpx.MockTransport(lambda r: httpx.Response(status, content=body)))
+        with Cfg(**GOOD):
+            return await gw.query_status(REF)
+    st = await ask(404, nf)
+    assert st.status == "pending" and st.no_transaction and not st.attempt_failed and st.order_closed is None and st.gateway_txn_ref is None and st.amount is None
+    other = json.dumps({"error_type": "not_found_error", "error_code": "TRNFE0002"}).encode()
+    await raises(GatewayRejected, ask(404, other))                                                       # any other 404 stays an error
+    await raises(GatewayRejected, ask(403, nf))                                                          # only a 404 means "no transaction"
+    await raises(GatewayRejected, ask(404, b"not json"))
+    await raises(GatewayServiceError, ask(500, nf))
+
+
 async def t_non_2xx_diagnostics_are_sanitised():
     secret_msg = "student Ravi Kumar paid 1500 with RDATA-SECRET-VALUE using " + ENC_PW
     cases = [

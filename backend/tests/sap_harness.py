@@ -25,6 +25,8 @@ sys.path.insert(0, str(BACKEND_DIR))
 os.environ["SAP_PAYMENT_GATEWAY"] = "simulator"
 os.environ["SMTP_USER"] = ""
 os.environ["SMTP_PASSWORD"] = ""
+for _k in ("BILLDESK_MERCHANT_ID", "BILLDESK_CLIENT_ID", "BILLDESK_KEY_ID", "BILLDESK_ENCRYPTION_PASSWORD", "BILLDESK_SIGNING_PASSWORD"):
+    os.environ[_k] = ""                                      # tests never use real BillDesk credentials (an unconfigured adapter fails closed; mocks inject their own)
 
 import asyncio  # noqa: E402
 import atexit  # noqa: E402

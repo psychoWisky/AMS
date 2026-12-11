@@ -76,7 +76,7 @@ def _validate(st, ref: str) -> tuple[GatewayStatus, str]:
         raise GatewayProtocolError("bad currency")
     if st.order_closed is not None and not isinstance(st.order_closed, bool):
         raise GatewayProtocolError("bad order_closed")
-    if not isinstance(st.attempt_failed, bool):
+    if not isinstance(st.attempt_failed, bool) or not isinstance(st.no_transaction, bool):
         raise GatewayProtocolError("bad attempt_failed")
     if st.status not in CANONICAL_STATUSES:
         return GatewayStatus(st.merchant_order_ref, STATUS_UNKNOWN, gateway_txn_ref=st.gateway_txn_ref, amount=st.amount, currency=st.currency,
