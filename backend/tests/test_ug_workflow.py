@@ -49,6 +49,11 @@ def uid(key):
     return str(W["u"][key])
 
 
+async def waiting(who, stage) -> int:
+    """Dashboard 'Needs your action' items of the UG batch review at the given stage (Request Tracker)."""
+    return sum(1 for i in (await api("GET", "/requests/summary", who)).json()["action"] if i["module"] == "ug_batch_review" and stage in (i["current_stage"] or ""))
+
+
 async def moderate(cal, program, year, *, grace=None, p1="fac2", p2="fac3"):
     """MANDATORY moderation of a batch before publication: committee (UG Dean + two faculty chosen by the UG Incharge), Professor 1 proposes (zero grace with a remark
     by default, or `grace` = (offering_id, component, marks)), Professor 2 approves, the Dean approves. Returns the committee id."""
@@ -67,13 +72,17 @@ async def moderate(cal, program, year, *, grace=None, p1="fac2", p2="fac3"):
     for seat, who in ((1, p1), (2, p2)):
         r = await api("PUT", f"/ug/moderation/committees/{cid}/members", "incv", json={"seat": seat, "faculty_id": uid(who), "reason": "ZZTEST change of member"})
         assert r.status_code == 200, r.text
+    assert await waiting(p1, "Professor 1") >= 1, "Professor 1 has the batch waiting on the dashboard"
     body = {"no_grace": True, "remark": "ZZTEST moderated: no grace needed"} if grace is None else {"offering_id": str(grace[0]), "component": grace[1], "marks": str(grace[2])}
     r = await api("POST", f"/ug/moderation/committees/{cid}/proposals", p1, json=body)
     assert r.status_code == 201, r.text
     pid = r.json()["id"]
+    assert await waiting(p2, "Professor 2") >= 1
     assert (await api("POST", f"/ug/moderation/proposals/{pid}/review", p2, json={"approve": True})).json()["status"] == "pending_dean"
+    assert await waiting("dean", "Dean") >= 1
     r = await api("POST", f"/ug/moderation/proposals/{pid}/dean", "dean", json={"approve": True, "remark": "ZZTEST approved"})
     assert r.status_code == 200 and r.json()["status"] == "approved", r.text
+    assert await waiting("coe", "CoE to publish") >= 1
     return cid
 
 

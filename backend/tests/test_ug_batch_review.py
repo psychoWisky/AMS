@@ -56,11 +56,17 @@ async def t_reading_the_batch_and_the_first_gate():
     assert (await api("POST", "/ug/batch-review/decide", "coe", json={**S["body"], "decision": "return"})).status_code == 403
 
 
+async def _waiting(who):
+    """Items of the UG batch review on the person's dashboard 'Needs your action' (the Request Tracker summary)."""
+    return sum(1 for i in (await api("GET", "/requests/summary", who)).json()["action"] if i["module"] == "ug_batch_review")
+
+
 async def t_forward_and_the_incharge_decision():
     assert (await api("POST", "/ug/batch-review/forward", "coe", json={**S["body"], "calendar_id": str(await H.new_calendar("ugbr_empty", 2104))})).status_code == 409   # nothing compiled
     assert (await api("POST", "/ug/batch-review/forward", "coe", json=S["body"])).json()["state"] == "with_incharge"
     assert (await api("POST", "/ug/batch-review/forward", "coe", json=S["body"])).status_code == 409                              # once
     assert await _notes(uid("incv")) >= 1, "the Incharge is notified"
+    assert await _waiting("incv") == 1 and await _waiting("incf") == 0 and await _waiting("coe") == 0, "dashboard 'Needs your action': only the programme's Incharge"
     d = (await api("GET", f"/ug/batch-review?calendar_id={S['cal']}&program_id={W['pa']}&professional_year=1", "incv")).json()
     assert d["holder_code"] == "incharge" and d["can"]["decide"] and not d["can"]["forward"], d
     # moderation cannot start before the Incharge sends the batch there
@@ -74,6 +80,8 @@ async def t_forward_and_the_incharge_decision():
     assert (await api("POST", "/ug/batch-review/decide", "incf", json={**S["body"], "decision": "return"})).status_code == 404       # out-of-scope Incharge
     assert (await api("POST", "/ug/batch-review/decide", "incv", json={**S["body"], "decision": "later"})).status_code == 422
     assert (await api("POST", "/ug/batch-review/decide", "incv", json={**S["body"], "decision": "return"})).json()["state"] == "cleared"
+    assert await _waiting("incv") == 0
+    assert await _waiting("coe") == 1, "returned without moderation: the CoE has it to publish"
     assert (await api("POST", "/ug/batch-review/decide", "incv", json={**S["body"], "decision": "return"})).status_code == 409
 
 
@@ -82,6 +90,7 @@ async def t_recall_request_accept_reject():
     assert (await api("POST", rr, "incv", json=S["body"])).status_code == 422                                                      # a reason is required
     assert (await api("POST", rr, "coe", json={**S["body"], "remark": "x"})).status_code == 403
     assert (await api("POST", rr, "incv", json={**S["body"], "remark": "Some marks look off"})).json()["state"] == "recall_requested"
+    assert await _waiting("coe") == 1 and await _waiting("incv") == 0, "the CoE has the recall request waiting"
     r = await api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": S["res"]})
     assert all("asked for this batch back" in e["detail"] for e in r.json()["errors"]), r.text                                     # the CoE must answer first
     assert (await api("POST", dec, "incv", json={**S["body"], "accept": True})).status_code == 403

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -239,6 +239,59 @@ async def _gradesheet(db):
         t = Tracked("gradesheet", "Gradesheet", str(g.id), title, None, first_submitter, "", None,
                     department_id=off.department_id if off else None, staff_href="/grading")
         _cycle_family(t, g.cycles, lambda st: st.assigned_user_id, lambda st: st.acted_at)
+        out.append(_finish(t))
+    return out
+
+
+async def _ug_batch_review(db):
+    """A compiled UG professional-year batch the CoE forwarded, and WHO holds it now: the Incharge Academic Cell (UG) to decide; after "send to moderation" the committee (Professor 1
+    proposes, Professor 2 approves, the Dean approves); the CoE to publish (after "return without moderation" or the Dean's approval) or to answer a recall request. Teachers / HODs
+    have nothing to act on, so they follow it on the gradesheet's batch panel, not in "Needs your action"."""
+    from app.api.v1.endpoints.ug_batch_review import _coe_ids, _incharge_ids
+    from app.api.v1.endpoints.ug_moderation import _active_members, _dean
+    from app.models.academic import AcademicCalendar
+    from app.models.ug import IN_FLIGHT, YEAR_LABELS, UgBatchReview, UgModerationCommittee, UgModerationProposal, UgYearResult
+    from app.models.user import Program
+    rows = (await db.execute(select(UgBatchReview, Program, AcademicCalendar).join(Program, Program.id == UgBatchReview.program_id)
+                             .join(AcademicCalendar, AcademicCalendar.id == UgBatchReview.calendar_id))).all()
+    out = []
+    for r, program, cal in rows:
+        title = f"UG batch — {program.name} · {YEAR_LABELS[r.professional_year]} ({cal.academic_year})"
+        t = Tracked("ug_batch_review", "UG Batch Review", str(r.id), title, None, r.updated_by, "", None, staff_href="/ug-moderation")
+        t.events.append(Event(r.created_at, "submitted", "Forwarded by the CoE", r.updated_by))
+        batch = (UgYearResult.calendar_id == r.calendar_id, UgYearResult.program_id == r.program_id, UgYearResult.professional_year == r.professional_year)
+        unpublished = (await db.execute(select(func.count()).select_from(UgYearResult).where(*batch, UgYearResult.status != "published"))).scalar_one()
+        label, holders, href = None, set(), "/ug-moderation"
+        if r.state == "with_incharge":
+            label, holders = "Incharge Academic Cell (UG) to decide", set(await _incharge_ids(db, program))
+        elif r.state == "recall_requested":
+            label, holders, href = "CoE to accept or reject the recall request", set(await _coe_ids(db)), "/ug-results"
+        elif r.state == "cleared":
+            if unpublished:
+                label, holders, href = "CoE to publish (no moderation)", set(await _coe_ids(db)), "/ug-results"
+        else:        # in_moderation
+            c = (await db.execute(select(UgModerationCommittee).where(UgModerationCommittee.calendar_id == r.calendar_id, UgModerationCommittee.program_id == r.program_id,
+                                                                      UgModerationCommittee.professional_year == r.professional_year))).scalar_one_or_none()
+            members = await _active_members(db, c.id) if c else {}
+            flight = (await db.execute(select(UgModerationProposal).where(UgModerationProposal.committee_id == c.id, UgModerationProposal.status.in_(IN_FLIGHT)))).scalars().first() if c else None
+            if c is None or len(members) < 2:
+                label, holders = "Incharge Academic Cell (UG) to form the moderation committee", set(await _incharge_ids(db, program))
+            elif flight is not None and flight.status == "pending_dean":
+                dean = await _dean(db)
+                label, holders = "Dean to approve the moderation", {c.dean_id or (dean.id if dean else None)} - {None}
+            elif flight is not None:
+                label, holders = "Moderation Committee — Professor 2 to review", {members[2].faculty_id}
+            elif c.status == "moderated":
+                if unpublished:
+                    label, holders, href = "CoE to publish (moderated)", set(await _coe_ids(db)), "/ug-results"
+            else:
+                label, holders = "Moderation Committee — Professor 1 to propose", {members[1].faculty_id}
+        if label:
+            t.state, t.stage_label, t.steps_total, t.steps_done, t.staff_href = "in_progress", label, 3, 1, href
+            t.holder_users |= holders
+        else:
+            t.state, t.steps_total, t.steps_done = "approved", 3, 3
+            t.events.append(Event(r.updated_at, "completed", "Ready to publish / published"))
         out.append(_finish(t))
     return out
 
@@ -623,7 +676,7 @@ async def _revisions(db):
     return out
 
 
-ADAPTERS = (_synopsis, _thesis, _ppw, _progress_report, _external_examiner, _gradesheet, _pg25, _final_certificates,
+ADAPTERS = (_synopsis, _thesis, _ppw, _progress_report, _external_examiner, _gradesheet, _ug_batch_review, _pg25, _final_certificates,
             _comprehensive, _migration, _withdrawals, _faculty_requests, _logged, _revisions)
 
 
