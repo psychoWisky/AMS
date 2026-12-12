@@ -224,13 +224,13 @@ export function UgCreateModal({ offeringId, su = false, onClose, onSaved }: { of
   const [tmax, setTmax] = useState("100");     // raw maximum of each theory paper (converted to 20; marks entered later by the CoE)
   const [tpass, setTpass] = useState("30");    // Theory pass mark out of 60 (best-two internal 20 + papers 40)
   const isNew = type === "new";                // a Revised / Make-up sheet keeps the earlier gradesheet's maxima and pass marks (server-enforced)
-  const valid = su || !isNew || (Number(imax) > 0 && Number(pmax) > 0 && Number(tmax) > 0 && Number(tpass) > 0 && Number(tpass) <= 60);
+  const valid = su || !isNew || ((ppass.trim() === "" || (Number(ppass) >= 0 && Number(ppass) <= 40)) && Number(imax) > 0 && Number(pmax) > 0 && Number(tmax) > 0 && Number(tpass) > 0 && Number(tpass) <= 60);
   const [repeat, setRepeat] = useState<string[]>([]);
   const create = useMutation({
     mutationFn: async () => (await api.post("/grading/sheets", su
       ? { offering_id: offeringId, gradesheet_type: type }
       : { offering_id: offeringId, gradesheet_type: type,
-          ...(isNew ? { ug_internal_max: Number(imax), ug_practical_max: Number(pmax), ug_theory_max: Number(tmax), ug_theory_pass_marks: Number(tpass), ...(ppass.trim() === "" ? {} : { ug_practical_pass_marks: Number(ppass) }) } : {}),
+          ...(isNew ? { ug_internal_max: Number(imax), ug_practical_max: Number(pmax), ug_theory_max: Number(tmax), ug_theory_pass_marks: Number(tpass), ...(ppass.trim() === "" ? {} : { ug_practical_pass_marks: Math.round((Number(ppass) * Number(pmax)) / 40 * 10000) / 10000 }) } : {}),
           ...(!isNew && repeat.length ? { ug_repeat_components: { "*": repeat } } : {}) })).data.id as string,
     onSuccess: (id) => { toast.success("UG gradesheet created."); onSaved(id); },
     onError: (e) => toast.error(apiErrorMessage(e, "Could not create the gradesheet.")),
@@ -267,9 +267,9 @@ export function UgCreateModal({ offeringId, su = false, onClose, onSaved }: { of
           <label className="block text-base font-semibold text-gray-700 mb-1 mt-3" htmlFor="ug-pmax">Maximum marks of each practical</label>
           <input id="ug-pmax" type="number" min={1} step="0.01" value={pmax} onChange={(e) => setPmax(e.target.value)} className={field} />
           <p className="text-xs text-gray-500 mt-1">Each practical is converted to a score out of 20.</p>
-          <label className="block text-base font-semibold text-gray-700 mb-1 mt-3" htmlFor="ug-ppass">Passing marks of each practical (out of {Number(pmax) > 0 ? pmax : "its maximum"})</label>
-          <input id="ug-ppass" type="number" min={0} step="0.01" value={ppass} onChange={(e) => setPpass(e.target.value)} placeholder={`Default: ${Number(pmax) > 0 ? Number(pmax) / 2 : "half the maximum"}`} className={field} />
-          <p className="text-xs text-gray-500 mt-1">The two practicals (each converted to 20) are added to 40; the pass is {+(40 * (ppass.trim() === "" ? 0.5 : Number(ppass) / (Number(pmax) || 1))).toFixed(2)} out of 40. Leave blank for half (20 / 40).</p>
+          <label className="block text-base font-semibold text-gray-700 mb-1 mt-3" htmlFor="ug-ppass">Practical passing marks (out of 40)</label>
+          <input id="ug-ppass" type="number" min={0} max={40} step="0.01" value={ppass} onChange={(e) => setPpass(e.target.value)} placeholder="Default: 20" className={field} />
+          <p className="text-xs text-gray-500 mt-1">The two practicals (each converted to 20) are added to 40; the pass is judged on that total, not on each practical. Leave blank for half (20 / 40).</p>
           <label className="block text-base font-semibold text-gray-700 mb-1 mt-3" htmlFor="ug-tmax">Maximum marks of each theory paper</label>
           <input id="ug-tmax" type="number" min={1} step="0.01" value={tmax} onChange={(e) => setTmax(e.target.value)} className={field} />
           <p className="text-xs text-gray-500 mt-1">The 2 theory papers are entered later by the Controller of Examination; each is converted to a score out of 20.</p>
