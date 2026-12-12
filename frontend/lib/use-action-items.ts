@@ -12,6 +12,7 @@ export function useActionItems() {
     queryKey: ["ams-requests", "summary"],
     queryFn: async () => (await api.get("/requests/summary")).data,
     refetchInterval: 60_000,
+    staleTime: 0, refetchOnMount: "always",   // the global 5-minute cache kept an item that had just been acted on
   });
   const items = data?.action ?? [];
   // Each item counts against the sidebar entry whose href is its longest prefix, so a parent route never double-counts.
