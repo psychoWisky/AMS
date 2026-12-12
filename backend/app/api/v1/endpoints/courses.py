@@ -1633,6 +1633,33 @@ async def update_offering_status(
     return {"message": f"Offering status set to {status}.", **({"enrolment": sync} if sync else {})}
 
 
+@router.delete("/offerings/{offering_id}", status_code=204)
+async def delete_offering(
+    offering_id: UUID, db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_roles(*_MANAGE_ROLES)),
+):
+    """Permanently delete a CLOSED ("Removed") offering that nothing else points to. Refused when any enrolment, gradesheet, compiled
+    result line (PG or UG) or UG moderation proposal still references it, so no student/academic record is ever lost; teacher assignments go with it."""
+    from app.models.grading import GradeSheet, StudentSemesterResultCourse
+    from app.models.ug import UgModerationProposal, UgYearResultCourse
+    o = (await db.execute(select(CourseOffering).options(selectinload(CourseOffering.faculty_assignments), selectinload(CourseOffering.course))
+                          .where(CourseOffering.id == offering_id))).scalar_one_or_none()
+    if not o: raise HTTPException(404, "Offering not found.")
+    _authorize_department_manage(o.department_id, user)
+    if o.status != "closed":
+        raise HTTPException(400, "Only a removed (closed) offering can be deleted. Remove it first.")
+    for model, what in ((StudentEnrollment, "student enrolments"), (GradeSheet, "gradesheets"), (StudentSemesterResultCourse, "published results"),
+                        (UgYearResultCourse, "UG year results"), (UgModerationProposal, "UG moderation records")):
+        if (await db.execute(select(model.id).where(model.offering_id == offering_id).limit(1))).first():
+            raise HTTPException(409, f"This offering cannot be deleted because it has {what}. Its records must be kept.")
+    course = o.course
+    ug_core.audit(db, user, "offering.delete", "course_offering", o.id, {"deleted": True},
+                  {"course": course.course_number if course else None, "semester_id": str(o.semester_id), "department_id": str(o.department_id) if o.department_id else None,
+                   "section": o.section, "professional_year": o.professional_year})
+    await db.delete(o)
+    await db.commit()
+
+
 @router.patch("/offerings/{offering_id}")
 async def update_offering(
     offering_id: UUID, body: OfferingUpdateIn, db: AsyncSession = Depends(get_db),

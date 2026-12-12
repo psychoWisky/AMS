@@ -252,6 +252,13 @@ export default function CoursesPage() {
     onError: (e: unknown) => toast.error((e as {response?:{data?:{detail?:string}}})?.response?.data?.detail ?? "Failed."),
   });
 
+  // Permanently deletes a REMOVED (closed) offering; the server refuses (409) when enrolments, gradesheets or results still reference it.
+  const deleteOffering = useMutation({
+    mutationFn: (id: string) => api.delete(`/courses/offerings/${id}`),
+    onSuccess: () => { toast.success("Offering deleted."); qc.invalidateQueries({ queryKey: ["ams-offerings"] }); },
+    onError: (e: unknown) => toast.error((e as {response?:{data?:{detail?:string}}})?.response?.data?.detail ?? "Could not delete the offering."),
+  });
+
   // Complete Offered Course Editing task (this revision, extends the
   // earlier max_enrollment/section/practical_group-only version) —
   // HOD/Super Admin editing of OFFERING-SPECIFIC fields: Academic Year,
@@ -692,6 +699,13 @@ export default function CoursesPage() {
                         <div className="flex items-center gap-2">
                           <button onClick={() => openOfferingDetail(o.id)}
                             className="text-sm font-semibold text-[#0D6E6E] hover:underline">View Details</button>
+                          {canManage && o.status === "closed" && (
+                            <button onClick={() => setConfirm({
+                              action: () => deleteOffering.mutate(o.id),
+                              title: "Delete Offering", message: `Permanently delete ${o.course_number} — ${o.course_title}? This cannot be undone. It is refused if students are enrolled or grades exist.`,
+                              confirmLabel: "Yes, Delete", confirmClassName: "bg-red-600 hover:bg-red-700 text-white",
+                            })} className="flex items-center gap-1 text-sm font-semibold text-red-600 hover:underline"><Trash2 size={12} /> Delete</button>
+                          )}
                           {canManage && o.status !== "closed" && (
                             <>
                               <button onClick={() => openOfferingEdit(o)} className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg" title="Edit offering details"><Pencil size={14} /></button>
