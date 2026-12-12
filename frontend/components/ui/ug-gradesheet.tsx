@@ -73,7 +73,7 @@ export function UgMarksGrid({ d, sheetId, onSaved, onDirty }: { d: GradesheetDet
   return (
     <div data-testid="ug-grid">
       <div className="flex items-center justify-between mb-3">
-        <p className="text-sm text-gray-700">Best two of the three internal tests (each /{maxOf("it1")} → /10) count for 20 · each practical (/{maxOf("pr1")}) → /20 · each theory paper (/{maxOf("th1")}) → /20 (converted figures to 3 decimals). Pass: Theory ≥ {d.ug?.theory_pass_marks ?? 30}/60 <b>and</b> Practical ≥ {d.ug?.practical_pass_marks ?? 10}/{d.ug?.practical_max?.pr1 ?? 20} per practical (default: half) — independently. Attendance of 60% or below = <b>P</b> (the course is repeated with the next batch); an authorised absence = <b>AB</b> (Make-up gradesheet).</p>
+        <p className="text-sm text-gray-700">Best two of the three internal tests (each /{maxOf("it1")} → /10) count for 20 · each practical (/{maxOf("pr1")}) → /20 · each theory paper (/{maxOf("th1")}) → /20 (converted figures to 3 decimals). Pass: Theory ≥ {d.ug?.theory_pass_marks ?? 30}/60 <b>and</b> Practical ≥ {+(40 * Number(d.ug?.practical_pass_marks ?? Number(d.ug?.practical_max?.pr1 ?? 60) / 2) / Number(d.ug?.practical_max?.pr1 ?? 60)).toFixed(2)}/40 (both practicals added) — independently. Attendance of 60% or below = <b>P</b> (the course is repeated with the next batch); an authorised absence = <b>AB</b> (Make-up gradesheet).</p>
         {(canTeacher || canCoe) && (
           <div className="flex items-center gap-3">
             {canCoe && <button type="button" onClick={() => setShowConv((v) => !v)} className="px-3 py-2 border border-[#0D6E6E] text-[#0D6E6E] rounded-xl font-semibold hover:bg-[#E6F4F4]">{showConv ? "Hide" : "Show"} conversion</button>}
@@ -192,26 +192,13 @@ export function UgSuGrid({ d, sheetId, onSaved, onDirty }: { d: GradesheetDetail
 
 interface ConvRow { student_id: string; student_name: string; student_roll: string | null; components: Record<string, { raw: string; raw_max: string; converted: string; converted_max: string } | null> }
 
-// The Controller of Examination's conversion facility: every entered raw mark beside its converted value (3 decimals) and the prescribed converted maximum, plus a small
-// calculator for a single mark. It previews the formula the calculation already uses; it never changes a mark or a rule.
+// The Controller of Examination's conversion facility: every entered raw mark beside its converted value (3 decimals) and the prescribed converted maximum. It previews the formula the calculation already uses; it never changes a mark or a rule.
 function UgConversion({ sheetId }: { sheetId: string }) {
-  const { data } = useQuery<{ entries: ConvRow[] }>({ queryKey: ["ug-conversion", sheetId], queryFn: async () => (await api.get(`/ug/gradesheets/${sheetId}/conversion`)).data });
-  const [code, setCode] = useState("pr1"); const [raw, setRaw] = useState(""); const [rawMax, setRawMax] = useState("");
-  const calc = useMutation({
-    mutationFn: async () => (await api.post("/ug/convert", { code, raw: Number(raw), raw_max: Number(rawMax) })).data as { converted: string; converted_max: string },
-    onError: (e) => toast.error(apiErrorMessage(e, "Could not convert.")),
-  });
+  const { data } = useQuery<{ entries: ConvRow[] }>({ queryKey: ["ug-conversion", sheetId], staleTime: 0, refetchOnMount: "always", queryFn: async () => (await api.get(`/ug/gradesheets/${sheetId}/conversion`)).data });
   const codes = ["it1", "it2", "it3", "pr1", "pr2", "th1", "th2"];
   return (
     <div className="mt-4 border border-gray-200 rounded-2xl p-4" data-testid="ug-conversion">
       <h3 className="font-bold text-gray-900 mb-2">Conversion to the prescribed maxima</h3>
-      <div className="flex flex-wrap items-end gap-2 mb-3">
-        <select value={code} onChange={(e) => { setCode(e.target.value); calc.reset(); }} aria-label="Component" className="border border-gray-200 rounded-md px-2 py-1">{codes.map((c) => <option key={c} value={c}>{NAMES[c]}</option>)}</select>
-        <input type="number" min={0} step="0.01" value={raw} onChange={(e) => setRaw(e.target.value)} placeholder="Raw mark" aria-label="Raw mark" className={inp} />
-        <input type="number" min={0} step="0.01" value={rawMax} onChange={(e) => setRawMax(e.target.value)} placeholder="Out of" aria-label="Raw maximum" className={inp} />
-        <button type="button" onClick={() => calc.mutate()} disabled={calc.isPending || raw === "" || !(Number(rawMax) > 0)} className="px-3 py-1.5 bg-[#0D6E6E] text-white rounded-lg font-semibold disabled:opacity-50">Convert</button>
-        {calc.data && <span className="font-semibold" data-testid="ug-converted">{calc.data.converted} / {calc.data.converted_max}</span>}
-      </div>
       <div className="overflow-auto max-h-64">
         <table className="w-full text-sm border-collapse">
           <thead className="bg-gray-50"><tr><th className={cell}>Roll No</th><th className={`${cell} text-left`}>Name</th>{codes.map((c) => <th key={c} className={cell}>{NAMES[c]}</th>)}</tr></thead>
@@ -231,7 +218,7 @@ function UgConversion({ sheetId }: { sheetId: string }) {
 // `su` (UG non-credit, decided by the server): an S / US sheet - no components, so no practical maximum / pass marks and no components to repeat are asked or sent.
 export function UgCreateModal({ offeringId, su = false, onClose, onSaved }: { offeringId: string; su?: boolean; onClose: () => void; onSaved: (id: string) => void }) {
   const [type, setType] = useState<"new" | "revised" | "make_up">("new");
-  const [pmax, setPmax] = useState("20");
+  const [pmax, setPmax] = useState("60");      // AVFU: a practical is marked out of 60 (converted to 20); the teacher may change it
   const [ppass, setPpass] = useState("");
   const [imax, setImax] = useState("30");      // raw maximum of each internal test (converted to 10)
   const [tmax, setTmax] = useState("100");     // raw maximum of each theory paper (converted to 20; marks entered later by the CoE)
@@ -280,8 +267,9 @@ export function UgCreateModal({ offeringId, su = false, onClose, onSaved }: { of
           <label className="block text-base font-semibold text-gray-700 mb-1 mt-3" htmlFor="ug-pmax">Maximum marks of each practical</label>
           <input id="ug-pmax" type="number" min={1} step="0.01" value={pmax} onChange={(e) => setPmax(e.target.value)} className={field} />
           <p className="text-xs text-gray-500 mt-1">Each practical is converted to a score out of 20.</p>
-          <label className="block text-base font-semibold text-gray-700 mb-1 mt-3" htmlFor="ug-ppass">Passing marks of each practical</label>
+          <label className="block text-base font-semibold text-gray-700 mb-1 mt-3" htmlFor="ug-ppass">Passing marks of each practical (out of {Number(pmax) > 0 ? pmax : "its maximum"})</label>
           <input id="ug-ppass" type="number" min={0} step="0.01" value={ppass} onChange={(e) => setPpass(e.target.value)} placeholder={`Default: ${Number(pmax) > 0 ? Number(pmax) / 2 : "half the maximum"}`} className={field} />
+          <p className="text-xs text-gray-500 mt-1">The two practicals (each converted to 20) are added to 40; the pass is {+(40 * (ppass.trim() === "" ? 0.5 : Number(ppass) / (Number(pmax) || 1))).toFixed(2)} out of 40. Leave blank for half (20 / 40).</p>
           <label className="block text-base font-semibold text-gray-700 mb-1 mt-3" htmlFor="ug-tmax">Maximum marks of each theory paper</label>
           <input id="ug-tmax" type="number" min={1} step="0.01" value={tmax} onChange={(e) => setTmax(e.target.value)} className={field} />
           <p className="text-xs text-gray-500 mt-1">The 2 theory papers are entered later by the Controller of Examination; each is converted to a score out of 20.</p>
