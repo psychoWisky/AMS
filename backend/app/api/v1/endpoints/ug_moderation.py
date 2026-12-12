@@ -27,7 +27,7 @@ from app.db.base import get_db
 from app.models.academic import AcademicCalendar
 from app.models.course import Course, CourseOffering
 from app.models.grading import GradeSheet
-from app.models.ug import (IN_FLIGHT, YEAR_LABELS, UgModerationCommittee, UgModerationMember, UgModerationProposal, UgYearResult)
+from app.models.ug import (IN_FLIGHT, YEAR_LABELS, UgBatchReview, UgModerationCommittee, UgModerationMember, UgModerationProposal, UgYearResult)
 from app.models.user import Program, User, UserRole, UserRoleAssignment
 
 router = APIRouter(prefix="/ug/moderation", tags=["UG Moderation"])
@@ -193,7 +193,7 @@ async def transition_report(db: AsyncSession = Depends(get_db), user: User = Dep
 
 
 @router.post("/committees", status_code=201)
-async def create_committee(body: CommitteeIn, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_SETUP_ROLES))):
+async def create_committee(body: CommitteeIn, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.SUPER_ADMIN, *_UG_INCHARGE))):   # not the CoE
     """Create the committee of one batch (one per academic year x UG programme x professional year). The UG Dean chairs it; the grace limit is copied from the setting."""
     program = await _program(db, body.program_id)
     if not _staff_in_scope(user, program):
@@ -421,6 +421,9 @@ async def propose(committee_id: UUID, body: ProposalIn, db: AsyncSession = Depen
     counts = await _batch_counts(db, c)
     if not counts["compiled"]:
         raise HTTPException(409, "The Controller of Examination has not compiled this batch yet.")
+    if (await db.execute(select(UgBatchReview.state).where(UgBatchReview.calendar_id == c.calendar_id, UgBatchReview.program_id == c.program_id,
+                                                           UgBatchReview.professional_year == c.professional_year))).scalar_one_or_none() != "in_moderation":
+        raise HTTPException(409, "The Incharge Academic Cell (UG) has not sent this batch to moderation.")
     if counts["frozen"]:
         raise HTTPException(409, "Results of this batch are already published; moderation can no longer change.")
     if (await db.execute(select(UgModerationProposal.id).where(UgModerationProposal.committee_id == c.id, UgModerationProposal.status.in_(IN_FLIGHT)))).first():

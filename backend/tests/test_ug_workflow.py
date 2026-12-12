@@ -54,6 +54,10 @@ async def moderate(cal, program, year, *, grace=None, p1="fac2", p2="fac3"):
     by default, or `grace` = (offering_id, component, marks)), Professor 2 approves, the Dean approves. Returns the committee id."""
     if "dean" not in W["u"]:
         await mk("dean", UserRole.DEAN)
+    batch = {"calendar_id": str(cal), "program_id": str(program), "professional_year": year}
+    for step, who, extra in (("forward", "coe", {}), ("decide", "incv", {"decision": "moderation"})):      # the Incharge Academic Cell (UG) sends the compiled batch to moderation
+        r = await api("POST", f"/ug/batch-review/{step}", who, json={**batch, **extra})
+        assert r.status_code in (200, 409), r.text
     r = await api("POST", "/ug/moderation/committees", "incv", json={"calendar_id": str(cal), "program_id": str(program), "professional_year": year})
     if r.status_code == 201:
         cid = r.json()["id"]
@@ -109,7 +113,7 @@ async def t_a_world():
 # ── schema ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 async def t_schema_is_at_head_and_existing_gradesheets_stay_standard():
-    assert await H.scalar("select version_num from alembic_version") == H.alembic_head() == "0086_ug_noncredit_ncc_internship"
+    assert await H.scalar("select version_num from alembic_version") == H.alembic_head() == "0087_ug_batch_review"
     for t in ("ams_ug_year_assignments", "ams_ug_entry_outcomes", "ams_ug_year_results", "ams_ug_year_result_courses"):
         assert await H.scalar("select to_regclass(:n) is not null", n=t), t
     assert (await H.scalar("select column_default from information_schema.columns where table_name='ams_grade_sheets' and column_name='scheme'")).startswith("'standard'")
@@ -453,7 +457,7 @@ async def t_publication_and_the_isolated_student_visibility_policy():
     assert (await api("GET", "/ug/results/mine", "s1")).json() == []
     assert (await api("POST", "/ug/results/coe/publish", "hod1", json={"result_ids": list(res.values())})).status_code == 403
     r = await api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": list(res.values())})
-    assert not r.json()["published"] and all("Moderation is pending" in e["detail"] for e in r.json()["errors"]), r.text      # moderation is mandatory
+    assert not r.json()["published"] and all("forwarded" in e["detail"] for e in r.json()["errors"]), r.text      # forwarding + moderation (or the Incharge's return) are mandatory
     await moderate(W["cal"], W["pa"], 1)
     r = await api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": list(res.values())})
     assert not r.json()["published"] and all("Recompile" in e["detail"] for e in r.json()["errors"]), r.text                  # compiled before the Dean's approval

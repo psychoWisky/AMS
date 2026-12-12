@@ -103,6 +103,10 @@ async def t_gradesheets_moderation_is_mandatory_and_grace_flow():
     W["res"] = {k: out[uid(k)]["result_id"] for k in ("m1", "m2", "m3", "m4")}
     assert {k: out[uid(k)]["outcome"] for k in W["res"]} == {"m1": "withheld", "m2": "withheld", "m3": "withheld", "m4": "pass"}
     r = await api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": list(W["res"].values())})
+    assert not r.json()["published"] and all("forwarded" in e["detail"] for e in r.json()["errors"]), r.text           # the CoE must forward the batch first
+    for step, who, extra in (("forward", "coe", {}), ("decide", "incv", {"decision": "moderation"})):             # the Incharge Academic Cell (UG) sends it to moderation
+        assert (await api("POST", f"/ug/batch-review/{step}", who, json={"calendar_id": str(CAL[1]), "program_id": str(W["pa"]), "professional_year": 1, **extra})).status_code == 200
+    r = await api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": list(W["res"].values())})
     assert not r.json()["published"] and all("Moderation is pending" in e["detail"] for e in r.json()["errors"]), r.text
 
     # committee: the Dean must exist; members are chosen by the UG Incharge; the same person cannot hold both seats
@@ -114,7 +118,8 @@ async def t_gradesheets_moderation_is_mandatory_and_grace_flow():
     r = await api("POST", "/ug/moderation/committees", "incv", json=body)
     assert r.status_code == 201, r.text
     cid = W["cid"] = r.json()["id"]
-    assert (await api("POST", "/ug/moderation/committees", "coe", json=body)).status_code == 409                 # one committee per batch
+    assert (await api("POST", "/ug/moderation/committees", "coe", json=body)).status_code == 403                 # the CoE does not form committees
+    assert (await api("POST", "/ug/moderation/committees", "incv", json=body)).status_code == 409                # one committee per batch
     assert (await api("PUT", f"/ug/moderation/committees/{cid}/members", "coe", json={"seat": 1, "faculty_id": uid("fac2")})).status_code == 403
     assert (await api("PUT", f"/ug/moderation/committees/{cid}/members", "incv", json={"seat": 1, "faculty_id": uid("fac2")})).status_code == 200
     assert (await api("PUT", f"/ug/moderation/committees/{cid}/members", "incv", json={"seat": 2, "faculty_id": uid("fac2")})).status_code == 409
@@ -374,7 +379,7 @@ async def t_transition_of_batches_published_before_moderation():
     assert "zero grace only" in rep["action"], rep
     assert (await api("GET", "/ug/moderation/transition", "fac1")).status_code == 403
     r = await api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": [res["t3"]]})
-    assert "Moderation is pending" in r.json()["errors"][0]["detail"], r.text                                       # a FIRST publication is never exempt
+    assert "forwarded" in r.json()["errors"][0]["detail"], r.text                                                   # a FIRST publication is never exempt
     # t2's supplementary: recompiled (status back to compiled, v2) and republished without moderation - audited as legacy
     await A.run_sheet("tA@9", {"t2": PASS}, gtype="revised", student_ids=["t2"])
     out = by_student(await A.compile_(("t2",), CAL[9], 1))
@@ -385,6 +390,8 @@ async def t_transition_of_batches_published_before_moderation():
                           r=str(res["t2"])) == "legacy_republication"
     # the committee is NOT frozen by legacy publications, but it may moderate with zero grace only
     body = {"calendar_id": str(CAL[9]), "program_id": str(W["pa"]), "professional_year": 1}
+    for step, who, extra in (("forward", "coe", {}), ("decide", "incv", {"decision": "moderation"})):
+        assert (await api("POST", f"/ug/batch-review/{step}", who, json={**body, **extra})).status_code == 200
     cid = (await api("POST", "/ug/moderation/committees", "incv", json=body)).json()["id"]
     for seat, fac in ((1, "fac2"), (2, "fac3")):
         assert (await api("PUT", f"/ug/moderation/committees/{cid}/members", "incv", json={"seat": seat, "faculty_id": uid(fac)})).status_code == 200

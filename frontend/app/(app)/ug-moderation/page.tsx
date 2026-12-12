@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { api } from "@/services/api";
 import { useRole } from "@/stores/auth.store";
 import { UG_INCHARGE_ROLES, UG_YEAR_LABELS } from "@/lib/ug";
+import { BatchInbox, BatchReviewPanel } from "@/components/ui/ug-batch-review";
 
 // UG Moderation Committee - MANDATORY before a UG professional-year result is published. One committee per batch (academic year x UG programme x professional year):
 // the Dean (UG) chairs it; the Incharge Academic Cell (UG) / Super Admin appoints Professor 1 (proposes) and Professor 2 (approves). Once the CoE has compiled the batch,
@@ -224,7 +225,7 @@ function Decision({ p, kind, onDone }: { p: Proposal; kind: "review" | "dean"; o
   );
 }
 
-function CommitteeDetail({ id, onChanged }: { id: string; onChanged: () => void }) {
+function CommitteeDetail({ id, batch, onChanged }: { id: string; batch: { calendarId: string; programId: string; professionalYear: number }; onChanged: () => void }) {
   const qc = useQueryClient();
   const { data: d, isLoading, isError, error } = useQuery<Detail>({ queryKey: ["ug-mod-committee", id], queryFn: async () => (await api.get(`/ug/moderation/committees/${id}`)).data });
   const refresh = () => { qc.invalidateQueries({ queryKey: ["ug-mod-committee", id] }); onChanged(); };
@@ -238,6 +239,8 @@ function CommitteeDetail({ id, onChanged }: { id: string; onChanged: () => void 
   const active = (seat: 1 | 2) => d.members.find((m) => m.active && m.seat === seat);
   const inFlight = d.proposals.find((p) => p.status === "pending_review" || p.status === "pending_dean");
   return (
+    <div data-testid="ug-mod-detail-wrap">
+    <BatchReviewPanel batch={batch} />
     <div className="bg-white rounded-2xl border border-gray-200 p-5" data-testid="ug-mod-detail">
       <div className="flex flex-wrap justify-between gap-2 mb-3">
         <div>
@@ -327,6 +330,7 @@ function CommitteeDetail({ id, onChanged }: { id: string; onChanged: () => void 
         </table>
       </div>
     </div>
+    </div>
   );
 }
 
@@ -334,7 +338,7 @@ export default function UgModerationPage() {
   const qc = useQueryClient();
   const role = useRole();
   const [openId, setOpenId] = useState<string | null>(null);
-  const canCreate = role === "super_admin" || role === "controller_of_examination" || (!!role && UG_INCHARGE_ROLES.includes(role));
+  const canCreate = role === "super_admin" || (!!role && UG_INCHARGE_ROLES.includes(role));
   const { data: committees = [], isLoading, isError, error } = useQuery<Committee[]>({ queryKey: ["ug-mod-committees"], queryFn: async () => (await api.get("/ug/moderation/committees")).data });
   const refreshList = () => qc.invalidateQueries({ queryKey: ["ug-mod-committees"] });
   const th = "text-left px-4 py-3 font-semibold text-gray-700";
@@ -342,8 +346,9 @@ export default function UgModerationPage() {
     <div className="p-6 w-full">
       <div className="mb-6">
         <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><Scale size={24} className="text-[#0D6E6E]" />UG Moderation</h1>
-        <p className="text-gray-700 text-base mt-1">Moderation is mandatory before a UG professional-year result can be published. Professor 1 proposes grace for one course and one component (or zero grace), Professor 2 approves and the Dean (UG) gives the final approval; the Controller of Examination then recompiles and publishes. Original marks are never changed.</p>
+        <p className="text-gray-700 text-base mt-1">After the CoE compiles a batch, the Incharge Academic Cell (UG) decides whether it goes to moderation. Professor 1 proposes grace for one course and one component (or zero grace), Professor 2 approves and the Dean (UG) gives the final approval; the Controller of Examination then recompiles and publishes. Original marks are never changed.</p>
       </div>
+      {(role === "super_admin" || (!!role && UG_INCHARGE_ROLES.includes(role))) && <BatchInbox />}
       {canCreate && <CreateCommittee onCreated={(id) => { refreshList(); setOpenId(id); }} />}
       <div className="bg-white rounded-2xl border border-gray-200 overflow-auto max-h-[45vh] mb-4">
         {isLoading ? <div className="flex items-center justify-center py-12 text-gray-600"><Loader2 className="animate-spin mr-2" />Loading…</div>
@@ -364,7 +369,8 @@ export default function UgModerationPage() {
             </table>
           )}
       </div>
-      {openId && <CommitteeDetail key={openId} id={openId} onChanged={refreshList} />}
+      {openId && (() => { const c = committees.find((x) => x.id === openId);
+        return c ? <CommitteeDetail key={openId} id={openId} batch={{ calendarId: c.calendar_id, programId: c.program_id, professionalYear: c.professional_year }} onChanged={refreshList} /> : null; })()}
     </div>
   );
 }

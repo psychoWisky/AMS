@@ -11,6 +11,7 @@ import { GradesheetStructureModal } from "@/components/ui/gradesheet-modal";
 import { UgCreateModal, UgMarksGrid, UgSuGrid } from "@/components/ui/ug-gradesheet";
 import { UG_YEAR_LABELS } from "@/lib/ug";
 import { PastGradesheetsButton } from "@/components/ui/past-gradesheets";
+import { BatchReviewPanel } from "@/components/ui/ug-batch-review";
 import {
   ApprovalHistory, AttendanceBadge, GRADESHEET_TYPE_LABELS, GradesheetStatusBadge, PdfPreviewModal, SignatoryPanel,
   apiErrorMessage, formatDateTime,
@@ -346,7 +347,8 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
   const setEdit = (sid: string, patch: Partial<Edit>) => { setEdits((p) => ({ ...p, [sid]: { ...p[sid], ...patch } })); setDirty(true); };
   const setMark = (sid: string, code: string, v: string) => { setEdits((p) => ({ ...p, [sid]: { ...p[sid], marks: { ...p[sid].marks, [code]: v } } })); setDirty(true); };
 
-  const back = () => router.push(d && role === "faculty" ? `/grading?offering=${d.offering_id}` : "/grading");
+  // A full navigation: a soft router.push from this page is silently dropped in the production build (same as after creating / deleting a sheet) — seen on the HOD UG gradesheet.
+  const back = () => window.location.assign(d && role === "faculty" ? `/grading?offering=${d.offering_id}` : "/grading");
   const live = useMemo(() => {
     const out: Record<string, { theory: number; practical: number; grand: number; pct: number | null }> = {};
     if (!d) return out;
@@ -364,7 +366,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
   if (isLoading) return <div className="p-6"><Loading /></div>;
   if (isError || !d) {
     return (
-      <div className="p-6"><button onClick={() => router.push("/grading")} className="flex items-center gap-1.5 text-sm font-semibold text-[#0D6E6E] mb-4"><ArrowLeft size={16} /> Back</button>
+      <div className="p-6"><button onClick={() => window.location.assign("/grading")} className="flex items-center gap-1.5 text-sm font-semibold text-[#0D6E6E] mb-4"><ArrowLeft size={16} /> Back</button>
         <div className="bg-white rounded-2xl border border-gray-200 py-14 text-center text-red-600">{apiErrorMessage(error, "This gradesheet could not be loaded.")}</div></div>
     );
   }
@@ -524,6 +526,8 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
         <button onClick={() => setShowHistory((v) => !v)} className="mt-4 text-sm font-semibold text-[#0D6E6E] hover:underline">{showHistory ? "Hide" : "Show"} approval history</button>
         {showHistory && <div className="mt-3">{history ? <ApprovalHistory cycles={history.cycles} ug={isUg} /> : <Loading />}</div>}
       </div>
+
+      {isUg && <BatchReviewPanel batch={{ sheetId }} />}
 
       {showPdf && <PdfPreviewModal title={`Gradesheet — ${d.course.course_number}`} path={`/grading/sheets/${sheetId}/document`} filename={`Gradesheet-${d.course.course_number}.pdf`} onClose={() => setShowPdf(false)} />}
       {showStructure && (

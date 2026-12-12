@@ -188,6 +188,29 @@ class UgModerationCommittee(Base):
     )
 
 
+class UgBatchReview(Base):
+    """Where a compiled professional-year BATCH (academic year x UG programme x professional year) stands between the CoE and the moderation committee. No row = the batch
+    is still with the CoE (never forwarded). `with_incharge`: the CoE forwarded it and the Incharge Academic Cell (UG) decides; `in_moderation`: the Incharge sent it to the
+    moderation committee (the committee flow then decides publication); `cleared`: the Incharge returned it without moderation and the CoE may publish; `recall_requested`:
+    the Incharge asked the CoE to take a cleared batch back (before anything is published) and the CoE accepts (-> with_incharge) or rejects (-> cleared). Every change is
+    written to the audit log (entity `ug_batch_review`), which is the history shown to the people in the chain."""
+    __tablename__ = "ams_ug_batch_reviews"
+    id: Mapped[uuid.UUID]          = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    calendar_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_academic_calendars.id", ondelete="CASCADE"), nullable=False)
+    program_id: Mapped[uuid.UUID]  = mapped_column(UUID(as_uuid=True), ForeignKey("ams_programs.id", ondelete="CASCADE"), nullable=False)
+    professional_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    state: Mapped[str]             = mapped_column(String(20), nullable=False)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime]   = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime]   = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+    __table_args__ = (
+        UniqueConstraint("calendar_id", "program_id", "professional_year", name="uq_ug_batch_review_batch"),
+        CheckConstraint("professional_year BETWEEN 1 AND 4", name="ck_ug_batch_review_year"),
+        CheckConstraint("state IN ('with_incharge','in_moderation','cleared','recall_requested')", name="ck_ug_batch_review_state"),
+    )
+
+
 class UgModerationMember(Base):
     """A committee seat: 1 = Professor 1 (proposes), 2 = Professor 2 (approves). A replaced member is end-dated, never deleted (membership history)."""
     __tablename__ = "ams_ug_moderation_members"

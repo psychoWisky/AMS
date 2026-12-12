@@ -6,6 +6,7 @@ import { ClipboardCheck, Eye, Loader2, Scale, X } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/services/api";
 import { UgRepeatReportModal } from "@/components/ui/ug-progress";
+import { BatchReviewPanel } from "@/components/ui/ug-batch-review";
 
 // UG Results (Controller of Examination): compile each student's professional-year result from the LATEST approved UG gradesheet of each course (new, revised or make-up),
 // then publish. Numerical marks and grade points only (never an alphabetical grade). Outcomes: Pass (every course passed, with the year GPA), Withheld (a P / F / AB is still
@@ -131,7 +132,7 @@ export default function UgResultsPage() {
       </div>
       <div className="mb-4 bg-indigo-50 border border-indigo-200 text-indigo-900 rounded-xl px-4 py-3 text-sm flex flex-wrap items-center gap-2" data-testid="ug-moderation-note">
         <Scale size={16} className="shrink-0" />
-        <span><b>Moderation is mandatory before publication.</b> Compile the batch, then its moderation committee (Professor 1 → Professor 2 → Dean) must approve a moderation (grace or zero grace). After the Dean&apos;s approval, recompile the batch and then publish.</span>
+        <span><b>Compile, forward, then publish.</b> Compile the batch and forward it to the Incharge Academic Cell (UG). The Incharge either returns it to you (publish) or sends it to the Moderation Committee (Professor 1 → Professor 2 → Dean); after the Dean&apos;s approval, recompile and publish.</span>
         <Link href="/ug-moderation" className="font-semibold underline">Open UG Moderation</Link>
         <button type="button" onClick={() => setShowRepeats(true)} className="ml-auto px-3 py-1.5 border border-indigo-300 rounded-lg font-semibold hover:bg-indigo-100">Whole-year repeat report</button>
       </div>
@@ -143,6 +144,7 @@ export default function UgResultsPage() {
         <button disabled={!picked.size || compile.isPending} onClick={() => compile.mutate()} className="px-4 py-2.5 bg-[#0D6E6E] text-white font-semibold rounded-xl disabled:opacity-50">Compile selected</button>
         <button disabled={!canPublish || publish.isPending} onClick={() => publish.mutate()} className="px-4 py-2.5 border border-[#0D6E6E] text-[#0D6E6E] font-semibold rounded-xl disabled:opacity-50">Publish selected</button>
       </div>
+      {g && <BatchReviewPanel batch={{ calendarId: g.calendar_id, programId: g.program_id, professionalYear: g.professional_year }} actions />}
       {publishErrors.length > 0 && (
         <div className="mb-4 bg-red-50 border border-red-200 text-red-800 rounded-xl px-4 py-3 text-sm" role="alert" data-testid="ug-publish-errors">
           <div className="flex justify-between items-start gap-2">

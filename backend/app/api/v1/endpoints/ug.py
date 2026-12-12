@@ -26,7 +26,7 @@ from app.models.course import Course, CourseOffering
 from app.models.enrollment import StudentEnrollment
 from app.models.grading import GradeEntry, GradeEntryMark, GradeSheet
 from app.core.config import settings
-from app.models.ug import YEAR_LABELS, UgModerationCommittee, UgRepeatOverride, UgYearAssignment, UgYearResult, UgYearResultCourse, UgYearResultVersion
+from app.models.ug import YEAR_LABELS, UgBatchReview, UgModerationCommittee, UgRepeatOverride, UgYearAssignment, UgYearResult, UgYearResultCourse, UgYearResultVersion
 from app.models.user import College, CollegeProgram, Department, Program, User, UserRole
 
 router = APIRouter(prefix="/ug", tags=["UG"])
@@ -570,8 +570,9 @@ async def coe_compile(body: CompileIn, db: AsyncSession = Depends(get_db), user:
 
 
 async def _moderation_gate(db: AsyncSession, r: UgYearResult) -> tuple:
-    """MANDATORY moderation -> (refusal or None, legacy). A professional-year result is published only after the batch's moderation committee has the Dean's final
-    approval (with grace or with zero grace) AND the result was (re)compiled after that approval, so the approved grace is in it.
+    """Publication gate -> (refusal or None, legacy, basis). The Incharge Academic Cell (UG) decides per batch (`ams_ug_batch_reviews`): `cleared` = returned to the CoE without
+    moderation (publish), `in_moderation` = sent to the Moderation Committee (publish only after the Dean's final approval, with grace or zero grace, AND a recompile after that
+    approval so the approved grace is in the result); anything else (never forwarded, with the Incharge, a recall requested) is refused.
     Transition (docs/UG_EXPANSION_IMPLEMENTATION_STATUS.md §6): a result that was ALREADY PUBLISHED before its batch had a Dean-approved moderation (necessarily before
     moderation became mandatory - this gate admits no other first publication) may be republished after a supplementary / make-up recompile without moderation: its
     original examination was published long ago and there is nothing left to moderate. Such a republication is audited as `legacy`. A first publication never is."""
@@ -580,12 +581,22 @@ async def _moderation_gate(db: AsyncSession, r: UgYearResult) -> tuple:
     moderated_at = c.moderated_at if c is not None and c.status == "moderated" else None
     first = min((at for _, at in await ug.result_publications(db, UgYearResult.id == r.id)), default=None)
     if first is not None and (moderated_at is None or first < moderated_at):
-        return None, True
+        return None, True, "legacy_republication"
+    state = (await db.execute(select(UgBatchReview.state).where(UgBatchReview.calendar_id == r.calendar_id, UgBatchReview.program_id == r.program_id,
+                                                               UgBatchReview.professional_year == r.professional_year))).scalar_one_or_none()
+    if state == "cleared":
+        return None, False, "no_moderation"
+    if state is None:
+        return "The batch has not been forwarded to the Incharge Academic Cell (UG) yet: forward it before publishing.", False, ""
+    if state == "with_incharge":
+        return "The Incharge Academic Cell (UG) has not decided yet whether this batch goes to moderation.", False, ""
+    if state == "recall_requested":
+        return "The Incharge has asked for this batch back: accept or reject the request before publishing.", False, ""
     if moderated_at is None:
-        return "Moderation is pending: the result can be published only after the Moderation Committee's Dean approval for this batch.", False
+        return "Moderation is pending: the result can be published only after the Moderation Committee's Dean approval for this batch.", False, ""
     if r.compiled_at is None or r.compiled_at < moderated_at:
-        return "Recompile this result after the moderation approval before publishing it.", False
-    return None, False
+        return "Recompile this result after the moderation approval before publishing it.", False, ""
+    return None, False, "moderated"
 
 
 @router.post("/results/coe/publish")
@@ -603,7 +614,7 @@ async def coe_publish(body: PublishIn, db: AsyncSession = Depends(get_db), user:
         else:
             r.status, r.published_by, r.published_at = "published", user.id, datetime.now(timezone.utc)
             ug.audit(db, user, "ug.result.publish", "ug_year_result", r.id, {"student_id": str(r.student_id), "professional_year": r.professional_year, "outcome": r.outcome, "version": r.version,
-                                                                         "moderation": "legacy_republication" if gate[1] else "moderated"})
+                                                                         "moderation": gate[2]})
             ug.notify(db, r.student_id, "Result published", f"Your {YEAR_LABELS[r.professional_year]} result has been published.", "ug_year_result", r.id)
             published.append(str(rid))
     await db.commit()
