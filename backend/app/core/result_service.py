@@ -70,7 +70,7 @@ def cgpa_for(results: list[StudentSemesterResult], result_id: UUID) -> Optional[
 
 # BUSINESS_LOGIC.md AZ — a student with any course still AB / F / I / US (waiting for a Make-up or Repeat gradesheet) has no GPA/CGPA: "WH" (withheld)
 # until every course is cleared; the CoE then recompiles and the numbers appear.
-OUTSTANDING_GRADES = ("AB", "F", "I", "US")
+OUTSTANDING_GRADES = ("AB", "F", "I", "US", "P")
 WITHHELD = "WH"
 
 

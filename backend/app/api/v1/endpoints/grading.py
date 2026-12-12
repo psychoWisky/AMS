@@ -467,10 +467,19 @@ def _outcome_for(sheet: GradeSheet, entry: GradeEntry) -> dict:
     if _is_ug(sheet):
         return _ug_outcome_for(sheet, entry)
     if _is_su_sheet(sheet):
-        letter = entry.grade_letter if entry.grade_letter in SU_GRADES else None
+        # PG non-credit: absent -> AB (authorised) / F; attendance 60% or below -> P (no S / US / I); otherwise the teacher's S / US / I. The result is stored in `grade_letter`.
+        picked = entry.grade_letter if entry.grade_letter in SU_GRADES else None
+        if entry.is_absent:
+            letter = "AB" if entry.grade_letter == "AB" else "F"
+        elif entry.attendance_percent is None:
+            letter = None
+        elif ug_calc.below_attendance_bar(entry.attendance_percent):
+            letter = "P"
+        else:
+            letter = picked
         zero = Decimal("0")
         return {"theory_total": zero, "practical_total": zero, "grand_total": zero, "max_total": zero, "marks_percent": None,
-                "grade_letter": letter, "grade_points": None, "complete": letter is not None}
+                "grade_letter": letter if letter is not None or entry.is_absent else picked, "grade_points": None, "complete": letter is not None}
     comps = [{"code": c.code, "component_type": c.component_type, "max_marks": c.max_marks} for c in sheet.components]
     by_id = {c.id: c.code for c in sheet.components}
     marks = {by_id[m.component_id]: m.marks for m in entry.marks if m.component_id in by_id}
@@ -703,7 +712,7 @@ async def assigned_courses(
 
 # BUSINESS_LOGIC.md AZ — who may be put on a Make-up / Repeat gradesheet, from the student's LATEST finalized (CoE-approved) result in this offering.
 MAKEUP_GRADES = ("AB",)          # authorised absent. US stays on its own sheet: the teacher updates it there (a revert reopens the sheet)
-REPEAT_GRADES = ("F", "I")      # failed / unauthorised absent, or I
+REPEAT_GRADES = ("F", "I", "P")      # failed / unauthorised absent, I, or P (attendance 60% or below on a non-credit course)
 
 
 async def _latest_grades(db: AsyncSession, offering_id: UUID) -> dict:
@@ -1017,18 +1026,14 @@ async def save_entries(sheet_id: UUID, body: EntriesIn, db: AsyncSession = Depen
                 raise HTTPException(400, "S / US / I grades do not exist on a UG gradesheet.")
             if su and item.su_grade not in (None, *ug_calc.SU_STATUSES):
                 raise HTTPException(400, "A UG non-credit course is graded S or US.")
-            if su and item.attendance_percent is not None:
-                raise HTTPException(400, "A UG non-credit course is graded S / US only - no marks, attendance or absence.")
             if any(code in ug_calc.THEORY_CODES for code in item.component_marks):
                 raise HTTPException(403, "The theory papers are entered by the Controller of Examination only.")
         entry = entries.get(item.student_id)
         if entry is None:
             raise HTTPException(400, "A submitted student is not part of this gradesheet.")
         await _authorize_entry(db, sheet.offering, item.student_id, user)
-        if su and (item.component_marks or ("is_absent" in item.model_fields_set and item.is_absent)):
-            raise HTTPException(400, "A non-credit course is graded S / US / I only — no marks or absence.")
-        if su and item.absent_type is not None:
-            raise HTTPException(400, "A non-credit course is graded S / US / I only — no marks or absence.")
+        if su and item.component_marks:
+            raise HTTPException(400, "A non-credit course has no marks: enter the attendance and S / US / I (or an absence).")
         if item.absent_type not in (None, "authorized", "unauthorized"):
             raise HTTPException(400, "Absent type must be 'authorized' or 'unauthorized'.")
         if su and item.su_grade not in (None, *SU_GRADES):
@@ -1065,11 +1070,13 @@ async def save_entries(sheet_id: UUID, body: EntriesIn, db: AsyncSession = Depen
             kind = item.absent_type if "absent_type" in provided else (_absent_type(entry) or "unauthorized") if item.is_absent else None
             entry.is_absent = kind is not None
             entry.grade_letter = "AB" if kind == "authorized" else None   # recomputed below: F (unauthorised) or the marks grade
-        if su and "su_grade" in provided:
+        if su and "su_grade" in provided and not entry.is_absent:    # an absent student has no S / US / I
             entry.grade_letter, entry.grade_points = item.su_grade, None
+        if su and is_ug and not entry.is_absent and ug_calc.below_attendance_bar(entry.attendance_percent):
+            entry.grade_letter = None       # attendance 60% or below is P: no S / US
         entry.updated_by = user.id
         _recompute_entry(sheet, entry)
-        if is_ug and ug_calc.p_absence_conflict(entry.attendance_percent, entry.is_absent):
+        if (is_ug or su) and ug_calc.p_absence_conflict(entry.attendance_percent, entry.is_absent):
             await db.rollback()
             raise HTTPException(409, "Attendance of 60% or below together with an absence cannot be recorded yet: AVFU has not confirmed whether P, AB or F applies. "
                                      "Nothing was saved. Record either the attendance or the absence, and refer this student to the Controller of Examination.")
@@ -1099,13 +1106,13 @@ async def submit_sheet(sheet_id: UUID, request: Request, db: AsyncSession = Depe
     if not sheet.entries:
         raise HTTPException(400, "The gradesheet has no students.")
     incomplete = [(e.student.student_roll or e.student.full_name) for e in sheet.entries if not _outcome_for(sheet, e)["complete"]]
-    if _is_ug(sheet):
+    if _is_ug(sheet) or su:
         stuck = [(e.student.student_roll or e.student.full_name) for e in sheet.entries if ug_calc.p_absence_conflict(e.attendance_percent, e.is_absent)]
         if stuck:
             raise HTTPException(409, "Attendance of 60% or below together with an absence is not decided yet (AVFU has not confirmed whether P, AB or F applies), so it cannot be submitted: "
                                 + ", ".join(stuck[:8]) + ".")
     if incomplete:
-        what = "Select S / US / I" if su else ("Attendance or marks are missing" if _is_ug(sheet) else "Marks are missing")
+        what = ("Attendance and S / US (or an absence)" if _is_ug(sheet) else "Attendance and S / US / I (or an absence)") if su else ("Attendance or marks are missing" if _is_ug(sheet) else "Marks are missing")
         raise HTTPException(400, f"{what} for {len(incomplete)} student(s){'' if su else ' (or mark them absent)'}: {', '.join(incomplete[:8])}{'…' if len(incomplete) > 8 else ''}.")
 
     at = flow.now()

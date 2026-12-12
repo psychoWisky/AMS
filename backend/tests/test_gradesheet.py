@@ -1100,6 +1100,14 @@ async def t_non_credit_su_grades_hod_instructor_and_history():
     assert (await entry(su_grade="A")).status_code == 400, "only S / US / I"
     assert (await _call("POST", f"/grading/sheets/{sid}/submit", TOK["fac_a"])).status_code == 400, "every student needs S / US / I"
     assert (await entry(su_grade="S")).status_code == 200
+    assert (await _call("POST", f"/grading/sheets/{sid}/submit", TOK["fac_a"])).status_code == 400, "attendance is needed too"
+    # attendance 60% or below is P (a stray S is dropped); absence is AB / F with no S / US / I; present above 60% keeps the picked grade
+    for kw, letter in (({"attendance_percent": 60, "su_grade": "S"}, "P"), ({"attendance_percent": None, "is_absent": True, "absent_type": "authorized"}, "AB"), ({"attendance_percent": None, "is_absent": True, "absent_type": "unauthorized"}, "F"),
+                       ({"is_absent": False, "absent_type": None, "attendance_percent": 90, "su_grade": "I"}, "I")):
+        assert (await entry(**kw)).status_code == 200, kw
+        assert (await _detail(TOK["fac_a"], sid))["entries"][0]["grade_letter"] == letter, (kw, letter)
+    assert (await entry(is_absent=True, absent_type="authorized", attendance_percent=50)).status_code == 409, "P and absent together is undecided"
+    assert (await entry(is_absent=False, absent_type=None, attendance_percent=90, su_grade="S")).status_code == 200
     assert (await _detail(TOK["fac_a"], sid))["entries"][0]["grade_letter"] == "S"
     assert (await _call("POST", f"/grading/sheets/{sid}/submit", TOK["fac_a"])).status_code == 200
     # AX.9 — hod1 is a co-instructor; as HOD they cannot act on the instructor stage, nor see it in the HOD inbox

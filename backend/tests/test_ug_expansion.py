@@ -31,6 +31,16 @@ async def mk_course(key, *, credit_type="credit", ncc=False, th=2, pr=1, level="
         W["course"][key] = c.id
 
 
+def su_entry(k, g):
+    """S / US: present with 90% attendance; P: 50% attendance; AB / F: absent (authorised / unauthorised)."""
+    base = {"student_id": uid(k)}
+    if g in ("S", "US"):
+        return {**base, "attendance_percent": 90, "su_grade": g}
+    if g == "P":
+        return {**base, "attendance_percent": 50, "su_grade": "S"}      # a stray S is ignored: P needs no S / US
+    return {**base, "is_absent": True, "absent_type": "authorized" if g == "AB" else "unauthorized"}
+
+
 async def run_su(off, grades: dict, *, gtype="new"):
     """A UG non-credit S / US gradesheet: create -> S / US -> submit -> HOD -> Incharge -> CoE (no theory papers)."""
     r = await api("POST", "/grading/sheets", "fac1", json={"offering_id": W["off"][off], "gradesheet_type": gtype})
@@ -39,7 +49,7 @@ async def run_su(off, grades: dict, *, gtype="new"):
     d = await T.sheet_detail(sid, "fac1")
     assert d["grading_mode"] == "su" and not d["permissions"]["can_enter_theory"], d.get("grading_mode")
     assert (await api("PUT", f"/grading/sheets/{sid}/entries", "fac1", json={"entries": [{"student_id": uid(k), "su_grade": "I"} for k in grades]})).status_code == 400   # UG: S / US only
-    assert (await api("PUT", f"/grading/sheets/{sid}/entries", "fac1", json={"entries": [{"student_id": uid(k), "su_grade": g} for k, g in grades.items()]})).status_code == 200
+    assert (await api("PUT", f"/grading/sheets/{sid}/entries", "fac1", json={"entries": [su_entry(k, g) for k, g in grades.items()]})).status_code == 200
     assert (await api("POST", f"/grading/sheets/{sid}/submit", "fac1")).status_code == 200
     assert (await api("POST", f"/grading/sheets/{sid}/approve", "hod1")).status_code == 200
     assert (await api("POST", f"/grading/sheets/{sid}/approve", "incv")).status_code == 200
@@ -79,6 +89,17 @@ async def t_world():
         assert (await api("PUT", f"/ug/students/{uid(k)}/professional-year", "adm", json={"professional_year": 1})).status_code == 200
     for k in ("mA", "mB", "nc", "ncc"):
         assert (await A.mk_off(f"{k}@1", CAL[1], k, 1))["eligible"] == 4
+
+
+async def t_su_attendance_and_absence_status():
+    from types import SimpleNamespace as N
+    from app.core import ug as ugc
+    e = lambda att, ab=False, gl=None: N(attendance_percent=att, is_absent=ab, grade_letter=gl)
+    assert ugc.su_status(e(None)) == "pending" and ugc.su_status(e(90)) == "pending"                 # attendance and S / US both needed
+    assert ugc.su_status(e(90, gl="S")) == "S" and ugc.su_status(e(90, gl="US")) == "US"
+    assert ugc.su_status(e(60, gl="S")) == "P" and ugc.su_status(e(10)) == "P"                       # 60% or below is P, no S / US
+    assert ugc.su_status(e(None, True, "AB")) == "AB" and ugc.su_status(e(None, True)) == "F"        # authorised / unauthorised absence
+    assert ugc.su_status(e(90, True, "AB")) == "AB" and ugc.su_status(e(90, True, None)) == "F"
 
 
 async def t_ncc_is_ug_only_and_years_1_to_3():
@@ -416,6 +437,7 @@ async def t_transition_of_batches_published_before_moderation():
 
 TESTS = [
     ("world: UG students, credit / non-credit / NCC courses, year-1 offerings", t_world),
+    ("UG non-credit: attendance <= 60% is P, absence AB / F, else S / US", t_su_attendance_and_absence_status),
     ("NCC: UG non-credit only, never offered to the 4th Professional", t_ncc_is_ug_only_and_years_1_to_3),
     ("moderation is mandatory; Professor 1 -> Professor 2 -> Dean; grace before pass, capped, absent excluded, idempotent", t_gradesheets_moderation_is_mandatory_and_grace_flow),
     ("NCC US progresses and stays outstanding; ordinary non-credit US blocks until a supplementary", t_ncc_and_ordinary_non_credit_progression),

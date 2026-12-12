@@ -312,7 +312,10 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
     mutationFn: () => api.put(`/grading/sheets/${sheetId}/entries`, {
       entries: d!.entries.map((e) => {
         const ed = edits[e.student_id];
-        if (su) return { student_id: e.student_id, remark: ed.remark, attendance_percent: parseNum(ed.attendance), su_grade: ed.su || null };
+        if (su) {
+          const locked = ed.absentType !== "" || (ed.attendance.trim() !== "" && Number(ed.attendance) <= 60);   // P or absent: no S / US / I
+          return { student_id: e.student_id, remark: ed.remark, attendance_percent: parseNum(ed.attendance), is_absent: ed.absentType !== "", absent_type: ed.absentType || null, su_grade: locked ? null : ed.su || null };
+        }
         return {
           student_id: e.student_id, absent_type: ed.absentType || null, remark: ed.remark, attendance_percent: parseNum(ed.attendance),
           component_marks: Object.fromEntries(comps.map((c) => [c.code, parseNum(ed.marks[c.code] ?? "")])),
@@ -416,7 +419,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
             <div key={l}><p className="text-gray-600">{l}</p><p className="font-semibold">{v ?? "—"}</p></div>
           ))}
         </div>
-        {su ? <p className="text-sm text-gray-700 mt-3">{isUg ? "Non-credit course — graded S / US (no grade point; not counted in the GPA)." : "Non-credit course — graded S / US / I (not counted in the GPA)."}</p> : <p className="text-sm text-gray-700 mt-3">
+        {su ? <p className="text-sm text-gray-700 mt-3">{isUg ? "Non-credit course — graded S / US (no grade point; not counted in the GPA)." : "Non-credit course — enter the attendance, then S / US / I. Attendance 60% or below is P (no grade needed); an absent student has no grade (unauthorised = F, authorised = AB). Not counted in the GPA."}</p> : <p className="text-sm text-gray-700 mt-3">
           Theory {fmt(d.structure.total_theory_marks)} (pass {fmt(d.structure.theory_pass_marks)}) · Practical {fmt(d.structure.total_practical_marks)} (pass {fmt(d.structure.practical_pass_marks)})
         </p>}
       </div>
@@ -430,7 +433,7 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
           <div className="overflow-auto max-h-[70vh]">
             <table className="w-full text-sm border-collapse">
               <thead className="bg-gray-50 sticky top-0 z-10"><tr>
-                {["SL NO", "Roll No", "Name", "Grade (S / US / I)", "Attendance %", "Remark"].map((h) => <th key={h} className={cell}>{h}</th>)}
+                {["SL NO", "Roll No", "Name", "Attendance %", "Absent", "Grade (S / US / I)", "Outcome", "Remark"].map((h) => <th key={h} className={cell}>{h}</th>)}
               </tr></thead>
               <tbody>
                 {d.entries.map((e, i) => {
@@ -440,16 +443,27 @@ function SheetDetailView({ sheetId }: { sheetId: string }) {
                     <tr key={e.id} className={i % 2 === 0 ? "bg-white" : "bg-gray-50/60"}>
                       <td className={cell}>{i + 1}</td><td className={`${cell} font-mono`}>{e.student_roll ?? "—"}</td><td className={`${cell} text-left`}>{e.student_name ?? "—"}</td>
                       <td className={cell}>
+                        {editable ? <input type="number" min={0} max={100} step="0.01" value={ed.attendance} onChange={(ev) => setEdit(e.student_id, { attendance: ev.target.value })} className={inp} />
+                          : <AttendanceBadge percent={e.attendance_percent} />}
+                      </td>
+                      <td className={cell}>
                         {editable ? (
+                          <select value={ed.absentType} onChange={(ev) => setEdit(e.student_id, { absentType: ev.target.value as Edit["absentType"] })} aria-label={`Absence of ${e.student_name ?? "student"}`} className="border border-gray-200 rounded-md px-2 py-1">
+                            <option value="">Present</option><option value="authorized">Authorised (AB)</option><option value="unauthorized">Unauthorised (F)</option>
+                          </select>
+                        ) : e.absent_type === "authorized" ? "Authorised" : e.is_absent ? "Unauthorised" : "—"}
+                      </td>
+                      <td className={cell}>
+                        {editable && ed.absentType === "" && !(ed.attendance.trim() !== "" && Number(ed.attendance) <= 60) ? (
                           <select value={ed.su} onChange={(ev) => setEdit(e.student_id, { su: ev.target.value })} aria-label={`Grade for ${e.student_name ?? "student"}`}
                             className="border border-gray-200 rounded-md px-2 py-1 focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]">
                             <option value="">Select…</option>{Object.entries(SU_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
                           </select>
-                        ) : <span className={`font-bold ${e.grade_letter === "US" ? "text-red-600" : e.grade_letter === "I" ? "text-amber-700" : "text-[#0D6E6E]"}`}>{e.grade_letter ? SU_LABEL[e.grade_letter] ?? e.grade_letter : "—"}</span>}
+                        ) : editable ? <span className="text-gray-400">not needed</span> : <span className={`font-bold ${e.grade_letter === "US" ? "text-red-600" : e.grade_letter === "I" ? "text-amber-700" : "text-[#0D6E6E]"}`}>{e.grade_letter ? SU_LABEL[e.grade_letter] ?? e.grade_letter : "—"}</span>}
                       </td>
                       <td className={cell}>
-                        {editable ? <input type="number" min={0} max={100} step="0.01" value={ed.attendance} onChange={(ev) => setEdit(e.student_id, { attendance: ev.target.value })} className={inp} />
-                          : <AttendanceBadge percent={e.attendance_percent} />}
+                        {(() => { const o = editable ? (ed.absentType === "authorized" ? "AB" : ed.absentType === "unauthorized" ? "F" : ed.attendance.trim() === "" ? "" : Number(ed.attendance) <= 60 ? "P" : ed.su) : e.grade_letter ?? "";
+                          return <span className={`font-bold ${o === "US" || o === "F" ? "text-red-600" : o === "P" || o === "I" ? "text-amber-700" : o === "AB" ? "text-blue-700" : "text-[#0D6E6E]"}`}>{o || "—"}</span>; })()}
                       </td>
                       <td className={`${cell} text-left`}>
                         {editable ? <input value={ed.remark} onChange={(ev) => setEdit(e.student_id, { remark: ev.target.value })} className="w-40 border border-gray-200 rounded-md px-2 py-1 focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" /> : (e.remark ?? "")}

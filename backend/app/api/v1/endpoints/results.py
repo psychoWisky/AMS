@@ -407,7 +407,7 @@ async def _compile_one(db: AsyncSession, coe_id: UUID, semester: Semester, stude
         credits = Decimal(e.credit_hours)
         gp = Decimal(str(entry.grade_points)) if entry.grade_points is not None else Decimal("0")
         cp = gp * credits
-        if entry.grade_letter not in ("S", "US", "I", "AB"):   # BUSINESS_LOGIC.md AX.3 — S / US / I (and AB) never count in GPA
+        if entry.grade_letter not in ("S", "US", "I", "AB", "P") and course.credit_type != "non_credit":   # BUSINESS_LOGIC.md AX.3 — non-credit (S / US / I / AB / P / F) never counts in GPA
             total_credits += credits; total_gp += gp; total_cp += cp
         lines.append(StudentSemesterResultCourse(
             offering_id=e.offering_id, course_id=course.id, gradesheet_id=sheet.id, entry_id=entry.id,

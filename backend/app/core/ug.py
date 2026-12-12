@@ -349,11 +349,20 @@ _NO_FIGURES = dict(internal_20=None, practical_40=None, theory_papers_40=None, t
                    grace_theory_applied=None, grace_practical_applied=None)
 
 
+def su_status(entry) -> str:
+    """Outcome of a non-credit entry: attendance 60% or below -> P; absent -> AB (authorised) / F (unauthorised); otherwise the teacher's S / US. Attendance is required unless absent."""
+    if entry.attendance_percent is None and not entry.is_absent:
+        return "pending"
+    picked = entry.grade_letter if entry.grade_letter in ug_calc.SU_STATUSES else None
+    st = ug_calc.entry_status(entry.attendance_percent, entry.is_absent, absent_kind(entry), None if picked is None else picked == "S")
+    return "US" if st == "F" and picked == "US" and not entry.is_absent else ("S" if st == "pass" else st)
+
+
 def compute_entry(sheet, entry, grace: Optional[dict] = None) -> dict:
     """The converted figures (when the marks exist) plus `status` / `grade_point` / `percent` of the entry as it stands (`pending` until it can be decided). `grace`
     ({"theory": marks, "practical": marks}) is the approved moderation grace - only `graced_outcome` passes it."""
     if is_su_sheet(sheet):
-        return {**_NO_FIGURES, "status": entry.grade_letter if entry.grade_letter in ug_calc.SU_STATUSES else "pending"}
+        return {**_NO_FIGURES, "status": su_status(entry)}
     out = ug_calc.compute_course(entry_marks(sheet, entry), component_maxima(sheet), sheet.practical_pass_marks,
                                  (grace or {}).get("theory"), (grace or {}).get("practical"), sheet.theory_pass_marks)
     out["status"] = ug_calc.entry_status(entry.attendance_percent, entry.is_absent, absent_kind(entry), out["course_pass"])
@@ -365,7 +374,7 @@ def compute_entry(sheet, entry, grace: Optional[dict] = None) -> dict:
 def teacher_complete(sheet, entry) -> bool:
     """What the TEACHER must enter: the attendance, and - unless the student is below the attendance bar (P) or absent - the 3 internal tests and 2 practicals."""
     if is_su_sheet(sheet):
-        return entry.grade_letter in ug_calc.SU_STATUSES
+        return su_status(entry) != "pending" and not ug_calc.p_absence_conflict(entry.attendance_percent, entry.is_absent)
     if entry.attendance_percent is None or ug_calc.p_absence_conflict(entry.attendance_percent, entry.is_absent):      # P-and-absent: pending AVFU, never complete
         return False
     out = compute_entry(sheet, entry)

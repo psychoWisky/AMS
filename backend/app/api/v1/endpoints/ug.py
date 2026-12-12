@@ -510,7 +510,7 @@ async def _compile_one(db: AsyncSession, coe: User, body: CompileIn, student_id:
         entry, sheet, o, course = a["entry"], a["sheet"], a["outcome"], courses[course_id]
         marks = ug.entry_marks(sheet, entry)
         comps = {c.code: c for c in sheet.components}
-        su = o.status in ug_calc.SU_STATUSES          # non-credit: no credits, no grade point, never in the GPA
+        su = o.status in ug_calc.SU_STATUSES or course.credit_type == "non_credit"          # non-credit (S / US / F / P / AB): no credits, no grade point, never in the GPA
         credits = None if su else Decimal(course.total_credits)
         gp = None if su else o.grade_point
         grace = a.get("grace") or {}
@@ -626,7 +626,7 @@ def _course_dict(c: UgYearResultCourse, academic_year: Optional[str] = None) -> 
             "theory_papers_40": ug_calc.display3(c.theory_papers_40), "theory_60": ug_calc.display3(c.theory_60), "total_100": ug_calc.display3(c.total_100),
             "percent": ug_calc.display2(c.percent), "grade_point": None if c.grade_point is None else ug_rules.show3(c.grade_point), "credits": None if c.credits is None else float(c.credits),
             "practical_pass": c.practical_pass, "theory_pass": c.theory_pass, "course_pass": c.course_pass, "marks": c.marks,
-            "attempt_kind": c.attempt_kind, "attempt_no": c.attempt_no, "academic_year": academic_year, "non_credit": c.status in ug_calc.SU_STATUSES, "ncc": c.ncc,
+            "attempt_kind": c.attempt_kind, "attempt_no": c.attempt_no, "academic_year": academic_year, "non_credit": c.status in ug_calc.SU_STATUSES or c.credits is None, "ncc": c.ncc,
             "grace_theory": ug_calc.display2(c.grace_theory), "grace_practical": ug_calc.display2(c.grace_practical)}
 
 

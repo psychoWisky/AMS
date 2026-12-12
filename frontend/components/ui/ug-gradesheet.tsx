@@ -134,26 +134,34 @@ export function UgMarksGrid({ d, sheetId, onSaved, onDirty }: { d: GradesheetDet
   );
 }
 
-// A UG NON-CREDIT course (grading_mode "su", e.g. NCC): no components, attendance or marks. The teacher records S (Satisfactory) or US (Unsatisfactory) per student; the
-// Controller of Examination has no theory marks to enter. Same layout as the PG S / US / I grid, restricted to S / US.
+// A UG NON-CREDIT course (grading_mode "su", e.g. NCC): no marks. The teacher records the attendance and, per student, an absence (authorised AB / unauthorised F) or S / US.
+// Attendance 60% or below is P (no S / US); an absent student has no S / US. The server decides authoritatively; the outcome shown here only previews it.
 const UG_SU_LABEL: Record<string, string> = { S: "S (Satisfactory)", US: "US (Unsatisfactory)" };
 export function UgSuGrid({ d, sheetId, onSaved, onDirty }: { d: GradesheetDetail; sheetId: string; onSaved: () => void; onDirty: (v: boolean) => void }) {
   const current = (e: GradesheetDetail["entries"][number]) => (e.grade_letter === "S" || e.grade_letter === "US" ? e.grade_letter : e.ug?.status === "S" || e.ug?.status === "US" ? e.ug.status : "");
   const mk = () => Object.fromEntries(d.entries.map((e) => [e.student_id, current(e)]));
   const [grades, setGrades] = useState<Record<string, string>>(mk);
+  const mkAtt = () => Object.fromEntries(d.entries.map((e) => [e.student_id, e.attendance_percent == null ? "" : String(e.attendance_percent)]));
+  const mkAbs = () => Object.fromEntries(d.entries.map((e) => [e.student_id, (e.absent_type ?? (e.is_absent ? "unauthorized" : "")) as Absent]));
+  const [att, setAtt] = useState<Record<string, string>>(mkAtt);
+  const [absent, setAbsent] = useState<Record<string, Absent>>(mkAbs);
   const [dirty, setDirty] = useState(false);
   const [syncedFor, setSyncedFor] = useState(d);
-  if (d !== syncedFor) { setSyncedFor(d); setGrades(mk()); setDirty(false); }
+  if (d !== syncedFor) { setSyncedFor(d); setGrades(mk()); setAtt(mkAtt()); setAbsent(mkAbs()); setDirty(false); }
   const editable = d.permissions.can_edit_data;
+  const touch = () => { setDirty(true); onDirty(true); };
+  const lowAtt = (sid: string) => att[sid] !== "" && att[sid] != null && Number(att[sid]) <= 60;
+  const outcome = (sid: string, g: string) => absent[sid] === "authorized" ? "AB" : absent[sid] === "unauthorized" ? "F" : att[sid] === "" || att[sid] == null ? "" : lowAtt(sid) ? "P" : g;
   const save = useMutation({
-    mutationFn: () => api.put(`/grading/sheets/${sheetId}/entries`, { entries: d.entries.map((e) => ({ student_id: e.student_id, su_grade: grades[e.student_id] || null })) }),
+    mutationFn: () => api.put(`/grading/sheets/${sheetId}/entries`, { entries: d.entries.map((e) => ({ student_id: e.student_id, attendance_percent: parseNum(att[e.student_id] ?? ""), is_absent: absent[e.student_id] !== "", absent_type: absent[e.student_id] || null,
+      su_grade: absent[e.student_id] !== "" || lowAtt(e.student_id) ? null : grades[e.student_id] || null })) }),
     onSuccess: () => { toast.success("Gradesheet saved."); setDirty(false); onDirty(false); onSaved(); },
     onError: (e) => toast.error(apiErrorMessage(e, "Could not save the gradesheet.")),
   });
   return (
     <div data-testid="ug-su-grid">
       <div className="flex items-center justify-between mb-3">
-        <p className="text-sm text-gray-700">Non-credit course — each student is graded <b>S</b> (Satisfactory) or <b>US</b> (Unsatisfactory). No marks, attendance or grade point; not counted in the GPA.</p>
+        <p className="text-sm text-gray-700">Non-credit course — enter the attendance, then <b>S</b> (Satisfactory) or <b>US</b> (Unsatisfactory). Attendance 60% or below is <b>P</b> (no S / US needed); an absent student has no S / US (unauthorised = F, authorised = AB). No marks or grade point; not counted in the GPA.</p>
         {editable && (
           <div className="flex items-center gap-3">
             {dirty && <span className="text-sm text-amber-700 font-semibold">Unsaved changes</span>}
@@ -165,21 +173,33 @@ export function UgSuGrid({ d, sheetId, onSaved, onDirty }: { d: GradesheetDetail
       </div>
       <div className="overflow-auto max-h-[70vh]">
         <table className="w-full text-sm border-collapse">
-          <thead className="bg-gray-50 sticky top-0 z-10"><tr>{["SL NO", "Roll No", "Name", "Grade (S / US)"].map((h) => <th key={h} className={cell}>{h}</th>)}</tr></thead>
+          <thead className="bg-gray-50 sticky top-0 z-10"><tr>{["SL NO", "Roll No", "Name", "Attendance %", "Absent", "Grade (S / US)", "Outcome"].map((h) => <th key={h} className={cell}>{h}</th>)}</tr></thead>
           <tbody>
             {d.entries.map((e, i) => {
               const g = editable ? grades[e.student_id] ?? "" : current(e);
+              const locked = absent[e.student_id] !== "" || lowAtt(e.student_id);
+              const out = editable ? outcome(e.student_id, g) : e.ug?.status && e.ug.status !== "pending" ? e.ug.status : "";
               return (
                 <tr key={e.id} className={i % 2 === 0 ? "bg-white" : "bg-gray-50/60"}>
                   <td className={cell}>{i + 1}</td><td className={`${cell} font-mono`}>{e.student_roll ?? "—"}</td><td className={`${cell} text-left`}>{e.student_name ?? "—"}</td>
+                  <td className={cell}>{editable
+                    ? <input type="number" min={0} max={100} step="0.01" value={att[e.student_id] ?? ""} aria-label={`Attendance % for ${e.student_name ?? "student"}`} onChange={(ev) => { setAtt((p) => ({ ...p, [e.student_id]: ev.target.value })); touch(); }}
+                        className="w-24 border border-gray-200 rounded-md px-2 py-1 focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
+                    : e.attendance_percent == null ? "—" : String(e.attendance_percent)}</td>
+                  <td className={cell}>{editable
+                    ? <select value={absent[e.student_id] ?? ""} aria-label={`Absence of ${e.student_name ?? "student"}`} onChange={(ev) => { setAbsent((p) => ({ ...p, [e.student_id]: ev.target.value as Absent })); touch(); }} className="border border-gray-200 rounded-md px-2 py-1">
+                        <option value="">Present</option><option value="authorized">Authorised (AB)</option><option value="unauthorized">Unauthorised (F)</option>
+                      </select>
+                    : e.absent_type === "authorized" ? "Authorised" : e.is_absent ? "Unauthorised" : "—"}</td>
                   <td className={cell}>
-                    {editable ? (
-                      <select value={g} onChange={(ev) => { setGrades((p) => ({ ...p, [e.student_id]: ev.target.value })); setDirty(true); onDirty(true); }} aria-label={`Grade for ${e.student_name ?? "student"}`}
+                    {editable && !locked ? (
+                      <select value={g} onChange={(ev) => { setGrades((p) => ({ ...p, [e.student_id]: ev.target.value })); touch(); }} aria-label={`Grade for ${e.student_name ?? "student"}`}
                         className="border border-gray-200 rounded-md px-2 py-1 focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]">
                         <option value="">Select…</option>{Object.entries(UG_SU_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
                       </select>
-                    ) : <span className={`font-bold ${g === "US" ? "text-red-600" : "text-[#0D6E6E]"}`}>{g ? UG_SU_LABEL[g] : "—"}</span>}
+                    ) : <span className="text-gray-400">{locked ? "not needed" : g ? UG_SU_LABEL[g] : "—"}</span>}
                   </td>
+                  <td className={cell}><span className={`font-bold ${out === "US" || out === "F" ? "text-red-600" : out === "P" ? "text-amber-700" : out === "AB" ? "text-blue-700" : "text-[#0D6E6E]"}`}>{out || "—"}</span></td>
                 </tr>
               );
             })}
