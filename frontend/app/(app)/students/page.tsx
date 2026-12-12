@@ -23,7 +23,7 @@ interface Student {
   student_roll: string | null; mobile: string | null; date_of_birth: string | null;
   gender: string | null; blood_group: string | null; father_name: string | null;
   address: string | null; admission_year: number | null;
-  program_id: string | null; program_name: string | null; program_code: string | null;
+  program_id: string | null; program_name: string | null; program_code: string | null; program_level: string | null;
   department_id: string | null; department_name: string | null;
   college_id: string | null; college_name: string | null;
   academic_year_id: string | null; academic_year: string | null;
@@ -256,6 +256,9 @@ export default function StudentsPage() {
     </select>
   );
 
+  // Advisory Committee applies to PG/PhD only (Program.level); hidden when every displayed student is UG. A student without a programme is not assumed UG.
+  const allUg = students.length > 0 && students.every((s) => s.program_level === "UG");
+
   return (
     <div className="p-6 w-full">
       <div className="mb-6">
@@ -326,7 +329,7 @@ export default function StudentsPage() {
         ) : (
           <table className="w-full text-sm">
             <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10">
-              <tr>{["SL No", "College", "Department", "Programme", "Roll No", "Name", "Gender", "Session", "Semester", "Advisory Committee", "Status", "Action"].map((h) => (
+              <tr>{["SL No", "College", "Department", "Programme", "Roll No", "Name", "Gender", "Session", "Semester", ...(allUg ? [] : ["Advisory Committee"]), "Status", "Action"].map((h) => (
                 <th key={h} className="text-left px-3 py-3 font-semibold text-gray-700 whitespace-nowrap">{h}</th>
               ))}</tr>
             </thead>
@@ -342,9 +345,11 @@ export default function StudentsPage() {
                   <td className="px-3 py-3 text-gray-700">{s.gender ?? "—"}</td>
                   <td className="px-3 py-3 text-gray-700">{s.session ?? "—"}</td>
                   <td className="px-3 py-3 text-gray-700">{s.latest_semester ?? "—"}</td>
-                  <td className="px-3 py-3">
-                    <button onClick={() => setOverview({ student: s, committeeOnly: true })} className="text-[#0D6E6E] font-semibold hover:underline whitespace-nowrap">View Committee</button>
-                  </td>
+                  {!allUg && <td className="px-3 py-3">
+                    {s.program_level === "UG" ? "—" : (
+                      <button onClick={() => setOverview({ student: s, committeeOnly: true })} className="text-[#0D6E6E] font-semibold hover:underline whitespace-nowrap">View Committee</button>
+                    )}
+                  </td>}
                   <td className="px-3 py-3"><span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${s.is_active ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-600"}`}>{s.withdrawn_at ? "Withdrawn" : s.is_active ? "Active" : "Inactive"}</span></td>
                   <td className="px-3 py-3 whitespace-nowrap">
                     <button onClick={() => setOverview({ student: s, committeeOnly: false })} className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#0D6E6E] text-[#0D6E6E] rounded-lg text-xs font-semibold hover:bg-[#E6F4F4]">

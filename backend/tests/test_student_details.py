@@ -64,6 +64,9 @@ async def _setup():
         d1, d2 = (await db.execute(select(Department).where(Department.code != "LPM").order_by(Department.code).limit(2))).scalars().all()
         mvsc = (await db.execute(select(Program).where(Program.code == "MVSc"))).scalar_one()      # Veterinary PG
         mfsc = (await db.execute(select(Program).where(Program.code == "MFSc"))).scalar_one()      # Fishery PG
+        ugp, phdp = Program(name=f"ZZTEST UG {_TAG}", code=f"ZU{_TAG}", level="UG"), Program(name=f"ZZTEST PhD {_TAG}", code=f"ZP{_TAG}", level="PhD")
+        db.add_all([ugp, phdp])    # synthetic: a fresh database may have no UG / PhD programme seeded
+        await db.commit()
     S["d1"], S["d2"], S["mvsc"], S["mfsc"] = d1.id, d2.id, mvsc.id, mfsc.id
     for key, role, dept in (("hod", UserRole.HOD, d1), ("fac", UserRole.FACULTY, d1), ("ic_fish", UserRole.INCHARGE_ACADEMIC_CELL_PG_FISHERY, None),
                             ("dpgs", UserRole.DPGS, None), ("reg", UserRole.REGISTRAR, None), ("sa", UserRole.SUPER_ADMIN, None)):
@@ -71,6 +74,9 @@ async def _setup():
     await _mk_user("vet1", UserRole.STUDENT, d1, roll=f"ZZSD-V1-{_TAG}", program=mvsc, year=2025)
     await _mk_user("vet2", UserRole.STUDENT, d2, roll=f"ZZSD-V2-{_TAG}", program=mvsc, year=2024)
     await _mk_user("fish", UserRole.STUDENT, d2, roll=f"ZZSD-F1-{_TAG}", program=mfsc, year=2025)
+    await _mk_user("ug", UserRole.STUDENT, None, roll=f"ZZSD-U1-{_TAG}", program=ugp, year=2025)
+    await _mk_user("phd", UserRole.STUDENT, d2, roll=f"ZZSD-P1-{_TAG}", program=phdp, year=2025)
+    await _mk_user("noprog", UserRole.STUDENT, d2, roll=f"ZZSD-N1-{_TAG}", year=2025)
     async with AsyncSessionLocal() as db:
         c = AdvisoryCommittee(student_id=U["vet1"], research_title="ZZTEST", status="dpgs_approved")
         db.add(c)
@@ -88,6 +94,7 @@ async def _teardown():
         await db.execute(delete(RefreshToken).where(RefreshToken.device_info == _DEVICE))
         await db.execute(delete(UserRoleAssignment).where(UserRoleAssignment.user_id.in_(uids)))
         await db.execute(delete(User).where(User.email.like(f"%{_TAG}@%")))
+        await db.execute(delete(Program).where(Program.code.in_([f"ZU{_TAG}", f"ZP{_TAG}"])))
         await db.commit()
 
 
@@ -99,7 +106,7 @@ async def _mine(who, **params) -> set:
 
 async def t_scope():
     for who in ("sa", "dpgs", "reg"):
-        assert await _mine(who) == {"V1", "V2", "F1"}, who
+        assert await _mine(who) == {"V1", "V2", "F1", "U1", "P1", "N1"}, who
     assert await _mine("hod") == {"V1"}, "HOD: own department only"
     assert await _mine("ic_fish") == {"F1"}, "Incharge PG Fishery: Fishery PG programmes only"
     assert await _mine("fac") == {"V1"}, "Faculty: only students on whose Advisory Committee they sit"
@@ -147,6 +154,19 @@ async def t_export_and_overview():
     assert o["session"] == "2025"
 
 
+async def t_program_level():
+    """Student rows and the overview carry Program.level (UG / PG / PhD; null without a programme) so the UI can hide PG/PhD-only
+    sections for UG. The overview still returns every workflow tile (Progress Report included); hiding is a UI decision."""
+    rows = {x["student_roll"].split("-")[1]: x for x in (await _call("GET", "/students", TOK["sa"], params={"q": "ZZSD-", "page_size": 100})).json()["items"]
+            if _TAG in (x["student_roll"] or "")}
+    assert {k: rows[k]["program_level"] for k in ("U1", "V1", "P1", "N1")} == {"U1": "UG", "V1": "PG", "P1": "PhD", "N1": None}, rows
+    for key, level in (("ug", "UG"), ("vet1", "PG"), ("phd", "PhD"), ("noprog", None)):
+        o = (await _call("GET", f"/students/{U[key]}/overview", TOK["sa"])).json()
+        assert o["program_level"] == level, (key, o["program_level"])
+        assert [w["module"] for w in o["workflows"]] == ["PPW", "Synopsis", "Thesis", "Progress Report"], key
+    assert "U1" not in await _mine("hod"), "an HOD's list still excludes UG rows"
+
+
 async def main():
     await _setup()
     try:
@@ -154,6 +174,7 @@ async def main():
             "SCOPE: SA/DPGS/Registrar all; HOD own department; Incharge programme scope; faculty/student 403; read-only": t_scope,
             "FILTERS: session, programme; HOD department fixed; role-scoped filter options": t_filters,
             "PERSONAL FIELDS: hidden from Registrar, shown to HOD; no ABC ID; flag only for SA": t_personal_fields,
+            "PROGRAM LEVEL: list rows and overview carry UG/PG/PhD, null without a programme": t_program_level,
             "EXPORT + OVERVIEW: scoped .xlsx with role columns; committee and workflow statuses": t_export_and_overview,
         }.items():
             try:

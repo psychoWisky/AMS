@@ -11,7 +11,7 @@ import { api } from "@/services/api";
 interface Overview {
   full_name: string; email: string; student_roll: string | null; gender: string | null; session: string | null;
   college_name: string | null; program_name: string | null; department_name: string | null; academic_year: string | null;
-  latest_semester: string | null; is_active: boolean;
+  latest_semester: string | null; is_active: boolean; program_level: string | null;
   mobile: string | null; date_of_birth: string | null; blood_group: string | null; father_name: string | null; address: string | null;
   committee: { status_label: string | null; research_title: string | null;
                members: { role: string; name: string | null; department: string | null; accepted: boolean | null }[] } | null;
@@ -46,7 +46,7 @@ function Committee({ c }: { c: Overview["committee"] }) {
   );
 }
 
-function WithdrawalBox({ studentId, data }: { studentId: string; data: Overview }) {
+function WithdrawalBox({ studentId, data, isUg }: { studentId: string; data: Overview; isUg: boolean }) {
   const qc = useQueryClient();
   const [reason, setReason] = useState("");
   const withdrawn = !!data.withdrawn_at;
@@ -61,7 +61,7 @@ function WithdrawalBox({ studentId, data }: { studentId: string; data: Overview 
     onError: (e: { response?: { data?: { detail?: unknown } } }) =>
       toast.error(typeof e.response?.data?.detail === "string" ? e.response.data.detail : "Could not update the student."),
   });
-  const ask = withdrawn ? "Restore this student?" : "Mark this student as withdrawn? Their sign-in is blocked, the Advisory Committee is released and all pending requests are frozen.";
+  const ask = withdrawn ? "Restore this student?" : `Mark this student as withdrawn? Their sign-in is blocked, ${isUg ? "" : "the Advisory Committee is released and "}all pending requests are frozen.`;
   return (
     <section className={`rounded-xl border p-4 space-y-2 ${withdrawn ? "border-amber-300 bg-amber-50" : "border-gray-200"}`}>
       {withdrawn && <p className="font-semibold text-amber-800">Withdrawn on {new Date(data.withdrawn_at as string).toLocaleDateString("en-IN")}: {data.withdrawal_reason}</p>}
@@ -97,6 +97,8 @@ export function StudentOverviewModal({ studentId, committeeOnly, onClose }: { st
     queryKey: ["ams-student-overview", studentId],
     queryFn: async () => (await api.get(`/students/${studentId}/overview`)).data,
   });
+  // Advisory Committee, PPW, Synopsis and Thesis are PG/PhD workflows: hidden for UG (Program.level). A null level is not assumed UG.
+  const isUg = data?.program_level === "UG";
   return (
     <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={onClose}>
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl p-6 max-h-[90vh] overflow-y-auto space-y-5" onClick={(e) => e.stopPropagation()}>
@@ -111,7 +113,7 @@ export function StudentOverviewModal({ studentId, committeeOnly, onClose }: { st
           : isError || !data ? <p className="text-red-600">Could not load the student.</p>
           : committeeOnly ? <Committee c={data.committee} /> : (
           <>
-            {(data.can_withdraw || data.withdrawn_at) && <WithdrawalBox studentId={studentId} data={data} />}
+            {(data.can_withdraw || data.withdrawn_at) && <WithdrawalBox studentId={studentId} data={data} isUg={isUg} />}
             <section className="grid grid-cols-2 md:grid-cols-3 gap-4">
               <Field label="Email" value={data.email} />
               <Field label="Gender" value={data.gender} />
@@ -129,14 +131,14 @@ export function StudentOverviewModal({ studentId, committeeOnly, onClose }: { st
               {data.father_name !== null && <Field label="Father's Name" value={data.father_name} />}
               {data.address !== null && <div className="col-span-2 md:col-span-3"><Field label="Address" value={data.address} /></div>}
             </section>
-            <section className="space-y-2">
+            {!isUg && <section className="space-y-2">
               <h4 className="font-bold text-gray-800">Advisory Committee</h4>
               <Committee c={data.committee} />
-            </section>
+            </section>}
             <section className="space-y-2">
               <h4 className="font-bold text-gray-800">Academic workflows</h4>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                {data.workflows.map((w) => (
+                {data.workflows.filter((w) => !isUg || w.module === "Progress Report").map((w) => (
                   <div key={w.module} className="rounded-xl border border-gray-200 px-3 py-2">
                     <p className="text-xs text-gray-500">{w.module}</p><p className="font-semibold text-gray-900">{w.status ?? "Not started"}</p>
                   </div>

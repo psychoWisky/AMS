@@ -188,6 +188,7 @@ def _student_dict(u: User, latest_semester: Optional[str] = None, college_names:
         "program_id": str(u.program_id) if u.program_id else None,
         "program_name": u.program.name if u.program else None,
         "program_code": u.program.code if u.program else None,
+        "program_level": u.program.level if u.program else None,   # UG / PG / PhD (Program.level) — lets the UI hide PG/PhD-only sections for UG
         "department_id": str(u.department_id) if u.department_id else None,
         "department_name": u.department.name if u.department else None,
         "college_id": str(u.college_id) if u.college_id else None,
