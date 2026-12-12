@@ -100,7 +100,7 @@ export default function ResultCompilationPage() {
     <div className="p-6 w-full">
       <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><ClipboardCheck size={24} className="text-[#0D6E6E]" />Result Compilation</h1>
+          <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><ClipboardCheck size={24} className="text-[#0D6E6E]" />PG Result Compilation</h1>
           <p className="text-gray-700 text-base mt-1">Compile student-wise semester results from finalized gradesheets, choose Pass or Pass with Backlogs, then publish</p>
         </div>
         <Link href="/grading" className="px-4 py-2.5 border border-[#0D6E6E] text-[#0D6E6E] rounded-xl font-semibold hover:bg-[#E6F4F4]">Gradesheet Approvals</Link>

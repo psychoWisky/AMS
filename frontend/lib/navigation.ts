@@ -85,9 +85,9 @@ export const NAV: NavItem[] = [
   // backend allows it read-only by id only). Result Compilation is the CoE's own page; Result
   // Tracking / Result Management are the student's own pages.
   { label: "Gradesheet",      icon: BarChart3,       href: "/grading",      roles: ["faculty","hod",...INCHARGE_ROLES,"dpgs","controller_of_examination"] },
-  { label: "Result Compilation", icon: ClipboardCheck, href: "/result-compilation", roles: ["controller_of_examination"] },
+  { label: "PG Result Compilation", icon: ClipboardCheck, href: "/result-compilation", roles: ["controller_of_examination"] },
   { label: "UG Professional Year", icon: GraduationCap, href: "/ug-students", roles: ["super_admin", ...UG_INCHARGE_ROLES] },
-  { label: "UG Results", icon: ClipboardCheck, href: "/ug-results", roles: ["controller_of_examination"] },
+  { label: "UG Result Compilation", icon: ClipboardCheck, href: "/ug-results", roles: ["controller_of_examination"] },
   // UG Moderation (mandatory before a UG professional-year result is published): committees are formed by the UG Incharge / Super Admin, members are
   // appointed by the UG Incharge / Super Admin, Professor 1 proposes, Professor 2 approves, the Dean (UG) gives final approval. A faculty member / HOD sees only the
   // committees they sit on (backend-filtered).

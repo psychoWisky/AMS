@@ -127,7 +127,7 @@ export default function UgResultsPage() {
   return (
     <div className="p-6 w-full">
       <div className="mb-6">
-        <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><ClipboardCheck size={24} className="text-[#0D6E6E]" />UG Results</h1>
+        <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2"><ClipboardCheck size={24} className="text-[#0D6E6E]" />UG Result Compilation</h1>
         <p className="text-gray-700 text-base mt-1">Compile and publish professional-year results from the latest approved gradesheet of each course. Theory ≥ 30/60 and the practical pass mark are each mandatory. The year GPA is calculated once every course is passed; anything still owed (P, F, AB) withholds it.</p>
       </div>
       <div className="mb-4 bg-indigo-50 border border-indigo-200 text-indigo-900 rounded-xl px-4 py-3 text-sm flex flex-wrap items-center gap-2" data-testid="ug-moderation-note">
