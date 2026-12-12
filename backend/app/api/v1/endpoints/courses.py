@@ -161,6 +161,8 @@ class OfferingIn(BaseModel):
     # bypassable by a client claiming any particular category.
     faculty_ids: List[UUID] = []
     leader_id: Optional[UUID] = None
+    # Faculty of OTHER departments may teach this offering when the HODs have agreed outside AMS (see `_assert_faculty_in_department`). Off = the department rule.
+    allow_other_departments: bool = False
     # Research Course Assignment Strategy task (this revision) — REQUIRED
     # when the selected Course is Research-category, forbidden (must be
     # omitted/None) otherwise. This schema has no DB access and cannot know
@@ -229,6 +231,7 @@ class OfferingUpdateIn(BaseModel):
     semester_id: Optional[UUID] = None
     faculty_ids: Optional[List[UUID]] = None
     leader_id: Optional[UUID] = None
+    allow_other_departments: bool = False
     max_enrollment: Optional[int] = None
     section: Optional[str] = None
     practical_group: Optional[str] = None
@@ -1305,7 +1308,8 @@ async def list_all_offerings(
     return items
 
 
-async def _assert_faculty_in_department(faculty_ids: list[UUID], department_id: Optional[UUID], db: AsyncSession) -> None:
+async def _assert_faculty_in_department(faculty_ids: list[UUID], department_id: Optional[UUID], db: AsyncSession, *,
+                                        allow_other_departments: bool = False, keep_ids=()) -> list[UUID]:
     """BUSINESS_LOGIC.md Section N (HOD Offer Course faculty selector) — backend-
     authoritative check that every selected faculty member is eligible to teach
     in the offering's department. Never trust the frontend's candidate list alone.
@@ -1315,26 +1319,80 @@ async def _assert_faculty_in_department(faculty_ids: list[UUID], department_id: 
     `User.department_id`, which cannot describe a person who is Faculty in
     several departments. Holding HOD (or any other role) in that department
     grants nothing here: a HOD must also hold an explicit FACULTY assignment
-    to be assignable, and a Faculty assignment in a different department does
-    not qualify. Applies to every caller, Super Admin included."""
+    to be assignable. Applies to every caller, Super Admin included.
+
+    OTHER-DEPARTMENT faculty (the HODs agreed outside AMS): only when the caller sets `allow_other_departments`, and then the person must still be an ACTIVE
+    user holding a FACULTY assignment in SOME department. Faculty already on the offering (`keep_ids`) stay valid without the flag, provided they are still
+    active faculty somewhere, so editing other fields never trips this. Returns the faculty NEWLY assigned from another department (for the notification)."""
     if not faculty_ids:
-        return
+        return []
     if department_id is None:
         raise HTTPException(403, "One or more selected faculty members do not hold a Faculty assignment in this department.")
-    result = await db.execute(
-        select(User.id).where(
-            User.id.in_(faculty_ids), User.is_active == True,
-            User.id.in_(
-                select(UserRoleAssignment.user_id).where(
-                    UserRoleAssignment.role == UserRole.FACULTY,
-                    UserRoleAssignment.department_id == department_id,
-                )
-            ),
-        )
-    )
-    valid_ids = {row[0] for row in result.all()}
-    if valid_ids != set(faculty_ids):
+    wanted = set(faculty_ids)
+
+    async def holders(dept) -> set:
+        q = select(User.id).where(User.id.in_(wanted), User.is_active == True,                                  # noqa: E712
+                                  User.id.in_(select(UserRoleAssignment.user_id).where(UserRoleAssignment.role == UserRole.FACULTY,
+                                                                                       *([UserRoleAssignment.department_id == dept] if dept else []))))
+        return {row[0] for row in (await db.execute(q)).all()}
+    in_dept = await holders(department_id)
+    others = wanted - in_dept
+    if not others:
+        return []
+    new_others = others - set(keep_ids)
+    if new_others and not allow_other_departments:
         raise HTTPException(403, "One or more selected faculty members do not hold a Faculty assignment in this department.")
+    if others - await holders(None):
+        raise HTTPException(403, "One or more selected faculty members are not active faculty members.")
+    return sorted(new_others, key=str)
+
+
+async def _notify_other_department_faculty(db: AsyncSession, actor: User, offering: CourseOffering, course: Optional[Course], faculty_ids: list[UUID]) -> None:
+    """Audit entry plus ONE short email per HOD of each assigned faculty member's own department(s) (queued in the caller's transaction, sent by the email worker).
+    Informational only: the HODs agreed outside AMS and nothing waits for a reply."""
+    from app.core.email import enqueue_email
+    if not faculty_ids:
+        return
+    ug_core.audit(db, actor, "offering.faculty.other_department", "course_offering", offering.id,
+                  {"faculty_ids": [str(f) for f in faculty_ids], "offering_department_id": str(offering.department_id)})
+    offering_dept = await db.get(Department, offering.department_id) if offering.department_id else None
+    what = f"{course.course_number} - {course.title}" if course else "a course"
+    for fid in faculty_ids:
+        faculty = await db.get(User, fid)
+        if faculty is None:
+            continue
+        homes = (await db.execute(
+            select(Department).join(UserRoleAssignment, UserRoleAssignment.department_id == Department.id)
+            .where(UserRoleAssignment.user_id == fid, UserRoleAssignment.role == UserRole.FACULTY, Department.id != offering.department_id)
+        )).scalars().all()
+        if not homes:
+            continue
+        hods = (await db.execute(
+            select(User).join(UserRoleAssignment, UserRoleAssignment.user_id == User.id)
+            .where(UserRoleAssignment.role == UserRole.HOD, UserRoleAssignment.department_id.in_([h.id for h in homes]), User.is_active == True)   # noqa: E712
+        )).scalars().all()
+        for email in sorted({h.email for h in hods if h.email}):
+            enqueue_email(db, email, "Faculty assigned to another department's course",
+                          f"{faculty.full_name} ({', '.join(h.name for h in homes)}) has been assigned to teach {what} in {offering_dept.name if offering_dept else 'another department'} "
+                          f"by {actor.full_name}. This is for your information; no action is needed in AMS.")
+
+
+@router.get("/offerings/faculty-candidates")
+async def offering_faculty_candidates(search: str = "", db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_MANAGE_ROLES))):
+    """Faculty of ANY department for the offering form's "include faculty from other departments" option. Name search only (2+ characters, 50 results) and only
+    the data the picker needs: id, name and the departments where the person holds a FACULTY assignment."""
+    from sqlalchemy import func
+    s = search.strip().replace("%", "").replace("_", "")
+    if len(s) < 2:
+        return []
+    name = func.concat_ws(" ", User.first_name, User.middle_name, User.last_name)
+    rows = (await db.execute(
+        select(User).where(User.is_active == True, name.ilike(f"%{s}%"),                                        # noqa: E712
+                           User.id.in_(select(UserRoleAssignment.user_id).where(UserRoleAssignment.role == UserRole.FACULTY)))
+        .options(selectinload(User.role_assignments).selectinload(UserRoleAssignment.department)).order_by(User.first_name).limit(50)
+    )).scalars().all()
+    return [{"id": str(u.id), "full_name": u.full_name,
+             "departments": sorted({a.department.name for a in u.role_assignments if a.role == UserRole.FACULTY and a.department})} for u in rows]
 
 
 def _validate_offering_faculty_shape(course: Course, faculty_ids: list[UUID], leader_id: Optional[UUID]) -> None:
@@ -1439,7 +1497,7 @@ async def create_offering(
     _validate_offering_faculty_shape(course, body.faculty_ids, body.leader_id)
     _validate_research_assignment_type(course, body.research_assignment_type, creating=True)
 
-    await _assert_faculty_in_department(body.faculty_ids, body.department_id, db)
+    other_dept = await _assert_faculty_in_department(body.faculty_ids, body.department_id, db, allow_other_departments=body.allow_other_departments)
 
     # Verification finding D fix: the offering-uniqueness constraint and the
     # faculty-assignment inserts are now guarded by SEPARATE try/except blocks,
@@ -1468,6 +1526,7 @@ async def create_offering(
             offering_id=offering.id, faculty_id=fid,
             role="primary" if fid == body.leader_id else "secondary",
         ))
+    await _notify_other_department_faculty(db, user, offering, course, other_dept)
     try:
         await db.commit()
     except IntegrityError:
@@ -1624,6 +1683,7 @@ async def update_offering(
     updates = body.model_dump(exclude_unset=True)
     faculty_ids = updates.pop("faculty_ids", None)
     leader_id = updates.pop("leader_id", None)
+    allow_other = bool(updates.pop("allow_other_departments", False))
     semester_id = updates.pop("semester_id", None)
 
     if semester_id is not None:
@@ -1644,8 +1704,10 @@ async def update_offering(
         # research-vs-non-research REQUIREMENT below is what only this
         # endpoint, which alone knows the real Course, can check).
         _validate_offering_faculty_shape(course, faculty_ids, leader_id)
-        await _assert_faculty_in_department(faculty_ids, o.department_id, db)
+        kept = (await db.execute(select(OfferingFaculty.faculty_id).where(OfferingFaculty.offering_id == o.id))).scalars().all()
+        other_dept = await _assert_faculty_in_department(faculty_ids, o.department_id, db, allow_other_departments=allow_other, keep_ids=kept)
         await _replace_offering_faculty(o, faculty_ids, leader_id, db)
+        await _notify_other_department_faculty(db, user, o, course, other_dept)
 
     for field, value in updates.items():
         setattr(o, field, value)
@@ -1659,7 +1721,7 @@ async def update_offering(
 
 @router.post("/offerings/{offering_id}/faculty")
 async def assign_faculty(
-    offering_id: UUID, faculty_id: UUID, role: str = "secondary",
+    offering_id: UUID, faculty_id: UUID, role: str = "secondary", allow_other_departments: bool = False,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_roles(*_MANAGE_ROLES)),
 ):
@@ -1673,16 +1735,16 @@ async def assign_faculty(
             "Research Course offerings do not use a pre-assigned instructor; the instructor is "
             "determined per student from their Major Advisor at registration time.",
         )
-    await _assert_faculty_in_department([faculty_id], o.department_id, db)
-
     count_result = await db.execute(select(OfferingFaculty).where(OfferingFaculty.offering_id == offering_id))
     current = count_result.scalars().all()
+    other_dept = await _assert_faculty_in_department([faculty_id], o.department_id, db, allow_other_departments=allow_other_departments, keep_ids=[fa.faculty_id for fa in current])
     if len(current) >= _MAX_OFFERING_FACULTY:
         raise HTTPException(400, f"An offering can have at most {_MAX_OFFERING_FACULTY} faculty.")
     if role == "primary" and any(fa.role == "primary" for fa in current):
         raise HTTPException(400, "This offering already has a Leader. Remove the existing Leader assignment before assigning a new one.")
 
     db.add(OfferingFaculty(offering_id=offering_id, faculty_id=faculty_id, role=role))
+    await _notify_other_department_faculty(db, user, o, course, other_dept)
     await db.commit(); return {"message": "Faculty assigned."}
 
 

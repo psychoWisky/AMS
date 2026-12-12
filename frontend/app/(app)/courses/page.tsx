@@ -34,7 +34,7 @@ interface OfferingInstructor { id: string; name: string; designation: string | n
 interface OfferingDetail extends Offering { faculty: OfferingInstructor[]; }
 interface Calendar { id: string; name: string; academic_year: string; }
 interface Semester { id: string; calendar_id: string; name: string; }
-interface FacultyUser { id: string; full_name: string; designation: string | null; }
+interface FacultyUser { id: string; full_name: string; designation: string | null; departments?: string[]; }
 interface DepartmentOpt { id: string; name: string; code: string; stream: string | null; }
 const CATEGORY_OPTIONS = Object.keys(COURSE_CATEGORY_LABELS);
 const CREDIT_TYPE_OPTIONS = Object.keys(CREDIT_TYPE_LABELS);
@@ -82,7 +82,9 @@ export default function CoursesPage() {
   const [ugYear, setUgYear] = useState("");
   const [facultySearch, setFacultySearch] = useState("");
   const [facultyOpen, setFacultyOpen] = useState(false);
-  const [selectedFaculty, setSelectedFaculty] = useState<{ id: string; name: string }[]>([]);
+  const [selectedFaculty, setSelectedFaculty] = useState<{ id: string; name: string; dept?: string }[]>([]);
+  // "Include faculty from other departments" (the HODs agreed outside AMS): shared by the Create and Edit offering modals like the rest of the faculty state.
+  const [otherDepts, setOtherDepts] = useState(false);
   const [leaderId, setLeaderId] = useState("");
   const [selectedOffering, setSelectedOffering] = useState<OfferingDetail | null>(null);
 
@@ -147,12 +149,25 @@ export default function CoursesPage() {
     enabled: showOfferingCreate && !!offeringDepartmentId,
   });
 
+  // Faculty of ANY department: server-side name search (2+ letters), only while the checkbox is ticked (it is cleared when the Create or Edit modal closes).
+  const otherSearch = facultySearch.trim();
+  const { data: otherFacultyAll = [] } = useQuery<{ id: string; full_name: string; departments: string[] }[]>({
+    queryKey: ["ams-faculty-other-departments", otherSearch],
+    queryFn: async () => (await api.get("/courses/offerings/faculty-candidates", { params: { search: otherSearch } })).data,
+    enabled: otherDepts && otherSearch.length >= 2,                      // the flag is reset whenever either modal closes
+  });
+  const otherFaculty: FacultyUser[] = useMemo(
+    () => otherFacultyAll.map((f) => ({ id: f.id, full_name: f.full_name, designation: null, departments: f.departments })),
+    [otherFacultyAll],
+  );
+
   const filteredFaculty = useMemo(() => {
     const q = facultySearch.trim().toLowerCase();
+    if (otherDepts) return otherFaculty.filter((f) => !selectedFaculty.some((s) => s.id === f.id));
     return facultyUsers
       .filter((f) => !selectedFaculty.some((s) => s.id === f.id))
       .filter((f) => !q || f.full_name.toLowerCase().includes(q));
-  }, [facultyUsers, facultySearch, selectedFaculty]);
+  }, [facultyUsers, facultySearch, selectedFaculty, otherDepts, otherFaculty]);
 
   // ── Course Management mutations ──────────────────────────────────────────
 
@@ -215,6 +230,7 @@ export default function CoursesPage() {
       section: offeringForm.section || null,
       faculty_ids: isResearchOffering ? [] : selectedFaculty.map((f) => f.id),
       leader_id: isResearchOffering ? null : leaderId,
+      allow_other_departments: otherDepts,
       research_assignment_type: isResearchOffering ? offeringForm.research_assignment_type : null,
     }),
     onSuccess: () => {
@@ -271,7 +287,7 @@ export default function CoursesPage() {
   }
   function closeOfferingEdit() {
     setEditOffering(null);
-    setSelectedFaculty([]); setLeaderId(""); setFacultySearch("");
+    setSelectedFaculty([]); setLeaderId(""); setFacultySearch(""); setOtherDepts(false);
   }
 
   const { data: editSemesters = [] } = useQuery<Semester[]>({
@@ -293,10 +309,11 @@ export default function CoursesPage() {
   });
   const filteredEditFaculty = useMemo(() => {
     const q = facultySearch.trim().toLowerCase();
+    if (otherDepts) return otherFaculty.filter((f) => !selectedFaculty.some((s) => s.id === f.id));
     return editFacultyUsers
       .filter((f) => !selectedFaculty.some((s) => s.id === f.id))
       .filter((f) => !q || f.full_name.toLowerCase().includes(q));
-  }, [editFacultyUsers, facultySearch, selectedFaculty]);
+  }, [editFacultyUsers, facultySearch, selectedFaculty, otherDepts, otherFaculty]);
 
   const isEditResearchOffering = !!editOffering?.is_research;
 
@@ -315,6 +332,7 @@ export default function CoursesPage() {
       research_assignment_type: isEditResearchOffering ? offeringEditForm.research_assignment_type : null,
       faculty_ids: isEditResearchOffering ? [] : selectedFaculty.map((f) => f.id),
       leader_id: isEditResearchOffering ? null : (leaderId || null),
+      allow_other_departments: otherDepts,
     }),
     onSuccess: () => {
       toast.success("Offering updated.");
@@ -326,6 +344,7 @@ export default function CoursesPage() {
 
   function closeOfferingModal() {
     setShowOfferingCreate(false);
+    setOtherDepts(false);
     setOfferingForm({ calendar_id: "", semester_id: "", course_id: "", section: "", max_enrollment: "60", department_id: "", research_assignment_type: "" });
     setUgProgramId(""); setUgYear("");
     setSelectedFaculty([]); setLeaderId(""); setFacultySearch("");
@@ -342,7 +361,7 @@ export default function CoursesPage() {
 
   function addFaculty(f: FacultyUser) {
     if (selectedFaculty.length >= MAX_OFFERING_FACULTY) { toast.error(`At most ${MAX_OFFERING_FACULTY} faculty may be assigned.`); return; }
-    setSelectedFaculty((s) => [...s, { id: f.id, name: f.full_name }]);
+    setSelectedFaculty((s) => [...s, { id: f.id, name: f.full_name, dept: f.departments?.join(", ") }]);
     if (!leaderId) setLeaderId(f.id);
     setFacultySearch("");
   }
@@ -776,7 +795,7 @@ export default function CoursesPage() {
                         <div key={f.id} className="flex items-center justify-between p-2 bg-gray-50 rounded-lg text-sm">
                           <label className="flex items-center gap-2 cursor-pointer">
                             <input type="radio" name="edit-leader" checked={leaderId === f.id} onChange={() => setLeaderId(f.id)} />
-                            <span className="font-medium">{f.name}</span>
+                            <span className="font-medium">{f.name}</span>{f.dept && <span className="text-xs text-gray-500">({f.dept})</span>}
                             {leaderId === f.id && <span className="flex items-center gap-1 text-xs font-semibold text-amber-700"><Crown size={11} /> Leader</span>}
                           </label>
                           <button type="button" onClick={() => removeFaculty(f.id)} className="text-gray-400 hover:text-red-600"><X size={14} /></button>
@@ -784,22 +803,26 @@ export default function CoursesPage() {
                       ))}
                     </div>
                   )}
+                  <label className="flex items-start gap-2 text-sm text-gray-700 mb-2">
+                    <input type="checkbox" className="mt-0.5" checked={otherDepts} onChange={(e) => { setOtherDepts(e.target.checked); setFacultySearch(""); }} />
+                    <span>Include faculty from other departments <span className="block text-xs text-gray-500">Use this when the HODs have agreed. Their own HODs are informed by email.</span></span>
+                  </label>
                   {selectedFaculty.length < MAX_OFFERING_FACULTY && (
                     <div className="relative">
                       <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
                       <input value={facultySearch} onChange={(e) => setFacultySearch(e.target.value)}
                         onFocus={() => setFacultyOpen(true)}
                         onBlur={() => setTimeout(() => setFacultyOpen(false), 150)}
-                        placeholder="Click to browse or search faculty…"
+                        placeholder={otherDepts ? "Type at least 2 letters to search faculty of all departments…" : "Click to browse or search faculty…"}
                         className="w-full pl-8 pr-3 py-2 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
                       {facultyOpen && (
                         <div className="mt-1 border border-gray-200 rounded-xl max-h-48 overflow-y-auto absolute z-10 bg-white w-full shadow-lg">
                           {filteredEditFaculty.length === 0 ? (
-                            <p className="text-sm text-gray-500 p-2">{editFacultyUsers.length === 0 ? "No faculty found in this department." : "No matching faculty."}</p>
+                            <p className="text-sm text-gray-500 p-2">{otherDepts ? (otherSearch.length < 2 ? "Type at least 2 letters of the name." : "No matching faculty.") : editFacultyUsers.length === 0 ? "No faculty found in this department." : "No matching faculty."}</p>
                           ) : filteredEditFaculty.slice(0, 20).map((f) => (
                             <button key={f.id} type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => { addFaculty(f); setFacultyOpen(false); }}
                               className="w-full flex items-center justify-between text-left px-3 py-2 text-sm hover:bg-[#E6F4F4]">
-                              <span>{f.full_name}{f.designation ? ` — ${f.designation}` : ""}</span>
+                              <span>{f.full_name}{f.departments?.length ? ` — ${f.departments.join(", ")}` : f.designation ? ` — ${f.designation}` : ""}</span>
                               <UserPlus size={13} className="text-[#0D6E6E]" />
                             </button>
                           ))}
@@ -952,7 +975,7 @@ export default function CoursesPage() {
                       <div key={f.id} className="flex items-center justify-between p-2 bg-gray-50 rounded-lg text-sm">
                         <label className="flex items-center gap-2 cursor-pointer">
                           <input type="radio" name="leader" checked={leaderId === f.id} onChange={() => setLeaderId(f.id)} />
-                          <span className="font-medium">{f.name}</span>
+                          <span className="font-medium">{f.name}</span>{f.dept && <span className="text-xs text-gray-500">({f.dept})</span>}
                           {leaderId === f.id && <span className="flex items-center gap-1 text-xs font-semibold text-amber-700"><Crown size={11} /> Leader</span>}
                         </label>
                         <button type="button" onClick={() => removeFaculty(f.id)} className="text-gray-400 hover:text-red-600"><X size={14} /></button>
@@ -960,6 +983,10 @@ export default function CoursesPage() {
                     ))}
                   </div>
                 )}
+                <label className="flex items-start gap-2 text-sm text-gray-700 mb-2">
+                  <input type="checkbox" className="mt-0.5" checked={otherDepts} onChange={(e) => { setOtherDepts(e.target.checked); setFacultySearch(""); }} />
+                  <span>Include faculty from other departments <span className="block text-xs text-gray-500">Use this when the HODs have agreed. Their own HODs are informed by email.</span></span>
+                </label>
                 {selectedFaculty.length < MAX_OFFERING_FACULTY && (
                   <div className="relative">
                     <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
@@ -969,16 +996,16 @@ export default function CoursesPage() {
                     <input value={facultySearch} onChange={(e) => setFacultySearch(e.target.value)}
                       onFocus={() => setFacultyOpen(true)}
                       onBlur={() => setTimeout(() => setFacultyOpen(false), 150)}
-                      placeholder="Click to browse or search faculty…"
+                      placeholder={otherDepts ? "Type at least 2 letters to search faculty of all departments…" : "Click to browse or search faculty…"}
                       className="w-full pl-8 pr-3 py-2 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
                     {facultyOpen && (
                       <div className="mt-1 border border-gray-200 rounded-xl max-h-48 overflow-y-auto absolute z-10 bg-white w-full shadow-lg">
                         {filteredFaculty.length === 0 ? (
-                          <p className="text-sm text-gray-500 p-2">{!offeringDepartmentId ? "Select a department first." : facultyUsers.length === 0 ? "No faculty found in this department." : "No matching faculty."}</p>
+                          <p className="text-sm text-gray-500 p-2">{otherDepts ? (otherSearch.length < 2 ? "Type at least 2 letters of the name." : "No matching faculty.") : !offeringDepartmentId ? "Select a department first." : facultyUsers.length === 0 ? "No faculty found in this department." : "No matching faculty."}</p>
                         ) : filteredFaculty.slice(0, 20).map((f) => (
                           <button key={f.id} type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => { addFaculty(f); setFacultyOpen(false); }}
                             className="w-full flex items-center justify-between text-left px-3 py-2 text-sm hover:bg-[#E6F4F4]">
-                            <span>{f.full_name}{f.designation ? ` — ${f.designation}` : ""}</span>
+                            <span>{f.full_name}{f.departments?.length ? ` — ${f.departments.join(", ")}` : f.designation ? ` — ${f.designation}` : ""}</span>
                             <UserPlus size={13} className="text-[#0D6E6E]" />
                           </button>
                         ))}
