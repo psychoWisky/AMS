@@ -144,7 +144,6 @@ export default function UgResultsPage() {
         <button disabled={!picked.size || compile.isPending} onClick={() => compile.mutate()} className="px-4 py-2.5 bg-[#0D6E6E] text-white font-semibold rounded-xl disabled:opacity-50">Compile selected</button>
         <button disabled={!canPublish || publish.isPending} onClick={() => publish.mutate()} className="px-4 py-2.5 border border-[#0D6E6E] text-[#0D6E6E] font-semibold rounded-xl disabled:opacity-50">Publish selected</button>
       </div>
-      {g && <BatchReviewPanel batch={{ calendarId: g.calendar_id, programId: g.program_id, professionalYear: g.professional_year }} actions />}
       {publishErrors.length > 0 && (
         <div className="mb-4 bg-red-50 border border-red-200 text-red-800 rounded-xl px-4 py-3 text-sm" role="alert" data-testid="ug-publish-errors">
           <div className="flex justify-between items-start gap-2">
@@ -170,6 +169,7 @@ export default function UgResultsPage() {
                   <tr key={s.student_id} className={errors[s.student_id] ? "bg-red-50" : i % 2 === 0 ? "bg-white" : "bg-gray-50/50"}>
                     <td className="px-4 py-3"><input type="checkbox" checked={picked.has(s.student_id)} onChange={() => toggle(s.student_id)} aria-label={`Select ${s.name}`} /></td>
                     <td className="px-4 py-3">{s.name}{errors[s.student_id] && <span className="block text-xs text-red-600">{errors[s.student_id]}</span>}</td>
+                    <td className="px-4 py-3">{s.roll_no ?? "—"}</td>
                     <td className="px-4 py-3">{s.courses_finalized} / {s.courses_total}{count(s.pending_courses) > 0 && <span className="block text-xs text-amber-700">{count(s.pending_courses)} pending</span>}</td>
                     <td className="px-4 py-3">{s.ready ? "Yes" : "No"}</td>
                     <td className="px-4 py-3">{s.ready ? `${count(s.failed_courses)} / ${s.p_courses ?? 0} / ${s.ab_courses ?? 0}` : "—"}{s.ready && s.preview_outcome && !s.result && <span className="block text-xs text-gray-600">would be: {outcomeLabel(s.preview_outcome)}</span>}</td>
@@ -183,6 +183,7 @@ export default function UgResultsPage() {
             </table>
           )}
       </div>
+      {g && <div className="mt-4"><BatchReviewPanel batch={{ calendarId: g.calendar_id, programId: g.program_id, professionalYear: g.professional_year }} actions /></div>}
       {openId && <DetailModal id={openId} onClose={() => setOpenId(null)} />}
       {showRepeats && <UgRepeatReportModal onClose={() => setShowRepeats(false)} />}
     </div>
