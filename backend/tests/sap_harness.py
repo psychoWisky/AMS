@@ -148,7 +148,7 @@ from app.core.security import hash_password  # noqa: E402
 from app.db.base import AsyncSessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.academic import AcademicCalendar, Semester  # noqa: E402
-from app.models.user import College, CollegeProgram, Program, User, UserRole, UserRoleAssignment  # noqa: E402
+from app.models.user import DEAN_ROLES, College, CollegeProgram, Program, User, UserRole, UserRoleAssignment  # noqa: E402
 
 assert settings.DATABASE_URL == os.environ["DATABASE_URL"], "the application is not using the dedicated test database"
 assert settings.ENVIRONMENT in ("development", "test"), f"SAP tests refuse to run with ENVIRONMENT={settings.ENVIRONMENT!r}"
@@ -224,7 +224,12 @@ async def mk_user(key: str, role=UserRole.STUDENT, *, program_id=None, college_i
                  student_roll=f"ZZ{TAG}{key}"[:30] if role == UserRole.STUDENT else None)
         db.add(u)
         await db.flush()
-        db.add(UserRoleAssignment(user_id=u.id, role=role, department_id=None))
+        college = None
+        if role in DEAN_ROLES:      # a Dean role needs its college (migration 0088)
+            college = College(name=f"ZZTEST Dean College {key}", code=f"ZZTCD{uuid.uuid4().hex[:10]}")
+            db.add(college)
+            await db.flush()
+        db.add(UserRoleAssignment(user_id=u.id, role=role, department_id=None, college_id=college.id if college else None))
         await db.commit()
         U[key] = u.id
         return u.id

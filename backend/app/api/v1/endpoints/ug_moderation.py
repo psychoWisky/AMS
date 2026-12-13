@@ -28,7 +28,7 @@ from app.models.academic import AcademicCalendar
 from app.models.course import Course, CourseOffering
 from app.models.grading import GradeSheet
 from app.models.ug import (IN_FLIGHT, YEAR_LABELS, UgBatchReview, UgModerationCommittee, UgModerationMember, UgModerationProposal, UgYearResult)
-from app.models.user import Program, User, UserRole, UserRoleAssignment
+from app.models.user import DEAN_ROLES, CollegeProgram, Program, User, UserRole, UserRoleAssignment
 
 router = APIRouter(prefix="/ug/moderation", tags=["UG Moderation"])
 
@@ -54,7 +54,7 @@ async def _program(db: AsyncSession, program_id: UUID) -> Program:
 
 
 def _staff_in_scope(user: User, program: Program) -> bool:
-    if user.active_role in (UserRole.SUPER_ADMIN, _COE, UserRole.DEAN):
+    if user.active_role in (UserRole.SUPER_ADMIN, _COE, *DEAN_ROLES):
         return True
     return user.active_role in _UG_INCHARGE and incharge_can_access_program(incharge_scopes_held(user), program)
 
@@ -103,9 +103,19 @@ async def _batch_counts(db: AsyncSession, c) -> dict:
             "frozen": moderated_at is not None and any(at >= moderated_at for _, at in pubs)}
 
 
-async def _dean(db: AsyncSession) -> Optional[User]:
-    return (await db.execute(select(User).join(UserRoleAssignment, UserRoleAssignment.user_id == User.id)
-                             .where(UserRoleAssignment.role == UserRole.DEAN, User.is_active == True))).scalars().first()   # noqa: E712
+async def _deans(db: AsyncSession, program_id: UUID) -> list[User]:
+    """The Deans (Dean Veterinary / Dean Fishery / Associate Dean) whose college offers the programme (`ams_college_programs`). Until moderation is split per college, any of them may approve."""
+    return list((await db.execute(select(User).join(UserRoleAssignment, UserRoleAssignment.user_id == User.id)
+                                  .join(CollegeProgram, CollegeProgram.college_id == UserRoleAssignment.college_id)
+                                  .where(UserRoleAssignment.role.in_(DEAN_ROLES), CollegeProgram.program_id == program_id, User.is_active == True)   # noqa: E712
+                                  .order_by(UserRoleAssignment.assigned_at))).scalars().unique().all())
+
+
+async def _dean_covers(db: AsyncSession, user: User, program_id: UUID) -> bool:
+    """The signed-in Dean's college offers the programme."""
+    a = getattr(user, "active_role_assignment", None)
+    return bool(user.active_role in DEAN_ROLES and a is not None and a.college_id and (await db.execute(
+        select(CollegeProgram.id).where(CollegeProgram.college_id == a.college_id, CollegeProgram.program_id == program_id))).first())
 
 
 def _notify_many(db, ids, title, message, cid) -> None:
@@ -139,7 +149,7 @@ async def list_committees(calendar_id: Optional[UUID] = None, program_id: Option
         q = q.where(UgModerationCommittee.professional_year == professional_year)
     if user.active_role in _MEMBER_ROLES:
         q = q.where(UgModerationCommittee.id.in_(select(UgModerationMember.committee_id).where(UgModerationMember.faculty_id == user.id, UgModerationMember.removed_at.is_(None))))
-    elif user.active_role not in (*_SETUP_ROLES, UserRole.DEAN):
+    elif user.active_role not in (*_SETUP_ROLES, *DEAN_ROLES):
         raise HTTPException(403, "Insufficient permissions.")
     out = []
     for c, p, cal in (await db.execute(q)).all():
@@ -206,9 +216,10 @@ async def create_committee(body: CommitteeIn, db: AsyncSession = Depends(get_db)
                                                                                   CourseOffering.professional_year == body.professional_year))).scalar_one()
     if not has:
         raise HTTPException(400, "This batch has no UG course offerings.")
-    dean = await _dean(db)
-    if not dean:
-        raise HTTPException(409, "No Dean (UG) is assigned. Assign the Dean role before forming a moderation committee.")
+    deans = await _deans(db, body.program_id)
+    if not deans:
+        raise HTTPException(409, "No Dean is assigned to a college that offers this programme. Assign a Dean (with the college) before forming a moderation committee.")
+    dean = deans[0]
     c = UgModerationCommittee(calendar_id=body.calendar_id, program_id=body.program_id, professional_year=body.professional_year, dean_id=dean.id,
                               grace_limit=Decimal(str(settings.UG_MODERATION_GRACE_LIMIT)), created_by=user.id)
     db.add(c)
@@ -231,9 +242,9 @@ async def eligible_faculty(q: Optional[str] = None, db: AsyncSession = Depends(g
     if q and q.strip():
         like = f"%{q.strip()}%"
         stmt = stmt.where((User.first_name.ilike(like)) | (User.last_name.ilike(like)) | (User.email.ilike(like)))
-    dean = await _dean(db)
+    dean_ids = set((await db.execute(select(UserRoleAssignment.user_id).where(UserRoleAssignment.role.in_(DEAN_ROLES)))).scalars().all())
     return [{"id": str(u.id), "name": u.full_name, "email": u.email, "designation": u.designation, "department": u.department.name if u.department else None}
-            for u in (await db.execute(stmt)).scalars().all() if not dean or u.id != dean.id]
+            for u in (await db.execute(stmt)).scalars().all() if u.id not in dean_ids]
 
 
 class MemberIn(BaseModel):
@@ -341,7 +352,7 @@ async def committee_detail(committee_id: UUID, db: AsyncSession = Depends(get_db
         "offerings": offerings, "my_seat": seat,
         "can_propose": bool(seat == 1 and complete and not in_flight and counts["compiled"] and not counts["frozen"]),
         "can_review": bool(seat == 2 and in_flight and in_flight.status == "pending_review" and in_flight.proposed_by != user.id),
-        "can_dean": bool(user.active_role == UserRole.DEAN and in_flight and in_flight.status == "pending_dean" and not counts["frozen"]),
+        "can_dean": bool(await _dean_covers(db, user, c.program_id) and in_flight and in_flight.status == "pending_dean" and not counts["frozen"]),
         "can_manage_members": bool(user.active_role in (UserRole.SUPER_ADMIN, *_UG_INCHARGE) and not counts["frozen"]),
     }
 
@@ -490,8 +501,7 @@ async def review(proposal_id: UUID, body: DecisionIn, db: AsyncSession = Depends
     p.status, p.reviewed_by, p.reviewed_at, p.review_remark = ("pending_dean" if body.approve else "rejected"), user.id, _now(), remark
     ug.audit(db, user, "ug.moderation.review_" + ("approve" if body.approve else "reject"), "ug_moderation_proposal", p.id, {"committee_id": str(c.id), "remark": remark})
     if body.approve:
-        dean = await _dean(db)
-        _notify_many(db, [dean.id if dean else None], "Moderation awaiting Dean approval", "A UG moderation proposal awaits your final approval.", c.id)
+        _notify_many(db, [d.id for d in await _deans(db, c.program_id)], "Moderation awaiting Dean approval", "A UG moderation proposal awaits your final approval.", c.id)
     else:
         _notify_many(db, [p.proposed_by], "Moderation proposal rejected", "Professor 2 rejected the moderation proposal.", c.id)
     await db.commit()
@@ -499,12 +509,14 @@ async def review(proposal_id: UUID, body: DecisionIn, db: AsyncSession = Depends
 
 
 @router.post("/proposals/{proposal_id}/dean")
-async def dean_decision(proposal_id: UUID, body: DecisionIn, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(UserRole.DEAN))):
+async def dean_decision(proposal_id: UUID, body: DecisionIn, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*DEAN_ROLES))):
     """The Dean's final approval: the proposal becomes the batch's moderation (an earlier approved one is SUPERSEDED), the committee is `moderated` and the batch returns
     to the CoE to recompile and publish. A rejection returns it to the professors."""
     p, c = await _load_proposal(db, proposal_id, user)
     if p.status != "pending_dean":
         raise HTTPException(409, "This proposal is not awaiting the Dean.")
+    if not await _dean_covers(db, user, c.program_id):
+        raise HTTPException(403, "Only the Dean of a college that offers this programme can approve.")
     remark = (body.remark or "").strip() or None
     if not body.approve:
         if not remark:

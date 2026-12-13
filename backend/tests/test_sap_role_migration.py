@@ -38,7 +38,7 @@ ORIGINAL_LABELS = [
     'INCHARGE_ACADEMIC_CELL_PG_FISHERY', 'INCHARGE_ACADEMIC_CELL_UG_FISHERY', 'REGISTRAR', 'HOD', 'FACULTY', 'STUDENT',
     'EXTERNAL_EXAMINER', 'LIBRARIAN', 'CONTROLLER_OF_EXAMINATION',
 ]
-UG_LABELS = ['DEAN', 'VCC_DIRECTOR']       # 0083_ug_roles: appended after SAP_FINANCE, single-holder
+UG_LABELS = ['VCC_DIRECTOR', 'DEAN_VETERINARY', 'DEAN_FISHERY', 'ASSOCIATE_DEAN']       # 0083 / 0088: appended after SAP_FINANCE, single-holder
 HEAD_LABELS = ORIGINAL_LABELS + ["SAP_ADMIN", "SAP_FINANCE"] + UG_LABELS
 
 # Captured from the live database BEFORE the migration was applied (Checkpoint B pre-state snapshot).
@@ -53,6 +53,7 @@ EXPECTED_OTHER_INDEXES = {
     "ix_user_role_assignments_user_id": "CREATE INDEX ix_user_role_assignments_user_id ON public.ams_user_role_assignments USING btree (user_id)",
     "uq_user_role_assignment": "CREATE UNIQUE INDEX uq_user_role_assignment ON public.ams_user_role_assignments USING btree (user_id, role, department_id)",
     "uq_user_role_assignment_global": "CREATE UNIQUE INDEX uq_user_role_assignment_global ON public.ams_user_role_assignments USING btree (user_id, role) WHERE (department_id IS NULL)",
+    "uq_role_assignment_dean_college": "CREATE UNIQUE INDEX uq_role_assignment_dean_college ON public.ams_user_role_assignments USING btree (college_id) WHERE (college_id IS NOT NULL)",   # 0088
 }
 
 
@@ -166,7 +167,7 @@ async def t_enum_is_used_by_exactly_the_two_role_columns():
 async def t_single_holder_index_is_the_pre_migration_capture_plus_sap_finance_and_excludes_sap_admin():
     async with AsyncSessionLocal() as s:
         d = (await s.execute(text("SELECT indexdef FROM pg_indexes WHERE indexname='uq_user_role_assignment_single_holder'"))).scalar_one()
-    assert d == EXPECTED_SINGLE_HOLDER_DEF.replace("'CONTROLLER_OF_EXAMINATION'::ams_user_role]))", "'CONTROLLER_OF_EXAMINATION'::ams_user_role, 'SAP_FINANCE'::ams_user_role, 'DEAN'::ams_user_role, 'VCC_DIRECTOR'::ams_user_role]))"), d
+    assert d == EXPECTED_SINGLE_HOLDER_DEF.replace("'CONTROLLER_OF_EXAMINATION'::ams_user_role]))", "'CONTROLLER_OF_EXAMINATION'::ams_user_role, 'SAP_FINANCE'::ams_user_role, 'VCC_DIRECTOR'::ams_user_role, 'DEAN_VETERINARY'::ams_user_role, 'DEAN_FISHERY'::ams_user_role, 'ASSOCIATE_DEAN'::ams_user_role]))"), d
     assert "SAP_ADMIN" not in d, "SAP_ADMIN stays multi-holder"
     assert "'SAP_FINANCE'::ams_user_role" in d, "SAP_FINANCE is single-holder"
 
@@ -187,7 +188,7 @@ async def t_role_master_rows_exist_once_and_the_14_others_remain():
     assert tuple(by["SAP_ADMIN"][1:]) == ("SAP Administrator", True, True), by["SAP_ADMIN"]
     for code in ORIGINAL_LABELS:
         assert code in by, f"master row {code} must remain"
-    assert len(rows) == 18 and all(c in by for c in UG_LABELS), len(rows)      # + DEAN, VCC_DIRECTOR (0083)
+    assert len(rows) == 20 and all(c in by for c in UG_LABELS), len(rows)      # + VCC_DIRECTOR (0083), the three Deans (0088)
 
 
 async def t_refresh_scope_column_and_check_constraint():

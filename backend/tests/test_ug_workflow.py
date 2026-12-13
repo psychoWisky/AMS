@@ -27,7 +27,7 @@ REAL_NOW = flow.now
 
 # ── world ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-async def mk(key, role, dept=None, program=None):
+async def mk(key, role, dept=None, program=None, college=None):
     async with H.AsyncSessionLocal() as db:
         u = User(email=H.email(key), first_name="ZZTEST", last_name=f"UG{key}", role=role, is_active=True, is_verified=True, hashed_password=H._PWH, mobile="9876543210",
                  department_id=dept, program_id=program, student_roll=f"ZZ{H.TAG}{key}"[:30] if role == UserRole.STUDENT else None,
@@ -35,7 +35,7 @@ async def mk(key, role, dept=None, program=None):
                  father_name="ZZTEST Father" if role == UserRole.STUDENT else None, address="ZZTEST Address" if role == UserRole.STUDENT else None)
         db.add(u)
         await db.flush()
-        db.add(UserRoleAssignment(user_id=u.id, role=role, department_id=dept if role in (UserRole.HOD, UserRole.FACULTY) else None))
+        db.add(UserRoleAssignment(user_id=u.id, role=role, department_id=dept if role in (UserRole.HOD, UserRole.FACULTY) else None, college_id=college))
         await db.commit()
     W["u"][key] = u.id
     W["tok"][key] = await _token(u.id)
@@ -54,11 +54,25 @@ async def waiting(who, stage) -> int:
     return sum(1 for i in (await api("GET", "/requests/summary", who)).json()["action"] if i["module"] == "ug_batch_review" and stage in (i["current_stage"] or ""))
 
 
+async def dean_of(program):
+    """The Dean (Dean Veterinary) of a college that offers `program`: created once, linked to every programme asked for."""
+    from app.models.user import College, CollegeProgram
+    async with H.AsyncSessionLocal() as db:
+        if "dean" not in W["u"]:
+            col = College(name=f"ZZTEST Dean College {H.TAG}", code=f"ZZTCD{H.TAG}"[:20])
+            db.add(col)
+            await db.commit()
+            W["dean_college"] = col.id
+            await mk("dean", UserRole.DEAN_VETERINARY, college=col.id)
+        if not (await db.execute(select(CollegeProgram.id).where(CollegeProgram.college_id == W["dean_college"], CollegeProgram.program_id == program))).first():
+            db.add(CollegeProgram(college_id=W["dean_college"], program_id=program))
+            await db.commit()
+
+
 async def moderate(cal, program, year, *, grace=None, p1="fac2", p2="fac3"):
     """MANDATORY moderation of a batch before publication: committee (UG Dean + two faculty chosen by the UG Incharge), Professor 1 proposes (zero grace with a remark
     by default, or `grace` = (offering_id, component, marks)), Professor 2 approves, the Dean approves. Returns the committee id."""
-    if "dean" not in W["u"]:
-        await mk("dean", UserRole.DEAN)
+    await dean_of(program)
     batch = {"calendar_id": str(cal), "program_id": str(program), "professional_year": year}
     for step, who, extra in (("forward", "coe", {}), ("decide", "incv", {"decision": "moderation"})):      # the Incharge Academic Cell (UG) sends the compiled batch to moderation
         r = await api("POST", f"/ug/batch-review/{step}", who, json={**batch, **extra})
@@ -122,7 +136,7 @@ async def t_a_world():
 # ── schema ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 async def t_schema_is_at_head_and_existing_gradesheets_stay_standard():
-    assert await H.scalar("select version_num from alembic_version") == H.alembic_head() == "0087_ug_batch_review"
+    assert await H.scalar("select version_num from alembic_version") == H.alembic_head() == "0088_dean_roles"
     for t in ("ams_ug_year_assignments", "ams_ug_entry_outcomes", "ams_ug_year_results", "ams_ug_year_result_courses"):
         assert await H.scalar("select to_regclass(:n) is not null", n=t), t
     assert (await H.scalar("select column_default from information_schema.columns where table_name='ams_grade_sheets' and column_name='scheme'")).startswith("'standard'")

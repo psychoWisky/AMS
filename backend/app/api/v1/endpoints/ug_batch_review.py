@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.endpoints.ug_moderation import _COE, _UG_INCHARGE, _active_members, _dean, _program, _staff_in_scope
+from app.api.v1.endpoints.ug_moderation import _COE, _UG_INCHARGE, _active_members, _deans, _program, _staff_in_scope
 from app.core import ug
 from app.core.dependencies import get_current_user, require_roles
 from app.db.base import get_db
@@ -296,8 +296,7 @@ async def decide(body: DecideIn, db: AsyncSession = Depends(get_db), user: User 
     if body.decision == "moderation":
         _audit(db, user, "ug.batch.send_to_moderation", review, remark)
         committee = await _committee(db, body.calendar_id, body.program_id, body.professional_year)
-        dean = await _dean(db)
-        who = [dean.id if dean else None] + ([m.faculty_id for m in (await _active_members(db, committee.id)).values()] if committee else [])
+        who = [d.id for d in await _deans(db, program.id)] + ([m.faculty_id for m in (await _active_members(db, committee.id)).values()] if committee else [])
         _notify(db, who, "UG batch sent to moderation", f"{program.name} - {label} was sent to the Moderation Committee.", review.id)
         _notify(db, await _coe_ids(db), "UG batch sent to moderation", f"{program.name} - {label}: the Incharge sent the batch to moderation; publishing waits for the Dean's approval.", review.id)
     else:

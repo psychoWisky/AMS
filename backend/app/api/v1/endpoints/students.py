@@ -48,7 +48,7 @@ from app.models.enrollment import CourseRegistration, StudentEnrollment
 from app.models.orientation import OrientationCandidate
 from app.models.audit import AuditLog
 from app.core.roll_number import canonical_roll_error, find_numeric_equivalent, register_manual_roll
-from app.models.user import College, CollegeProgram, Department, Program, User, UserRole
+from app.models.user import DEAN_ROLES, College, CollegeProgram, Department, Program, User, UserRole
 from app.core.profile_fields import blank_to_none, is_blank
 
 router = APIRouter(prefix="/students", tags=["Students"])
@@ -58,10 +58,10 @@ _MANAGE_ROLES = (UserRole.SUPER_ADMIN,)
 # VC / DPGS / Registrar / Controller of Examinations: all students; Incharge Academic Cell: their programme scope;
 # HOD: their own department. Faculty: students on whose Advisory Committee they sit, until the student is withdrawn.
 _GLOBAL_LIST_ROLES = (UserRole.SUPER_ADMIN, UserRole.VICE_CHANCELLOR, UserRole.DPGS, UserRole.REGISTRAR, UserRole.CONTROLLER_OF_EXAMINATION)
-_LIST_ROLES = (*_GLOBAL_LIST_ROLES, *INCHARGE_SCOPE_ROLES, UserRole.HOD, UserRole.FACULTY)
+_LIST_ROLES = (*_GLOBAL_LIST_ROLES, *INCHARGE_SCOPE_ROLES, *DEAN_ROLES, UserRole.HOD, UserRole.FACULTY)
 _WITHDRAW_ROLES = (*INCHARGE_SCOPE_ROLES, UserRole.HOD)
 # Personal fields (mobile, DOB, address, father's name, blood group) — AU.4. ABC ID is never shown to anyone but the student.
-_PERSONAL_ROLES = (UserRole.SUPER_ADMIN, UserRole.VICE_CHANCELLOR, UserRole.DPGS, *INCHARGE_SCOPE_ROLES, UserRole.HOD)
+_PERSONAL_ROLES = (UserRole.SUPER_ADMIN, UserRole.VICE_CHANCELLOR, UserRole.DPGS, *INCHARGE_SCOPE_ROLES, *DEAN_ROLES, UserRole.HOD)
 _PERSONAL_FIELDS = ("mobile", "date_of_birth", "blood_group", "father_name", "address")
 
 
@@ -72,6 +72,9 @@ async def _scope_conditions(user: User, db: AsyncSession) -> list:
         return []
     if user.active_role in INCHARGE_SCOPE_ROLES:
         return [User.program_id.in_(select(Program.id).where(incharge_scope_clause(incharge_scopes_held(user))))]
+    if user.active_role in DEAN_ROLES:      # a Dean sees the students of their own college (the college chosen when the role was granted)
+        a = getattr(user, "active_role_assignment", None)
+        return [User.college_id == a.college_id] if a is not None and a.college_id else [false()]
     if user.active_role == UserRole.HOD and user.active_department_id:
         # UG students belong to a college, not a department: an HOD sees them in the separate UG section (GET /ug/department/students, students enrolled in
         # the department's UG offerings), so a legacy UG row that still carries a department is never listed here as well. PG/PhD unchanged.
@@ -334,6 +337,8 @@ async def filter_options(db: AsyncSession = Depends(get_db), user: User = Depend
     colleges = select(College).order_by(College.name)
     if user.active_role in INCHARGE_SCOPE_ROLES:
         colleges = colleges.where(College.id.in_(select(CollegeProgram.college_id).where(CollegeProgram.program_id.in_([p.id for p in program_rows]))))
+    if user.active_role in DEAN_ROLES:
+        colleges = colleges.where(College.id == getattr(user.active_role_assignment, "college_id", None))
     departments = select(Department).order_by(Department.name)
     if user.active_role == UserRole.HOD:
         departments = departments.where(Department.id == user.active_department_id)

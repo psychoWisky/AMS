@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Request, UploadFi
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import select, func, update
+from sqlalchemy import or_, select, func, update
 from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, EmailStr, field_validator, model_validator
 import openpyxl
@@ -27,7 +27,7 @@ from app.core.config import settings
 from app.core.login_otp import start_challenge, consume_challenge
 from app.core.email import enqueue_email
 from app.core.bulk_upload import bulk_cell_to_str, parse_bulk_upload_file
-from app.models.user import User, UserRole, RefreshToken, UserRoleAssignment, Designation, Department, DepartmentCollege, College
+from app.models.user import DEAN_ROLES, User, UserRole, RefreshToken, UserRoleAssignment, Designation, Department, DepartmentCollege, College
 from sqlalchemy import inspect as sa_inspect
 from app.models.audit import AuditLog
 from app.core.roll_number import canonical_roll_error, find_numeric_equivalent, register_manual_roll
@@ -66,7 +66,7 @@ _FACULTY_TITLES = ("Dr.", "Mr", "Mrs", "Miss")
 # current holder like the other two single-holder roles do.
 _SINGLE_HOLDER_ROLES = (
     *INCHARGE_SCOPE_ROLES, UserRole.DPGS, UserRole.VICE_CHANCELLOR, UserRole.REGISTRAR,
-    UserRole.CONTROLLER_OF_EXAMINATION, UserRole.SAP_FINANCE, UserRole.DEAN, UserRole.VCC_DIRECTOR,
+    UserRole.CONTROLLER_OF_EXAMINATION, UserRole.SAP_FINANCE, *DEAN_ROLES, UserRole.VCC_DIRECTOR,
 )
 _ROLE_DISPLAY_NAMES = {
     UserRole.INCHARGE_ACADEMIC_CELL_PG_VETERINARY: "Incharge Academic Cell (PG – Veterinary)",
@@ -79,7 +79,9 @@ _ROLE_DISPLAY_NAMES = {
     UserRole.CONTROLLER_OF_EXAMINATION: "Controller of Examination",
     UserRole.SAP_ADMIN: "SAP Administrator",
     UserRole.SAP_FINANCE: "Finance & Accounts",
-    UserRole.DEAN: "Dean (UG)",
+    UserRole.DEAN_VETERINARY: "Dean Veterinary",
+    UserRole.DEAN_FISHERY: "Dean Fishery",
+    UserRole.ASSOCIATE_DEAN: "Associate Dean",
     UserRole.VCC_DIRECTOR: "Director, Veterinary Clinical Complex",
 }
 
@@ -750,6 +752,7 @@ async def create_user(
     db.add(UserRoleAssignment(
         user_id=user.id, role=user.role,
         department_id=body.department_id if user.role in (UserRole.HOD, UserRole.FACULTY) else None,
+        college_id=await _dean_college(user.role, body.college_id, db),
         assigned_by=admin.id,
     ))
     if body.student_roll:
@@ -956,7 +959,8 @@ async def update_user(
                                f"{holder.full_name if holder else 'another user'}"
                                f"{f' ({holder.email})' if holder else ''}. Remove that assignment first.",
                     )
-            db.add(UserRoleAssignment(user_id=target.id, role=body.role, department_id=assignment_department_id, assigned_by=admin.id))
+            db.add(UserRoleAssignment(user_id=target.id, role=body.role, department_id=assignment_department_id,
+                                      college_id=await _dean_college(body.role, body.college_id if body.college_id is not None else target.college_id, db), assigned_by=admin.id))
 
     try:
         await db.commit()
@@ -1032,7 +1036,7 @@ async def list_users(
     # (Incharge Academic Cell scope-split task, this revision) — they gain
     # NO user-management capability from this alone either way
     # (create/update/role-assignment endpoints remain SUPER_ADMIN-only).
-    user: User = Depends(require_roles(UserRole.SUPER_ADMIN, UserRole.HOD, *INCHARGE_SCOPE_ROLES, UserRole.DPGS, UserRole.VICE_CHANCELLOR)),
+    user: User = Depends(require_roles(UserRole.SUPER_ADMIN, UserRole.HOD, *INCHARGE_SCOPE_ROLES, UserRole.DPGS, UserRole.VICE_CHANCELLOR, *DEAN_ROLES)),
     # External Examiner Selection task — VC gains this SAME read-only, unrestricted-scope access
     # (its own VC dashboard's faculty listing), never any user-management capability.
 ):
@@ -1057,6 +1061,12 @@ async def list_users(
     # their ACTIVE assignment, regardless of any client-supplied department_id.
     # Other roles keep their unrestricted behavior (optional department filter).
     scope_department_id = department_id
+    dean_college = None
+    if user.active_role in DEAN_ROLES:      # a Dean sees the faculty of their own college only (read-only)
+        dean_college = getattr(user.active_role_assignment, "college_id", None)
+        if not dean_college:
+            return []
+        role_enum = UserRole.FACULTY
     is_hod = user.active_role == UserRole.HOD
     if is_hod:
         if not user.active_department_id:
@@ -1080,6 +1090,8 @@ async def list_users(
         q = q.where(User.is_active == True)  # noqa: E712
     if college_id:
         q = q.where(User.college_id == college_id)
+    if dean_college:
+        q = q.where(or_(User.college_id == dean_college, User.department_id.in_(select(DepartmentCollege.department_id).where(DepartmentCollege.college_id == dean_college))))
     condition = _role_holder_condition(role_enum, scope_department_id)
     if condition is not None:
         q = q.where(condition)
@@ -1150,6 +1162,23 @@ class SwitchRoleRequest(BaseModel):
 class RoleAssignmentRequest(BaseModel):
     role: UserRole
     department_id: Optional[UUID] = None
+    college_id: Optional[UUID] = None       # required for the three Dean roles, forbidden for every other role
+
+
+async def _dean_college(role: UserRole, college_id, db: AsyncSession) -> Optional[UUID]:
+    """The college of an assignment: required (and must exist) for a Dean role, never given to any other role."""
+    if role in DEAN_ROLES:
+        if college_id is None:
+            raise HTTPException(status_code=400, detail=f"{_ROLE_DISPLAY_NAMES[role]} requires a college.")
+        if not await db.get(College, college_id):
+            raise HTTPException(status_code=400, detail="The specified college does not exist.")
+        taken = (await db.execute(select(UserRoleAssignment).where(UserRoleAssignment.college_id == college_id))).scalars().first()
+        if taken:
+            raise HTTPException(status_code=409, detail="That college already has a Dean. Remove that assignment first.")
+        return college_id
+    if college_id is not None:
+        raise HTTPException(status_code=400, detail=f"{_ROLE_DISPLAY_NAMES.get(role, role.value)} cannot be given a college.")
+    return None
 
 
 class ReplaceRoleRequest(BaseModel):
@@ -1185,7 +1214,9 @@ def _assignment_dict(a: UserRoleAssignment) -> dict:
         "id": str(a.id), "role": a.role.value,
         "department_id": str(a.department_id) if a.department_id else None,
         "department_name": dept.name if dept else None,
-        "college_name": department_college_name(dept),
+        # a Dean role carries its own college; every other role shows its department's college
+        "college_id": str(a.college_id) if getattr(a, "college_id", None) else None,
+        "college_name": a.college.name if getattr(a, "college", None) else department_college_name(dept),
     }
 
 
@@ -1327,7 +1358,7 @@ async def add_user_role(
                        f"{f' ({holder.email})' if holder else ''}. Remove that assignment first before assigning it to someone else.",
             )
 
-    db.add(UserRoleAssignment(user_id=user_id, role=body.role, department_id=body.department_id, assigned_by=admin.id))
+    db.add(UserRoleAssignment(user_id=user_id, role=body.role, department_id=body.department_id, college_id=await _dean_college(body.role, body.college_id, db), assigned_by=admin.id))
     try:
         await db.commit()
     except IntegrityError as exc:

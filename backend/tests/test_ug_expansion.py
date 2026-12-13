@@ -133,7 +133,7 @@ async def t_gradesheets_moderation_is_mandatory_and_grace_flow():
     # committee: the Dean must exist; members are chosen by the UG Incharge; the same person cannot hold both seats
     body = {"calendar_id": str(CAL[1]), "program_id": str(W["pa"]), "professional_year": 1}
     assert (await api("POST", "/ug/moderation/committees", "incv", json=body)).status_code == 409                # no Dean yet
-    await T.mk("dean", UserRole.DEAN)
+    await T.dean_of(W["pa"])
     assert (await api("POST", "/ug/moderation/committees", "hod1", json=body)).status_code == 403
     assert (await api("POST", "/ug/moderation/committees", "incf", json=body)).status_code == 404                # Fishery Incharge: out of scope
     r = await api("POST", "/ug/moderation/committees", "incv", json=body)
@@ -316,12 +316,15 @@ async def t_internship_eligibility_us_repeat_and_unresolved():
 
 async def t_college_based_ug_students_and_hod_visibility():
     async with H.AsyncSessionLocal() as db:
-        col = College(name=f"ZZTEST College {H.TAG}", code=f"ZZTC{H.TAG}"[:20])
-        db.add(col)
-        await db.flush()
-        db.add(CollegeProgram(college_id=col.id, program_id=W["pa"]))
-        await db.commit()
-        W["col"] = col.id
+        if W.get("dean_college"):         # the Dean's college already offers the programme: the programme has exactly this one college
+            W["col"] = W["dean_college"]
+        else:
+            col = College(name=f"ZZTEST College {H.TAG}", code=f"ZZTC{H.TAG}"[:20])
+            db.add(col)
+            await db.flush()
+            db.add(CollegeProgram(college_id=col.id, program_id=W["pa"]))
+            await db.commit()
+            W["col"] = col.id
     await T.mk("cu", UserRole.STUDENT, None, W["pa"])                                                            # a UG student with NO department
     await H.sql("update ams_users set college_id = :c where id = :u", c=W["col"], u=W["u"]["cu"])
     assert (await api("PUT", f"/ug/students/{uid('cu')}/professional-year", "adm", json={"professional_year": 1})).status_code == 200

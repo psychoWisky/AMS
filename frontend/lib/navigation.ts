@@ -7,7 +7,7 @@ import {
 // `incharge_academic_cell` role string used throughout this file's `roles`
 // arrays is replaced by this shared 4-item list (see lib/utils.ts).
 import { INCHARGE_ROLES } from "./utils";
-import { UG_INCHARGE_ROLES } from "./ug";
+import { DEAN_ROLES, UG_INCHARGE_ROLES } from "./ug";
 
 export const DASHBOARD_ROUTE = "/dashboard";
 
@@ -55,6 +55,8 @@ export const NAV: NavItem[] = [
   // this page is instructor-assigned "my courses" and does not apply to HOD.
   { label: "Teacher Courses", icon: BookOpen,        href: "/teacher-courses", roles: ["super_admin","faculty"] },
   { label: "Faculties",       icon: UserCog,         href: "/faculties",    roles: ["hod"] },
+  // Read-only list of the faculty of the Dean's own college.
+  { label: "College Faculty", icon: UserCog,         href: "/college-faculty", roles: [...DEAN_ROLES] },
   // "student" deliberately excluded here — Course Registration is now the
   // single student-facing course selection/enrollment workflow; this page
   // remains staff-only "Enrollment Management" (review/approve per-offering
@@ -89,9 +91,9 @@ export const NAV: NavItem[] = [
   { label: "UG Professional Year", icon: GraduationCap, href: "/ug-students", roles: ["super_admin", ...UG_INCHARGE_ROLES] },
   { label: "UG Result Compilation", icon: ClipboardCheck, href: "/ug-results", roles: ["controller_of_examination"] },
   // UG Moderation (mandatory before a UG professional-year result is published): committees are formed by the UG Incharge / Super Admin, members are
-  // appointed by the UG Incharge / Super Admin, Professor 1 proposes, Professor 2 approves, the Dean (UG) gives final approval. A faculty member / HOD sees only the
+  // appointed by the UG Incharge / Super Admin, Professor 1 proposes, Professor 2 approves, the Dean gives final approval. A faculty member / HOD sees only the
   // committees they sit on (backend-filtered).
-  { label: "UG Moderation", icon: Scale, href: "/ug-moderation", roles: ["super_admin", "controller_of_examination", "dean", ...UG_INCHARGE_ROLES, "faculty", "hod"] },
+  { label: "UG Moderation", icon: Scale, href: "/ug-moderation", roles: ["super_admin", "controller_of_examination", ...DEAN_ROLES, ...UG_INCHARGE_ROLES, "faculty", "hod"] },
   // UG Internship: the CoE forwards eligible students to the Director, Veterinary Clinical Complex, who records S / US; the CoE compiles and publishes the final result.
   { label: "UG Internship", icon: Stethoscope, href: "/ug-internship", roles: ["super_admin", "controller_of_examination", "vcc_director"] },
   { label: "Student Results", icon: GraduationCap, href: "/student-results", roles: ["faculty","hod",...INCHARGE_ROLES,"dpgs","controller_of_examination"] },
@@ -173,7 +175,7 @@ export const NAV: NavItem[] = [
   // All Student Details (BUSINESS_LOGIC.md AU): Super Admin edits; VC/DPGS/Registrar/CoE read all; Incharge reads
   // their programme scope; HOD their department (the backend scopes every request). Faculty see their students only
   // through the Advisory Committee section. Distinct from "/student-management", a student's OWN profile page.
-  { label: "Student Profile", icon: GraduationCap,   href: "/students",     roles: ["super_admin","vice_chancellor","dpgs","registrar","controller_of_examination",...INCHARGE_ROLES,"hod","faculty"] },
+  { label: "Student Profile", icon: GraduationCap,   href: "/students",     roles: ["super_admin","vice_chancellor","dpgs","registrar","controller_of_examination",...INCHARGE_ROLES,...DEAN_ROLES,"hod","faculty"] },
   { label: "Administration",  icon: ShieldCheck,     href: "/admin",        roles: ["super_admin"] },
   { label: "Notifications",   icon: Bell,            href: "/notifications",roles: [] },
 ];

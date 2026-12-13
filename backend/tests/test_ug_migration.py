@@ -172,11 +172,11 @@ async def labels() -> list:
 async def t_0083_to_0086_schema_and_protected_downgrades():
     """UG expansion 0083-0086 at head; the downgrade is refused - as one transaction, nothing changed - while UG S / US data (0086) or a Dean / VCC Director holder (0083)
     exists; without them it is clean and the upgrade restores everything."""
-    assert await rev() == H.alembic_head() == "0087_ug_batch_review"
+    assert await rev() == H.alembic_head() == "0088_dean_roles"
     for t in EXPANSION_TABLES:
         assert await has(t), t
     assert await has_col("ams_courses", "is_ncc") and await has_col("ams_ug_year_result_courses", "ncc") and await has_col("ams_ug_year_result_courses", "grace_theory")
-    assert (await labels())[-2:] == ["DEAN", "VCC_DIRECTOR"]
+    assert (await labels())[-4:] == ["VCC_DIRECTOR", "DEAN_VETERINARY", "DEAN_FISHERY", "ASSOCIATE_DEAN"]
     entry_id = await H.scalar("select entry_id from ams_ug_entry_outcomes limit 1")
     assert entry_id, "needs the UG outcome row left by the 0080 test"
     old = await H.scalar("select status from ams_ug_entry_outcomes where entry_id = :e", e=entry_id)
@@ -188,14 +188,17 @@ async def t_0083_to_0086_schema_and_protected_downgrades():
     assert await rev() == H.alembic_head() and await has("ams_ug_internship_batches"), "a refused downgrade changes nothing"
     await H.sql("update ams_ug_entry_outcomes set status = :s where entry_id = :e", s=old, e=entry_id)
     dean = await H.mk_user("mg_ug_dean")
-    await H.sql("insert into ams_user_role_assignments (id, user_id, role, assigned_at) values (gen_random_uuid(), :u, 'DEAN', now())", u=dean)
+    col = str(__import__("uuid").uuid4())
+    await H.sql("insert into ams_colleges (id, name, code, is_active, created_at) values (:i, 'ZZTEST Mig College', :c, true, now())", i=col, c=f"ZZTCM{H.TAG}"[:20])
+    await H.sql("insert into ams_user_role_assignments (id, user_id, role, college_id, assigned_at) values (gen_random_uuid(), :u, 'DEAN_VETERINARY', :c, now())", u=dean, c=col)
     await H.engine.dispose()
     r = alembic("downgrade", R82)
     text = r.stdout + r.stderr
-    assert r.returncode != 0 and "Refusing to downgrade" in text and "DEAN" in text, text[-600:]
+    assert r.returncode != 0 and "Refusing to downgrade" in text and "Dean role" in text, text[-600:]
     await H.engine.dispose()
-    assert await rev() == H.alembic_head() and all([await has(t) for t in EXPANSION_TABLES]) and "DEAN" in await labels(), "0084-0086 were rolled back with the refused 0083"
+    assert await rev() == H.alembic_head() and all([await has(t) for t in EXPANSION_TABLES]) and "DEAN_VETERINARY" in await labels(), "0084-0088 were rolled back with the refused 0088"
     await H.sql("delete from ams_user_role_assignments where user_id = :u", u=dean)
+    await H.sql("delete from ams_colleges where id = :c", c=col)
     await H.engine.dispose()
     r = alembic("downgrade", R82)
     assert r.returncode == 0, (r.stdout + r.stderr)[-800:]
@@ -204,7 +207,7 @@ async def t_0083_to_0086_schema_and_protected_downgrades():
     r = alembic("upgrade", "head")
     assert r.returncode == 0, (r.stdout + r.stderr)[-800:]
     await H.engine.dispose()
-    assert await rev() == H.alembic_head() and all([await has(t) for t in EXPANSION_TABLES]) and (await labels())[-2:] == ["DEAN", "VCC_DIRECTOR"]
+    assert await rev() == H.alembic_head() and all([await has(t) for t in EXPANSION_TABLES]) and (await labels())[-4:] == ["VCC_DIRECTOR", "DEAN_VETERINARY", "DEAN_FISHERY", "ASSOCIATE_DEAN"]
 
 
 TESTS = [

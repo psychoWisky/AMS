@@ -144,8 +144,15 @@ class UserRole(str, Enum):
     # portal and sees payment/refund information and the Finance request workflows only; never an AMS role, never an admission manager.
     SAP_FINANCE            = "sap_finance"
     # UG expansion (migration 0083_ug_roles): both GLOBAL, departmentless, SINGLE-HOLDER AMS roles.
-    DEAN                   = "dean"            # the one UG Dean: chairs every UG moderation committee and gives the final moderation approval
+    # Three college Deans (migration 0088_dean_roles; replaces the single DEAN): each is SINGLE-HOLDER and tied to ONE college through `UserRoleAssignment.college_id`
+    # (chosen by the Super Admin). They see their college's students and faculty; their only action is the UG moderation approval.
+    DEAN_VETERINARY        = "dean_veterinary"
+    DEAN_FISHERY           = "dean_fishery"
+    ASSOCIATE_DEAN         = "associate_dean"
     VCC_DIRECTOR           = "vcc_director"    # Director, Veterinary Clinical Complex: records the internship S / US of a forwarded batch
+
+
+DEAN_ROLES = (UserRole.DEAN_VETERINARY, UserRole.DEAN_FISHERY, UserRole.ASSOCIATE_DEAN)   # each tied to ONE college through UserRoleAssignment.college_id
 
 
 class Department(Base):
@@ -532,6 +539,7 @@ class UserRoleAssignment(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="CASCADE"), index=True)
     role: Mapped[UserRole] = mapped_column(SAEnum(UserRole, name="ams_user_role"), nullable=False)
     department_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_departments.id"), nullable=True)
+    college_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_colleges.id"), nullable=True)   # only the three Dean roles (migration 0088)
     assigned_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="SET NULL"))
     assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
@@ -550,6 +558,7 @@ class UserRoleAssignment(Base):
 
     user: Mapped["User"] = relationship("User", back_populates="role_assignments", foreign_keys=[user_id])
     department: Mapped["Department | None"] = relationship("Department", foreign_keys=[department_id])
+    college: Mapped["College | None"] = relationship("College", foreign_keys=[college_id])
 
 
 from app.models.academic import AcademicCalendar  # noqa: E402,F401

@@ -15,7 +15,7 @@ import { ChangePasswordModal } from "@/components/ui/change-password-modal";
 // "HOD — Agriculture (College of …)"; department-less (global) assignments show just the role name.
 export function assignmentLabel(a: { role: string; department_name: string | null; college_name?: string | null }): string {
   const roleLabel = ROLES[a.role as keyof typeof ROLES] ?? a.role;
-  if (!a.department_name) return roleLabel;
+  if (!a.department_name) return a.college_name ? `${roleLabel} — ${a.college_name}` : roleLabel;     // a Dean role carries its own college
   return `${roleLabel} — ${a.department_name}${a.college_name ? ` (${a.college_name})` : ""}`;
 }
 

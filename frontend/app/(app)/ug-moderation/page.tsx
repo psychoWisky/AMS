@@ -9,7 +9,7 @@ import { UG_INCHARGE_ROLES, UG_YEAR_LABELS } from "@/lib/ug";
 import { BatchInbox, BatchReviewPanel } from "@/components/ui/ug-batch-review";
 
 // UG Moderation Committee - MANDATORY before a UG professional-year result is published. One committee per batch (academic year x UG programme x professional year):
-// the Dean (UG) chairs it; the Incharge Academic Cell (UG) / Super Admin appoints Professor 1 (proposes) and Professor 2 (approves). Once the CoE has compiled the batch,
+// the Dean chairs it; the Incharge Academic Cell (UG) / Super Admin appoints Professor 1 (proposes) and Professor 2 (approves). Once the CoE has compiled the batch,
 // Professor 1 proposes grace for ONE course and ONE component (Theory = converted /60 or Practical = converted /40, never both; up to the batch grace limit, 2 decimals),
 // or moderation with zero grace (remark required). Professor 2 approves, then the Dean gives final approval; the CoE then recompiles and publishes. Original marks are never
 // changed. Every permission shown here comes from the backend's can_* flags; each endpoint authorises independently.
@@ -90,7 +90,7 @@ function CreateCommittee({ onCreated }: { onCreated: (id: string) => void }) {
           {create.isPending ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />} Form committee
         </button>
       </div>
-      <p className="text-xs text-gray-500 mt-2">The Dean (UG) chairs every committee. Professors 1 and 2 are appointed by the Incharge Academic Cell (UG) or the Super Admin.</p>
+      <p className="text-xs text-gray-500 mt-2">The Dean chairs every committee. Professors 1 and 2 are appointed by the Incharge Academic Cell (UG) or the Super Admin.</p>
     </div>
   );
 }

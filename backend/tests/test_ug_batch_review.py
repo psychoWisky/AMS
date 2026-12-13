@@ -36,8 +36,7 @@ async def t_world():
     out = await A.compile_(("b1", "b2"), S["cal"], 1)
     S["res"] = [c["result_id"] for c in out["compiled"]]
     S["body"] = {"calendar_id": str(S["cal"]), "program_id": str(W["pa"]), "professional_year": 1}
-    if "dean" not in W["u"]:
-        await T.mk("dean", UserRole.DEAN)
+    await T.dean_of(W["pa"])
 
 
 async def t_reading_the_batch_and_the_first_gate():

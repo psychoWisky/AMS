@@ -35,7 +35,7 @@ from app.core.security import create_access_token
 from app.db.base import AsyncSessionLocal
 from app.main import app
 from app.models.audit import AuditLog
-from app.models.user import Department, RefreshToken, User, UserRole, UserRoleAssignment
+from app.models.user import DEAN_ROLES, College, Department, RefreshToken, User, UserRole, UserRoleAssignment
 
 _TAG = uuid.uuid4().hex[:6]
 _PFX = "zztest_sapex_"
@@ -94,7 +94,12 @@ async def _mk(key: str, role: UserRole, dept=None, *extra: tuple[UserRole, objec
         await db.flush()
         pairs = [(role, dept), *extra]
         for r, d in pairs:
-            db.add(UserRoleAssignment(user_id=u.id, role=r, department_id=d.id if d is not None and r in (HOD, FAC) else None))
+            college = None
+            if r in DEAN_ROLES:      # a Dean role needs its college (migration 0088)
+                college = College(name=f"ZZTEST Dean College {key}", code=f"ZZTCD{uuid.uuid4().hex[:10]}")
+                db.add(college)
+                await db.flush()
+            db.add(UserRoleAssignment(user_id=u.id, role=r, department_id=d.id if d is not None and r in (HOD, FAC) else None, college_id=college.id if college else None))
         await db.commit()
         U[key] = u.id
     return U[key]
@@ -603,7 +608,7 @@ _SINGLE_HOLDER = {
     UserRole.VICE_CHANCELLOR, UserRole.DPGS, UserRole.REGISTRAR, UserRole.CONTROLLER_OF_EXAMINATION,
     UserRole.INCHARGE_ACADEMIC_CELL_PG_VETERINARY, UserRole.INCHARGE_ACADEMIC_CELL_UG_VETERINARY,
     UserRole.INCHARGE_ACADEMIC_CELL_PG_FISHERY, UserRole.INCHARGE_ACADEMIC_CELL_UG_FISHERY,
-    UserRole.DEAN, UserRole.VCC_DIRECTOR,      # UG expansion (0083): single-holder like the CoE
+    UserRole.DEAN_VETERINARY, UserRole.DEAN_FISHERY, UserRole.ASSOCIATE_DEAN, UserRole.VCC_DIRECTOR,      # UG expansion (0083 / 0088): single-holder like the CoE
 }
 # Every role except SUPER_ADMIN (the only legitimate caller) and SAP_ADMIN itself.
 _NON_SA_ROLES = [r for r in UserRole if r not in (UserRole.SUPER_ADMIN, UserRole.SAP_ADMIN, UserRole.SAP_FINANCE)]      # SAP_FINANCE (Phase 4) has its own suite: tests/test_sap_phase4_finance.py

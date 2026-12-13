@@ -248,7 +248,7 @@ async def _ug_batch_review(db):
     proposes, Professor 2 approves, the Dean approves); the CoE to publish (after "return without moderation" or the Dean's approval) or to answer a recall request. Teachers / HODs
     have nothing to act on, so they follow it on the gradesheet's batch panel, not in "Needs your action"."""
     from app.api.v1.endpoints.ug_batch_review import _coe_ids, _incharge_ids
-    from app.api.v1.endpoints.ug_moderation import _active_members, _dean
+    from app.api.v1.endpoints.ug_moderation import _active_members, _deans
     from app.models.academic import AcademicCalendar
     from app.models.ug import IN_FLIGHT, YEAR_LABELS, UgBatchReview, UgModerationCommittee, UgModerationProposal, UgYearResult
     from app.models.user import Program
@@ -277,8 +277,7 @@ async def _ug_batch_review(db):
             if c is None or len(members) < 2:
                 label, holders = "Incharge Academic Cell (UG) to form the moderation committee", set(await _incharge_ids(db, program))
             elif flight is not None and flight.status == "pending_dean":
-                dean = await _dean(db)
-                label, holders = "Dean to approve the moderation", {c.dean_id or (dean.id if dean else None)} - {None}
+                label, holders = "Dean to approve the moderation", {d.id for d in await _deans(db, r.program_id)}
             elif flight is not None:
                 label, holders = "Moderation Committee — Professor 2 to review", {members[2].faculty_id}
             elif c.status == "moderated":

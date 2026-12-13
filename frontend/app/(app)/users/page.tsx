@@ -6,6 +6,7 @@ import { useRole } from "@/stores/auth.store";
 import { toast } from "sonner";
 import { Users, Plus, Search, Loader2, Pencil, KeyRound, Upload, ShieldCheck, Repeat, Trash2, RotateCcw } from "lucide-react";
 import { ROLES, ADMIN_ROLES, levelLabel, INCHARGE_ROLES } from "@/lib/utils";
+import { DEAN_ROLES } from "@/lib/ug";
 import { ChangePasswordModal } from "@/components/ui/change-password-modal";
 import { UserBulkUploadModal } from "@/components/ui/user-bulk-upload-modal";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -52,6 +53,7 @@ const PROFILE_EDIT_FIELDS = ["title", "employee_id", "date_of_birth", "gender", 
 function assignmentLabel(a: RoleAssignmentRow): string {
   const roleLabel = ROLES[a.role as keyof typeof ROLES] ?? a.role;
   if (a.department_name) return `${roleLabel} — ${a.department_name}${a.college_name ? ` (${a.college_name})` : ""}`;
+  if (a.college_name && DEAN_ROLES.includes(a.role)) return `${roleLabel} — ${a.college_name}`;
   return a.role === "student" ? roleLabel : `${roleLabel} — Global`;
 }
 
@@ -70,7 +72,7 @@ function assignmentLabel(a: RoleAssignmentRow): string {
 // needed — a Super Admin assigns one or more of the 4 the same way any
 // other global role is assigned, and may add more than one to the same
 // user for multi-scope holding).
-const GLOBAL_ROLE_OPTIONS = ["super_admin", "vice_chancellor", "dpgs", ...INCHARGE_ROLES, "registrar", "controller_of_examination", "dean", "vcc_director", "librarian", "student"];
+const GLOBAL_ROLE_OPTIONS = ["super_admin", "vice_chancellor", "dpgs", ...INCHARGE_ROLES, "registrar", "controller_of_examination", ...DEAN_ROLES, "vcc_director", "librarian", "student"];
 const DEPARTMENT_ROLE_OPTIONS = ["hod", "faculty"];
 
 // Issue 4 fix: a single named constant for the Add User form's blank state,
@@ -120,6 +122,11 @@ export default function UsersPage() {
   const [sapDept, setSapDept] = useState("");
   const [sapReason, setSapReason] = useState("");
 
+  // The controlled list from Administration > Designations (active only), as in the HOD's Add Faculty form.
+  const { data: designations = [] } = useQuery<{ id: string; name: string }[]>({
+    queryKey: ["ams-active-designations"],
+    queryFn: async () => (await api.get("/admin/designations", { params: { active: true } })).data,
+  });
   const { data: users = [], isLoading } = useQuery<User[]>({
     queryKey: ["ams-users", showInactive],
     queryFn: async () => (await api.get("/auth/users", { params: showInactive ? { include_inactive: true } : undefined })).data,
@@ -238,8 +245,9 @@ export default function UsersPage() {
   });
   const assignments = rolesQuery.data?.assignments ?? [];
 
+  const [deanCollege, setDeanCollege] = useState<Record<string, string>>({});     // the college chosen for each Dean role before it is granted
   const addRole = useMutation({
-    mutationFn: (body: { role: string; department_id?: string }) => api.post(`/auth/users/${rolesUser?.id}/roles`, body),
+    mutationFn: (body: { role: string; department_id?: string; college_id?: string }) => api.post(`/auth/users/${rolesUser?.id}/roles`, body),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["ams-user-roles", rolesUser?.id] }); qc.invalidateQueries({ queryKey: ["ams-users"] }); },
     onError: (e: unknown) => toast.error((e as {response?:{data?:{detail?:string}}})?.response?.data?.detail ?? "Could not assign role."),
   });
@@ -391,9 +399,16 @@ export default function UsersPage() {
               {[["Email", "email", "email"], ["Password", "password", "password"], ["First Name", "first_name", "text"], ["Middle Name", "middle_name", "text"], ["Last Name", "last_name", "text"], ["Designation", "designation", "text"], ["Mobile", "mobile", "text"]].map(([label, key, type]) => (
                 <div key={key}>
                   <label className="block text-base font-semibold text-gray-700 mb-1">{label}{key === "middle_name" && <span className="font-normal text-gray-500"> (optional)</span>}</label>
+                  {key === "designation" ? (
+                    <select value={form.designation} onChange={(e) => setForm((f) => ({ ...f, designation: e.target.value }))}
+                      className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]">
+                      <option value="">Select…</option>{designations.map((d) => <option key={d.id} value={d.name}>{d.name}</option>)}
+                    </select>
+                  ) : (
                   <input type={type} value={(form as Record<string, string>)[key]}
                     onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))}
                     className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
+                  )}
                 </div>
               ))}
               <div>
@@ -477,8 +492,13 @@ export default function UsersPage() {
               </div>
               <div>
                 <label className="block text-base font-semibold text-gray-700 mb-1">Designation</label>
-                <input value={editForm.designation} onChange={(e) => setEditForm((f) => ({ ...f, designation: e.target.value }))}
-                  className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]" />
+                <select value={editForm.designation} onChange={(e) => setEditForm((f) => ({ ...f, designation: e.target.value }))}
+                  className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]">
+                  <option value="">Select…</option>
+                  {/* a current value that is not on the master list (older users) stays selectable */}
+                  {editForm.designation && !designations.some((d) => d.name === editForm.designation) && <option value={editForm.designation}>{editForm.designation}</option>}
+                  {designations.map((d) => <option key={d.id} value={d.name}>{d.name}</option>)}
+                </select>
               </div>
               <div>
                 <label className="block text-base font-semibold text-gray-700 mb-1">Mobile</label>
@@ -577,9 +597,17 @@ export default function UsersPage() {
                           type="checkbox"
                           checked={checked}
                           disabled={busy}
-                          onChange={() => (checked ? removeRole.mutate({ role: r }) : addRole.mutate({ role: r }))}
+                          onChange={() => {
+                            if (checked) return removeRole.mutate({ role: r });
+                            if (DEAN_ROLES.includes(r) && !deanCollege[r]) return void toast.error("Choose the college of this Dean first.");
+                            addRole.mutate({ role: r, ...(DEAN_ROLES.includes(r) ? { college_id: deanCollege[r] } : {}) });
+                          }}
                         />
                         {ROLES[r as keyof typeof ROLES] ?? r}
+                        {DEAN_ROLES.includes(r) && (checked
+                          ? <span className="text-sm text-gray-600">— {assignments.find((a) => a.role === r)?.college_name ?? "college"}</span>
+                          : <select value={deanCollege[r] ?? ""} onChange={(e) => setDeanCollege((p) => ({ ...p, [r]: e.target.value }))} aria-label={`College of ${ROLES[r as keyof typeof ROLES]}`}
+                              className="border border-gray-300 rounded-lg px-2 py-1 text-sm"><option value="">College…</option>{colleges.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>)}
                       </label>
                     );
                   })}

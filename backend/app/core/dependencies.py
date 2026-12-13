@@ -51,6 +51,7 @@ async def get_assigned_role_assignments(user_id, db: AsyncSession) -> list[UserR
         select(UserRoleAssignment)
         # College/Outstation of each assignment's department, for the Switch Role label (BUSINESS_LOGIC.md AP).
         .options(selectinload(UserRoleAssignment.department).selectinload(Department.college_links).selectinload(DepartmentCollege.college))
+        .options(selectinload(UserRoleAssignment.college))
         .where(UserRoleAssignment.user_id == user_id)
         .order_by(UserRoleAssignment.assigned_at)
     )).scalars().all()

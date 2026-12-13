@@ -65,9 +65,11 @@ export const ROLES = {
   // course-wise Gradesheet (after DPGS) and the only role that compiles/publishes
   // student-wise semester results (Pass / Pass with Backlogs).
   controller_of_examination: "Controller of Examination",
-  // UG expansion — both single-holder and departmentless, like Controller of Examination. The Dean (UG) chairs every UG moderation committee
-  // (final approval); the Director, Veterinary Clinical Complex records the UG internship results (S / US).
-  dean: "Dean (UG)",
+  // UG expansion — single-holder and departmentless, like Controller of Examination. The three Deans are each tied to ONE college (chosen by the Super Admin when the role is
+  // granted): they see their college's students and faculty and give the final UG moderation approval; the Director, Veterinary Clinical Complex records the UG internship results (S / US).
+  dean_veterinary: "Dean Veterinary",
+  dean_fishery: "Dean Fishery",
+  associate_dean: "Associate Dean",
   vcc_director: "Director, Veterinary Clinical Complex",
   // SAP Phase 1 — exclusive, multi-holder, departmentless. Display label only: an account is converted to/from this role
   // through the Users page's "SAP Administrator role" action (POST /auth/users/{id}/roles/replace), never as an extra role.
