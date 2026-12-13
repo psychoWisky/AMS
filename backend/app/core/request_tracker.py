@@ -68,6 +68,7 @@ class Tracked:
     stage_label: Optional[str]         # current level, while in progress
     holder_users: set = field(default_factory=set)
     holder_roles: set = field(default_factory=set)   # role tokens above
+    holder_user_roles: set = field(default_factory=set)   # if set, a holder_users match counts only while signed in under one of these roles
     department_id: Optional[uuid.UUID] = None         # for an HOD stage; None = the student's own department
     steps_total: int = 0
     steps_done: int = 0
@@ -253,6 +254,8 @@ async def _ug_batch_review(db):
     from app.models.ug import IN_FLIGHT, YEAR_LABELS, UgBatchReview, UgModerationCommittee, UgModerationProposal, UgYearResult
     from app.models.user import College, Program
     from app.core import ug as ugc
+    from app.core.student_scope import INCHARGE_SCOPE_ROLES
+    from app.models.user import DEAN_ROLES, UserRole
     rows = (await db.execute(select(UgBatchReview, Program, AcademicCalendar, College).join(Program, Program.id == UgBatchReview.program_id)
                              .join(AcademicCalendar, AcademicCalendar.id == UgBatchReview.calendar_id).join(College, College.id == UgBatchReview.college_id))).all()
     out = []
@@ -262,14 +265,14 @@ async def _ug_batch_review(db):
         t.events.append(Event(r.created_at, "submitted", "Forwarded by the CoE", r.updated_by))
         batch = ugc.batch_results(r.calendar_id, r.program_id, r.professional_year, r.college_id)
         unpublished = (await db.execute(select(func.count()).select_from(UgYearResult).where(*batch, UgYearResult.status != "published"))).scalar_one()
-        label, holders, href = None, set(), "/ug-moderation"
+        label, holders, href, only = None, set(), "/ug-moderation", set()
         if r.state == "with_incharge":
-            label, holders = "Incharge Academic Cell (UG) to decide", set(await _incharge_ids(db, program))
+            label, holders, only = "Incharge Academic Cell (UG) to decide", set(await _incharge_ids(db, program)), INCHARGE_SCOPE_ROLES
         elif r.state == "recall_requested":
-            label, holders, href = "CoE to accept or reject the recall request", set(await _coe_ids(db)), "/ug-results"
+            label, holders, href, only = "CoE to accept or reject the recall request", set(await _coe_ids(db)), "/ug-results", {UserRole.CONTROLLER_OF_EXAMINATION}
         elif r.state == "cleared":
             if unpublished:
-                label, holders, href = "CoE to publish (no moderation)", set(await _coe_ids(db)), "/ug-results"
+                label, holders, href, only = "CoE to publish (no moderation)", set(await _coe_ids(db)), "/ug-results", {UserRole.CONTROLLER_OF_EXAMINATION}
         else:        # in_moderation
             c = (await db.execute(select(UgModerationCommittee).where(UgModerationCommittee.calendar_id == r.calendar_id, UgModerationCommittee.program_id == r.program_id,
                                                                       UgModerationCommittee.professional_year == r.professional_year,
@@ -277,19 +280,20 @@ async def _ug_batch_review(db):
             members = await _active_members(db, c.id) if c else {}
             flight = (await db.execute(select(UgModerationProposal).where(UgModerationProposal.committee_id == c.id, UgModerationProposal.status.in_(IN_FLIGHT)))).scalars().first() if c else None
             if c is None or len(members) < 2:
-                label, holders = "Incharge Academic Cell (UG) to form the moderation committee", set(await _incharge_ids(db, program))
+                label, holders, only = "Incharge Academic Cell (UG) to form the moderation committee", set(await _incharge_ids(db, program)), INCHARGE_SCOPE_ROLES
             elif flight is not None and flight.status == "pending_dean":
-                label, holders = "Dean to approve the moderation", {d.id for d in await _deans(db, r.college_id)}
+                label, holders, only = "Dean to approve the moderation", {d.id for d in await _deans(db, r.college_id)}, set(DEAN_ROLES)
             elif flight is not None:
                 label, holders = "Moderation Committee — Professor 2 to review", {members[2].faculty_id}
             elif c.status == "moderated":
                 if unpublished:
-                    label, holders, href = "CoE to publish (moderated)", set(await _coe_ids(db)), "/ug-results"
+                    label, holders, href, only = "CoE to publish (moderated)", set(await _coe_ids(db)), "/ug-results", {UserRole.CONTROLLER_OF_EXAMINATION}
             else:
                 label, holders = "Moderation Committee — Professor 1 to propose", {members[1].faculty_id}
         if label:
             t.state, t.stage_label, t.steps_total, t.steps_done, t.staff_href = "in_progress", label, 3, 1, href
             t.holder_users |= holders
+            t.holder_user_roles = set(only)
         else:
             t.state, t.steps_total, t.steps_done = "approved", 3, 3
             t.events.append(Event(r.updated_at, "completed", "Ready to publish / published"))

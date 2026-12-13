@@ -43,7 +43,7 @@ class _Ctx:
         return self.people.get(t.student_id) if t.student_id else None
 
     def holds(self, t: rt.Tracked) -> bool:
-        if self.user.id in t.holder_users:
+        if self.user.id in t.holder_users and (not t.holder_user_roles or self.role in t.holder_user_roles):
             return True
         for token in t.holder_roles:
             if token == rt.HOD and self.role == UserRole.HOD and self.user.active_department_id:
