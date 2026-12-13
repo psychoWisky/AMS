@@ -28,7 +28,7 @@ from app.models.academic import AcademicCalendar
 from app.models.course import Course, CourseOffering
 from app.models.grading import GradeSheet
 from app.models.ug import (IN_FLIGHT, YEAR_LABELS, UgBatchReview, UgModerationCommittee, UgModerationMember, UgModerationProposal, UgYearResult)
-from app.models.user import DEAN_ROLES, CollegeProgram, Program, User, UserRole, UserRoleAssignment
+from app.models.user import DEAN_ROLES, College, CollegeProgram, Program, User, UserRole, UserRoleAssignment
 
 router = APIRouter(prefix="/ug/moderation", tags=["UG Moderation"])
 
@@ -76,6 +76,8 @@ async def _load(db: AsyncSession, committee_id: UUID, user: User, *, lock: bool 
     if not c:
         raise HTTPException(404, "Moderation committee not found.")
     program = await db.get(Program, c.program_id)
+    if user.active_role in DEAN_ROLES and not _dean_covers(user, c.college_id):      # a Dean sees only their own college's batches
+        raise HTTPException(404, "Moderation committee not found.")
     if not (_staff_in_scope(user, program) or await _my_seat(db, c, user)):
         raise HTTPException(404, "Moderation committee not found.")
     return c, program
@@ -94,7 +96,7 @@ async def _batch_counts(db: AsyncSession, c) -> dict:
     `legacy` = results published BEFORE this batch's Dean-approved moderation - possible only for publications made before moderation became mandatory, because the
     publication gate admits no other; `frozen` = a result was published AFTER the Dean's approval, so the moderation can no longer change. Legacy publications alone
     never freeze the committee (otherwise a partly published pre-rollout batch could never be moderated and its remaining students could never be published)."""
-    batch = (UgYearResult.calendar_id == c.calendar_id, UgYearResult.program_id == c.program_id, UgYearResult.professional_year == c.professional_year)
+    batch = ug.batch_results(c.calendar_id, c.program_id, c.professional_year, c.college_id)
     base = select(func.count()).select_from(UgYearResult).where(*batch)
     pubs = await ug.result_publications(db, *batch)
     moderated_at = c.moderated_at if c.status == "moderated" else None
@@ -103,19 +105,17 @@ async def _batch_counts(db: AsyncSession, c) -> dict:
             "frozen": moderated_at is not None and any(at >= moderated_at for _, at in pubs)}
 
 
-async def _deans(db: AsyncSession, program_id: UUID) -> list[User]:
-    """The Deans (Dean Veterinary / Dean Fishery / Associate Dean) whose college offers the programme (`ams_college_programs`). Until moderation is split per college, any of them may approve."""
+async def _deans(db: AsyncSession, college_id: UUID) -> list[User]:
+    """The Dean (Dean Veterinary / Dean Fishery / Associate Dean) of the college: moderation is per college, each college's Dean approves their own students' batch."""
     return list((await db.execute(select(User).join(UserRoleAssignment, UserRoleAssignment.user_id == User.id)
-                                  .join(CollegeProgram, CollegeProgram.college_id == UserRoleAssignment.college_id)
-                                  .where(UserRoleAssignment.role.in_(DEAN_ROLES), CollegeProgram.program_id == program_id, User.is_active == True)   # noqa: E712
+                                  .where(UserRoleAssignment.role.in_(DEAN_ROLES), UserRoleAssignment.college_id == college_id, User.is_active == True)   # noqa: E712
                                   .order_by(UserRoleAssignment.assigned_at))).scalars().unique().all())
 
 
-async def _dean_covers(db: AsyncSession, user: User, program_id: UUID) -> bool:
-    """The signed-in Dean's college offers the programme."""
+def _dean_covers(user: User, college_id: UUID) -> bool:
+    """The signed-in user is the Dean of this college."""
     a = getattr(user, "active_role_assignment", None)
-    return bool(user.active_role in DEAN_ROLES and a is not None and a.college_id and (await db.execute(
-        select(CollegeProgram.id).where(CollegeProgram.college_id == a.college_id, CollegeProgram.program_id == program_id))).first())
+    return bool(user.active_role in DEAN_ROLES and a is not None and a.college_id == college_id)
 
 
 def _notify_many(db, ids, title, message, cid) -> None:
@@ -133,6 +133,7 @@ class CommitteeIn(BaseModel):
     calendar_id: UUID
     program_id: UUID
     professional_year: int
+    college_id: UUID          # moderation is per college: each college's Dean approves their own students
 
 
 @router.get("/committees")
@@ -151,12 +152,16 @@ async def list_committees(calendar_id: Optional[UUID] = None, program_id: Option
         q = q.where(UgModerationCommittee.id.in_(select(UgModerationMember.committee_id).where(UgModerationMember.faculty_id == user.id, UgModerationMember.removed_at.is_(None))))
     elif user.active_role not in (*_SETUP_ROLES, *DEAN_ROLES):
         raise HTTPException(403, "Insufficient permissions.")
+    colleges = {c.id: c.name for c in (await db.execute(select(College))).scalars().all()}
     out = []
     for c, p, cal in (await db.execute(q)).all():
         if user.active_role in _UG_INCHARGE and not _staff_in_scope(user, p):
             continue
+        if user.active_role in DEAN_ROLES and not _dean_covers(user, c.college_id):
+            continue
         pending = (await db.execute(select(UgModerationProposal.status).where(UgModerationProposal.committee_id == c.id, UgModerationProposal.status.in_(IN_FLIGHT)))).scalar_one_or_none()
         out.append({"id": str(c.id), "calendar_id": str(c.calendar_id), "academic_year": cal.academic_year, "program_id": str(p.id), "program": p.name,
+                    "college_id": str(c.college_id), "college": colleges.get(c.college_id),
                     "professional_year": c.professional_year, "professional_year_label": YEAR_LABELS[c.professional_year], "status": c.status,
                     "grace_limit": str(c.grace_limit), "members": len(await _active_members(db, c.id)), "pending": pending, "moderated_at": _iso(c.moderated_at)})
     return out
@@ -167,18 +172,20 @@ async def transition_report(db: AsyncSession = Depends(get_db), user: User = Dep
     """READ-ONLY rollout report: every batch with a compiled UG result and what mandatory moderation now requires of it. Nothing is written.
     `awaiting_publication` = compiled, not yet published; `first_publication_pending` = of those, never published before (these need the Dean-approved moderation);
     `legacy_published` = published before moderation was approved for the batch (republication after a supplementary / make-up stays possible without moderation)."""
-    groups = (await db.execute(select(UgYearResult.calendar_id, UgYearResult.program_id, UgYearResult.professional_year).distinct())).all()
-    committees = {(c.calendar_id, c.program_id, c.professional_year): c for c in (await db.execute(select(UgModerationCommittee))).scalars().all()}
+    groups = (await db.execute(select(UgYearResult.calendar_id, UgYearResult.program_id, UgYearResult.professional_year, User.college_id)
+                               .join(User, User.id == UgYearResult.student_id).where(User.college_id.isnot(None)).distinct())).all()
+    colleges = {c.id: c.name for c in (await db.execute(select(College))).scalars().all()}
+    committees = {(c.calendar_id, c.program_id, c.professional_year, c.college_id): c for c in (await db.execute(select(UgModerationCommittee))).scalars().all()}
     programs = {p.id: p for p in (await db.execute(select(Program).where(Program.id.in_({g[1] for g in groups})))).scalars().all()} if groups else {}
     years = {c.id: c.academic_year for c in (await db.execute(select(AcademicCalendar).where(AcademicCalendar.id.in_({g[0] for g in groups})))).scalars().all()} if groups else {}
     out = []
-    for cal_id, prog_id, year in groups:
+    for cal_id, prog_id, year, college_id in groups:
         program = programs.get(prog_id)
         if program is None or not _staff_in_scope(user, program):
             continue
-        c = committees.get((cal_id, prog_id, year))
+        c = committees.get((cal_id, prog_id, year, college_id))
         moderated_at = c.moderated_at if c is not None and c.status == "moderated" else None
-        batch = (UgYearResult.calendar_id == cal_id, UgYearResult.program_id == prog_id, UgYearResult.professional_year == year)
+        batch = ug.batch_results(cal_id, prog_id, year, college_id)
         pubs = await ug.result_publications(db, *batch)
         ever = {rid for rid, _ in pubs}
         legacy = {rid for rid, at in pubs if moderated_at is None or at < moderated_at}
@@ -194,11 +201,11 @@ async def transition_report(db: AsyncSession = Depends(get_db), user: User = Dep
             action = "Moderation approved: recompile the results compiled before the approval, then publish."
         else:
             action = "Ready to publish."
-        out.append({"calendar_id": str(cal_id), "academic_year": years.get(cal_id), "program_id": str(prog_id), "program": program.name, "professional_year": year,
+        out.append({"calendar_id": str(cal_id), "academic_year": years.get(cal_id), "program_id": str(prog_id), "program": program.name, "college_id": str(college_id), "college": colleges.get(college_id), "professional_year": year,
                     "professional_year_label": YEAR_LABELS[year], "committee_id": str(c.id) if c else None, "committee_status": c.status if c else None,
                     "moderated_at": _iso(moderated_at), "awaiting_publication": len(waiting), "first_publication_pending": len(first),
                     "legacy_published": len(legacy), "grace_permitted": not legacy, "action": action})
-    out.sort(key=lambda r: (r["academic_year"] or "", r["program"], r["professional_year"]))
+    out.sort(key=lambda r: (r["academic_year"] or "", r["program"], r["professional_year"], r["college"] or ""))
     return out
 
 
@@ -216,11 +223,13 @@ async def create_committee(body: CommitteeIn, db: AsyncSession = Depends(get_db)
                                                                                   CourseOffering.professional_year == body.professional_year))).scalar_one()
     if not has:
         raise HTTPException(400, "This batch has no UG course offerings.")
-    deans = await _deans(db, body.program_id)
+    if not (await db.execute(select(CollegeProgram.id).where(CollegeProgram.college_id == body.college_id, CollegeProgram.program_id == body.program_id))).first():
+        raise HTTPException(400, "This college does not offer the programme.")
+    deans = await _deans(db, body.college_id)
     if not deans:
-        raise HTTPException(409, "No Dean is assigned to a college that offers this programme. Assign a Dean (with the college) before forming a moderation committee.")
+        raise HTTPException(409, "No Dean is assigned to this college. Assign the Dean (with the college) before forming a moderation committee.")
     dean = deans[0]
-    c = UgModerationCommittee(calendar_id=body.calendar_id, program_id=body.program_id, professional_year=body.professional_year, dean_id=dean.id,
+    c = UgModerationCommittee(calendar_id=body.calendar_id, program_id=body.program_id, professional_year=body.professional_year, college_id=body.college_id, dean_id=dean.id,
                               grace_limit=Decimal(str(settings.UG_MODERATION_GRACE_LIMIT)), created_by=user.id)
     db.add(c)
     try:
@@ -229,7 +238,7 @@ async def create_committee(body: CommitteeIn, db: AsyncSession = Depends(get_db)
         await db.rollback()
         raise HTTPException(409, "This batch already has a moderation committee.")
     ug.audit(db, user, "ug.moderation.committee_create", "ug_moderation_committee", c.id, {"calendar_id": str(c.calendar_id), "program_id": str(c.program_id),
-             "professional_year": c.professional_year, "dean_id": str(dean.id), "grace_limit": str(c.grace_limit)})
+             "professional_year": c.professional_year, "college_id": str(c.college_id), "dean_id": str(dean.id), "grace_limit": str(c.grace_limit)})
     await db.commit()
     return {"id": str(c.id)}
 
@@ -342,6 +351,7 @@ async def committee_detail(committee_id: UUID, db: AsyncSession = Depends(get_db
     complete = len([m for m in all_members if m.removed_at is None]) == 2
     return {
         "id": str(c.id), "academic_year": cal.academic_year if cal else None, "calendar_id": str(c.calendar_id), "program_id": str(program.id), "program": program.name,
+        "college_id": str(c.college_id), "college": (await db.get(College, c.college_id)).name,
         "professional_year": c.professional_year, "professional_year_label": YEAR_LABELS[c.professional_year], "status": c.status, "moderated_at": _iso(c.moderated_at),
         "grace_limit": str(c.grace_limit), "dean": names.get(c.dean_id), "complete": complete, "results_compiled": counts["compiled"], "results_published": counts["published"],
         "legacy_published": counts["legacy"], "frozen": counts["frozen"], "grace_permitted": not counts["legacy"],
@@ -352,7 +362,7 @@ async def committee_detail(committee_id: UUID, db: AsyncSession = Depends(get_db
         "offerings": offerings, "my_seat": seat,
         "can_propose": bool(seat == 1 and complete and not in_flight and counts["compiled"] and not counts["frozen"]),
         "can_review": bool(seat == 2 and in_flight and in_flight.status == "pending_review" and in_flight.proposed_by != user.id),
-        "can_dean": bool(await _dean_covers(db, user, c.program_id) and in_flight and in_flight.status == "pending_dean" and not counts["frozen"]),
+        "can_dean": bool(_dean_covers(user, c.college_id) and in_flight and in_flight.status == "pending_dean" and not counts["frozen"]),
         "can_manage_members": bool(user.active_role in (UserRole.SUPER_ADMIN, *_UG_INCHARGE) and not counts["frozen"]),
     }
 
@@ -395,6 +405,8 @@ async def preview(committee_id: UUID, offering_id: UUID, component: str, marks: 
     for sheet in sheets:
         entries = (await db.execute(select(GradeEntry).where(GradeEntry.sheet_id == sheet.id).options(selectinload(GradeEntry.marks), selectinload(GradeEntry.student)))).scalars().all()
         for e in entries:
+            if e.student.college_id != c.college_id:        # grace of this committee applies to its own college's students only
+                continue
             stats["students"] += 1
             before = ug.compute_entry(sheet, e)
             after = ug.graced_outcome(sheet, e, proposal)
@@ -433,7 +445,7 @@ async def propose(committee_id: UUID, body: ProposalIn, db: AsyncSession = Depen
     if not counts["compiled"]:
         raise HTTPException(409, "The Controller of Examination has not compiled this batch yet.")
     if (await db.execute(select(UgBatchReview.state).where(UgBatchReview.calendar_id == c.calendar_id, UgBatchReview.program_id == c.program_id,
-                                                           UgBatchReview.professional_year == c.professional_year))).scalar_one_or_none() != "in_moderation":
+                                                           UgBatchReview.professional_year == c.professional_year, UgBatchReview.college_id == c.college_id))).scalar_one_or_none() != "in_moderation":
         raise HTTPException(409, "The Incharge Academic Cell (UG) has not sent this batch to moderation.")
     if counts["frozen"]:
         raise HTTPException(409, "Results of this batch are already published; moderation can no longer change.")
@@ -501,7 +513,7 @@ async def review(proposal_id: UUID, body: DecisionIn, db: AsyncSession = Depends
     p.status, p.reviewed_by, p.reviewed_at, p.review_remark = ("pending_dean" if body.approve else "rejected"), user.id, _now(), remark
     ug.audit(db, user, "ug.moderation.review_" + ("approve" if body.approve else "reject"), "ug_moderation_proposal", p.id, {"committee_id": str(c.id), "remark": remark})
     if body.approve:
-        _notify_many(db, [d.id for d in await _deans(db, c.program_id)], "Moderation awaiting Dean approval", "A UG moderation proposal awaits your final approval.", c.id)
+        _notify_many(db, [d.id for d in await _deans(db, c.college_id)], "Moderation awaiting Dean approval", "A UG moderation proposal awaits your final approval.", c.id)
     else:
         _notify_many(db, [p.proposed_by], "Moderation proposal rejected", "Professor 2 rejected the moderation proposal.", c.id)
     await db.commit()
@@ -515,8 +527,8 @@ async def dean_decision(proposal_id: UUID, body: DecisionIn, db: AsyncSession = 
     p, c = await _load_proposal(db, proposal_id, user)
     if p.status != "pending_dean":
         raise HTTPException(409, "This proposal is not awaiting the Dean.")
-    if not await _dean_covers(db, user, c.program_id):
-        raise HTTPException(403, "Only the Dean of a college that offers this programme can approve.")
+    if not _dean_covers(user, c.college_id):
+        raise HTTPException(403, "Only the Dean of this college can approve.")
     remark = (body.remark or "").strip() or None
     if not body.approve:
         if not remark:

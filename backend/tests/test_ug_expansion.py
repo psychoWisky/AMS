@@ -126,12 +126,12 @@ async def t_gradesheets_moderation_is_mandatory_and_grace_flow():
     r = await api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": list(W["res"].values())})
     assert not r.json()["published"] and all("forwarded" in e["detail"] for e in r.json()["errors"]), r.text           # the CoE must forward the batch first
     for step, who, extra in (("forward", "coe", {}), ("decide", "incv", {"decision": "moderation"})):             # the Incharge Academic Cell (UG) sends it to moderation
-        assert (await api("POST", f"/ug/batch-review/{step}", who, json={"calendar_id": str(CAL[1]), "program_id": str(W["pa"]), "professional_year": 1, **extra})).status_code == 200
+        assert (await api("POST", f"/ug/batch-review/{step}", who, json={"calendar_id": str(CAL[1]), "program_id": str(W["pa"]), "professional_year": 1, "college_id": str(W["ug_college"]), **extra})).status_code == 200
     r = await api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": list(W["res"].values())})
     assert not r.json()["published"] and all("Moderation is pending" in e["detail"] for e in r.json()["errors"]), r.text
 
     # committee: the Dean must exist; members are chosen by the UG Incharge; the same person cannot hold both seats
-    body = {"calendar_id": str(CAL[1]), "program_id": str(W["pa"]), "professional_year": 1}
+    body = {"calendar_id": str(CAL[1]), "program_id": str(W["pa"]), "professional_year": 1, "college_id": str(W["ug_college"])}
     assert (await api("POST", "/ug/moderation/committees", "incv", json=body)).status_code == 409                # no Dean yet
     await T.dean_of(W["pa"])
     assert (await api("POST", "/ug/moderation/committees", "hod1", json=body)).status_code == 403
@@ -316,8 +316,8 @@ async def t_internship_eligibility_us_repeat_and_unresolved():
 
 async def t_college_based_ug_students_and_hod_visibility():
     async with H.AsyncSessionLocal() as db:
-        if W.get("dean_college"):         # the Dean's college already offers the programme: the programme has exactly this one college
-            W["col"] = W["dean_college"]
+        if W.get("ug_college"):           # the world's college already offers the programme: the programme has exactly this one college
+            W["col"] = W["ug_college"]
         else:
             col = College(name=f"ZZTEST College {H.TAG}", code=f"ZZTC{H.TAG}"[:20])
             db.add(col)
@@ -353,6 +353,7 @@ async def t_college_based_ug_students_and_hod_visibility():
     assert (await api("PATCH", f"/students/{uid('cu')}", "adm", json={"college_id": None})).status_code == 422
     assert await H.scalar("select department_id from ams_users where id = :u", u=W["u"]["s1"]) is not None       # historical UG departments are never bulk-cleared
     # read-only report: UG students with no college (cu has one; m-students do not); a single College <-> Programme mapping is suggested, never written
+    await H.sql("update ams_users set college_id = null where id = ANY(:ids)", ids=[W["u"][k] for k in W["u"] if k.startswith("m")])      # the m-students were given the college for the moderation tests
     before = await H.scalar("select count(*) from ams_users where college_id is null")
     rep = (await api("GET", "/ug/students/missing-college", "adm")).json()
     rows = {r["student_id"]: r for r in rep["students"]}
@@ -413,7 +414,7 @@ async def t_transition_of_batches_published_before_moderation():
     assert await H.scalar("select new_value->>'moderation' from ams_audit_logs where action = 'ug.result.publish' and entity_id = :r order by created_at desc limit 1",
                           r=str(res["t2"])) == "legacy_republication"
     # the committee is NOT frozen by legacy publications, but it may moderate with zero grace only
-    body = {"calendar_id": str(CAL[9]), "program_id": str(W["pa"]), "professional_year": 1}
+    body = {"calendar_id": str(CAL[9]), "program_id": str(W["pa"]), "professional_year": 1, "college_id": str(W["ug_college"])}
     for step, who, extra in (("forward", "coe", {}), ("decide", "incv", {"decision": "moderation"})):
         assert (await api("POST", f"/ug/batch-review/{step}", who, json={**body, **extra})).status_code == 200
     cid = (await api("POST", "/ug/moderation/committees", "incv", json=body)).json()["id"]

@@ -21,7 +21,7 @@ from app.models.audit import AuditLog, Notification
 from app.models.course import Course, CourseOffering, OfferingFaculty
 from app.models.enrollment import StudentEnrollment
 from app.models.grading import GradeEntry, GradeSheet
-from app.models.ug import UgEntryOutcome, UgModerationProposal, UgRepeatOverride, UgYearAssignment, UgYearResult, UgYearResultVersion
+from app.models.ug import UgEntryOutcome, UgModerationCommittee, UgModerationProposal, UgRepeatOverride, UgYearAssignment, UgYearResult, UgYearResultVersion
 from app.models.user import Program, User
 
 UG_SESSION_TYPE = "ug"     # `Semester.sem_type` of the per-calendar UG session container row (never a PG/PhD semester)
@@ -30,6 +30,12 @@ UG_SELF_REGISTRATION_MESSAGE = "UG courses are allocated to your professional ye
 
 def is_ug_offering(offering) -> bool:
     return bool(offering is not None and offering.professional_year is not None)
+
+
+def batch_results(cal_id, program_id, year: int, college_id) -> tuple:
+    """The `UgYearResult` conditions of ONE college's batch: (academic year, programme, professional year) and the students of that college."""
+    return (UgYearResult.calendar_id == cal_id, UgYearResult.program_id == program_id, UgYearResult.professional_year == year,
+            UgYearResult.student_id.in_(select(User.id).where(User.college_id == college_id)))
 
 
 async def result_publications(db: AsyncSession, *conditions) -> list:
@@ -173,13 +179,14 @@ async def load_attempts(db: AsyncSession, student_ids: list, year: int) -> dict:
 # ── Moderation grace overlay (the ONE place grace reaches a result) ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 async def approved_grace(db: AsyncSession, offering_ids) -> dict:
-    """offering_id -> the APPROVED (grace-bearing) moderation proposal of that offering."""
+    """(offering_id, college_id) -> the APPROVED (grace-bearing) moderation proposal of that offering for that college's committee (grace applies to its own college's students only)."""
     ids = list(offering_ids)
     if not ids:
         return {}
-    rows = (await db.execute(select(UgModerationProposal).where(UgModerationProposal.offering_id.in_(ids), UgModerationProposal.status == "approved",
-                                                                UgModerationProposal.no_grace == False))).scalars().all()   # noqa: E712
-    return {p.offering_id: p for p in rows}
+    rows = (await db.execute(select(UgModerationProposal, UgModerationCommittee.college_id).join(UgModerationCommittee, UgModerationCommittee.id == UgModerationProposal.committee_id)
+                             .where(UgModerationProposal.offering_id.in_(ids), UgModerationProposal.status == "approved",
+                                    UgModerationProposal.no_grace == False))).all()   # noqa: E712
+    return {(p.offering_id, college_id): p for p, college_id in rows}
 
 
 def graced_outcome(sheet, entry, proposal) -> Optional[dict]:
@@ -200,9 +207,10 @@ async def _apply_moderation(db: AsyncSession, by_student: dict) -> None:
     props = await approved_grace(db, {a["offering_id"] for lst in by_student.values() for a in lst if a["sheet_type"] == "new" and not a["non_credit"]})
     if not props:
         return
-    for lst in by_student.values():
+    colleges = dict((await db.execute(select(User.id, User.college_id).where(User.id.in_(list(by_student))))).all())
+    for sid, lst in by_student.items():
         for a in lst:
-            p = props.get(a["offering_id"])
+            p = props.get((a["offering_id"], colleges.get(sid)))
             out = graced_outcome(a["sheet"], a["entry"], p) if p and not a["non_credit"] else None
             if out is None:
                 continue

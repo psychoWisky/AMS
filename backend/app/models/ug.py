@@ -173,6 +173,7 @@ class UgModerationCommittee(Base):
     calendar_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_academic_calendars.id", ondelete="RESTRICT"), nullable=False)
     program_id: Mapped[uuid.UUID]  = mapped_column(UUID(as_uuid=True), ForeignKey("ams_programs.id", ondelete="RESTRICT"), nullable=False)
     professional_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    college_id: Mapped[uuid.UUID]  = mapped_column(UUID(as_uuid=True), ForeignKey("ams_colleges.id", ondelete="RESTRICT"), nullable=False)    # the batch is per college (migration 0089)
     dean_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="RESTRICT"))     # the Dean when the committee was formed
     grace_limit: Mapped[Decimal]   = mapped_column(Numeric(5, 2), nullable=False)
     status: Mapped[str]            = mapped_column(String(20), nullable=False, default="open", server_default="open")
@@ -181,7 +182,7 @@ class UgModerationCommittee(Base):
     created_at: Mapped[datetime]   = mapped_column(DateTime(timezone=True), default=_now)
 
     __table_args__ = (
-        UniqueConstraint("calendar_id", "program_id", "professional_year", name="uq_ug_moderation_committee_batch"),
+        UniqueConstraint("calendar_id", "program_id", "professional_year", "college_id", name="uq_ug_moderation_committee_batch"),
         CheckConstraint("professional_year BETWEEN 1 AND 4", name="ck_ug_moderation_committee_year"),
         CheckConstraint("status IN ('open','moderated')", name="ck_ug_moderation_committee_status"),
         CheckConstraint("grace_limit >= 0", name="ck_ug_moderation_committee_limit"),
@@ -199,13 +200,14 @@ class UgBatchReview(Base):
     calendar_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_academic_calendars.id", ondelete="CASCADE"), nullable=False)
     program_id: Mapped[uuid.UUID]  = mapped_column(UUID(as_uuid=True), ForeignKey("ams_programs.id", ondelete="CASCADE"), nullable=False)
     professional_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    college_id: Mapped[uuid.UUID]  = mapped_column(UUID(as_uuid=True), ForeignKey("ams_colleges.id", ondelete="RESTRICT"), nullable=False)    # the batch is per college (migration 0089)
     state: Mapped[str]             = mapped_column(String(20), nullable=False)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("ams_users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime]   = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime]   = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
     __table_args__ = (
-        UniqueConstraint("calendar_id", "program_id", "professional_year", name="uq_ug_batch_review_batch"),
+        UniqueConstraint("calendar_id", "program_id", "professional_year", "college_id", name="uq_ug_batch_review_batch"),
         CheckConstraint("professional_year BETWEEN 1 AND 4", name="ck_ug_batch_review_year"),
         CheckConstraint("state IN ('with_incharge','in_moderation','cleared','recall_requested')", name="ck_ug_batch_review_state"),
     )

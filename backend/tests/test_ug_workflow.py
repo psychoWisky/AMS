@@ -17,7 +17,7 @@ from app.models.academic import Semester
 from app.models.course import Course, CourseOffering, OfferingFaculty
 from app.models.enrollment import StudentEnrollment
 from app.models.research import AdvisoryCommittee
-from app.models.user import Department, Program, User, UserRole, UserRoleAssignment
+from app.models.user import College, CollegeProgram, Department, Program, User, UserRole, UserRoleAssignment
 from tests.test_academic_standing import _token
 from tests.test_sap_academic_integration import Enforced
 
@@ -30,7 +30,7 @@ REAL_NOW = flow.now
 async def mk(key, role, dept=None, program=None, college=None):
     async with H.AsyncSessionLocal() as db:
         u = User(email=H.email(key), first_name="ZZTEST", last_name=f"UG{key}", role=role, is_active=True, is_verified=True, hashed_password=H._PWH, mobile="9876543210",
-                 department_id=dept, program_id=program, student_roll=f"ZZ{H.TAG}{key}"[:30] if role == UserRole.STUDENT else None,
+                 department_id=dept, program_id=program, college_id=W.get("ug_college") if role == UserRole.STUDENT and program in (W.get("pa"), W.get("pb")) else None, student_roll=f"ZZ{H.TAG}{key}"[:30] if role == UserRole.STUDENT else None,
                  date_of_birth=None if role != UserRole.STUDENT else datetime(2003, 1, 1).date(), gender="Male" if role == UserRole.STUDENT else None,
                  father_name="ZZTEST Father" if role == UserRole.STUDENT else None, address="ZZTEST Address" if role == UserRole.STUDENT else None)
         db.add(u)
@@ -54,30 +54,21 @@ async def waiting(who, stage) -> int:
     return sum(1 for i in (await api("GET", "/requests/summary", who)).json()["action"] if i["module"] == "ug_batch_review" and stage in (i["current_stage"] or ""))
 
 
-async def dean_of(program):
-    """The Dean (Dean Veterinary) of a college that offers `program`: created once, linked to every programme asked for."""
-    from app.models.user import College, CollegeProgram
-    async with H.AsyncSessionLocal() as db:
-        if "dean" not in W["u"]:
-            col = College(name=f"ZZTEST Dean College {H.TAG}", code=f"ZZTCD{H.TAG}"[:20])
-            db.add(col)
-            await db.commit()
-            W["dean_college"] = col.id
-            await mk("dean", UserRole.DEAN_VETERINARY, college=col.id)
-        if not (await db.execute(select(CollegeProgram.id).where(CollegeProgram.college_id == W["dean_college"], CollegeProgram.program_id == program))).first():
-            db.add(CollegeProgram(college_id=W["dean_college"], program_id=program))
-            await db.commit()
+async def dean_of(program=None):
+    """The Dean (Dean Veterinary) of the college that offers the UG programmes: created once."""
+    if "dean" not in W["u"]:
+        await mk("dean", UserRole.DEAN_VETERINARY, college=W["ug_college"])
 
 
 async def moderate(cal, program, year, *, grace=None, p1="fac2", p2="fac3"):
     """MANDATORY moderation of a batch before publication: committee (UG Dean + two faculty chosen by the UG Incharge), Professor 1 proposes (zero grace with a remark
     by default, or `grace` = (offering_id, component, marks)), Professor 2 approves, the Dean approves. Returns the committee id."""
     await dean_of(program)
-    batch = {"calendar_id": str(cal), "program_id": str(program), "professional_year": year}
+    batch = {"calendar_id": str(cal), "program_id": str(program), "professional_year": year, "college_id": str(W["ug_college"])}
     for step, who, extra in (("forward", "coe", {}), ("decide", "incv", {"decision": "moderation"})):      # the Incharge Academic Cell (UG) sends the compiled batch to moderation
         r = await api("POST", f"/ug/batch-review/{step}", who, json={**batch, **extra})
         assert r.status_code in (200, 409), r.text
-    r = await api("POST", "/ug/moderation/committees", "incv", json={"calendar_id": str(cal), "program_id": str(program), "professional_year": year})
+    r = await api("POST", "/ug/moderation/committees", "incv", json={"calendar_id": str(cal), "program_id": str(program), "professional_year": year, "college_id": str(W["ug_college"])})
     if r.status_code == 201:
         cid = r.json()["id"]
     else:
@@ -115,9 +106,11 @@ async def t_a_world():
         pa = Program(name=f"ZZTEST UG Vet {H.TAG}", code=f"ZZTUA{H.TAG}"[:20], level="UG", faculty="Veterinary", duration_years=5, is_active=True)
         pb = Program(name=f"ZZTEST UG Fish {H.TAG}", code=f"ZZTUB{H.TAG}"[:20], level="UG", faculty="Fishery", duration_years=4, is_active=True)
         pg = Program(name=f"ZZTEST PG {H.TAG}", code=f"ZZTUP{H.TAG}"[:20], level="PG", faculty="Veterinary", duration_years=2, is_active=True)
-        db.add_all([d1, d2, pa, pb, pg])
+        col = College(name=f"ZZTEST UG College {H.TAG}", code=f"ZZTCU{H.TAG}"[:20])      # the one college that offers both UG programmes; UG students belong to it, so do the Dean
+        db.add_all([d1, d2, pa, pb, pg, col])
         await db.flush()
-        W.update(d1=d1.id, d2=d2.id, pa=pa.id, pb=pb.id, pg=pg.id)
+        db.add_all([CollegeProgram(college_id=col.id, program_id=pa.id), CollegeProgram(college_id=col.id, program_id=pb.id)])
+        W.update(d1=d1.id, d2=d2.id, pa=pa.id, pb=pb.id, pg=pg.id, ug_college=col.id)
         for n, lvl in (("c1", "UG"), ("c2", "UG"), ("c3", "UG"), ("c4", "UG"), ("c5", "UG"), ("cpg", "PG")):
             c = Course(course_number=f"ZZU{H.TAG}{n}", title=f"ZZTEST UG course {n}", department_id=d1.id, credit_theory=2, credit_practical=1, course_type="both", program_level=lvl,
                        category="core", credit_type="credit")
@@ -136,7 +129,7 @@ async def t_a_world():
 # ── schema ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 async def t_schema_is_at_head_and_existing_gradesheets_stay_standard():
-    assert await H.scalar("select version_num from alembic_version") == H.alembic_head() == "0088_dean_roles"
+    assert await H.scalar("select version_num from alembic_version") == H.alembic_head() == "0089_ug_college_batches"
     for t in ("ams_ug_year_assignments", "ams_ug_entry_outcomes", "ams_ug_year_results", "ams_ug_year_result_courses"):
         assert await H.scalar("select to_regclass(:n) is not null", n=t), t
     assert (await H.scalar("select column_default from information_schema.columns where table_name='ams_grade_sheets' and column_name='scheme'")).startswith("'standard'")

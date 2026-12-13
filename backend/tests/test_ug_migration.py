@@ -172,7 +172,7 @@ async def labels() -> list:
 async def t_0083_to_0086_schema_and_protected_downgrades():
     """UG expansion 0083-0086 at head; the downgrade is refused - as one transaction, nothing changed - while UG S / US data (0086) or a Dean / VCC Director holder (0083)
     exists; without them it is clean and the upgrade restores everything."""
-    assert await rev() == H.alembic_head() == "0088_dean_roles"
+    assert await rev() == H.alembic_head() == "0089_ug_college_batches"
     for t in EXPANSION_TABLES:
         assert await has(t), t
     assert await has_col("ams_courses", "is_ncc") and await has_col("ams_ug_year_result_courses", "ncc") and await has_col("ams_ug_year_result_courses", "grace_theory")

@@ -99,6 +99,15 @@ async def ug_programmes(db: AsyncSession = Depends(get_db), user: User = Depends
     return [{"id": str(p.id), "name": p.name, "code": p.code, "faculty": p.faculty, "duration_years": p.duration_years} for p in (await db.execute(q)).scalars().all()]
 
 
+@router.get("/programmes/{program_id}/colleges")
+async def ug_programme_colleges(program_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """The colleges that offer a UG programme (a moderation batch is one college's students)."""
+    if user.active_role not in (UserRole.SUPER_ADMIN, _COE, *INCHARGE_SCOPE_ROLES):
+        raise HTTPException(403, "Insufficient permissions.")
+    rows = (await db.execute(select(College).join(CollegeProgram, CollegeProgram.college_id == College.id).where(CollegeProgram.program_id == program_id).order_by(College.name))).scalars().all()
+    return [{"id": str(c.id), "name": c.name} for c in rows]
+
+
 @router.get("/students")
 async def ug_students(program_id: Optional[UUID] = None, professional_year: Optional[int] = None, unassigned: bool = False, q: Optional[str] = None,
                       college_id: Optional[UUID] = None, db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(*_ASSIGN_ROLES))):
@@ -576,14 +585,17 @@ async def _moderation_gate(db: AsyncSession, r: UgYearResult) -> tuple:
     Transition (docs/UG_EXPANSION_IMPLEMENTATION_STATUS.md §6): a result that was ALREADY PUBLISHED before its batch had a Dean-approved moderation (necessarily before
     moderation became mandatory - this gate admits no other first publication) may be republished after a supplementary / make-up recompile without moderation: its
     original examination was published long ago and there is nothing left to moderate. Such a republication is audited as `legacy`. A first publication never is."""
+    college_id = (await db.execute(select(User.college_id).where(User.id == r.student_id))).scalar_one_or_none()      # the batch is the student's COLLEGE's batch
+    if college_id is None:
+        return "The student has no college recorded, so the batch of this result cannot be found. Set the student's college first.", False, ""
     c = (await db.execute(select(UgModerationCommittee).where(UgModerationCommittee.calendar_id == r.calendar_id, UgModerationCommittee.program_id == r.program_id,
-                                                              UgModerationCommittee.professional_year == r.professional_year))).scalar_one_or_none()
+                                                              UgModerationCommittee.professional_year == r.professional_year, UgModerationCommittee.college_id == college_id))).scalar_one_or_none()
     moderated_at = c.moderated_at if c is not None and c.status == "moderated" else None
     first = min((at for _, at in await ug.result_publications(db, UgYearResult.id == r.id)), default=None)
     if first is not None and (moderated_at is None or first < moderated_at):
         return None, True, "legacy_republication"
     state = (await db.execute(select(UgBatchReview.state).where(UgBatchReview.calendar_id == r.calendar_id, UgBatchReview.program_id == r.program_id,
-                                                               UgBatchReview.professional_year == r.professional_year))).scalar_one_or_none()
+                                                               UgBatchReview.professional_year == r.professional_year, UgBatchReview.college_id == college_id))).scalar_one_or_none()
     if state == "cleared":
         return None, False, "no_moderation"
     if state is None:

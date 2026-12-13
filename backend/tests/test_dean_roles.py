@@ -124,8 +124,8 @@ async def t_moderation_only_for_a_college_offering_the_programme():
         d1 = (await db.execute(select(UserRoleAssignment).where(UserRoleAssignment.user_id == U["d1"]))).scalar_one()
         d2 = (await db.execute(select(UserRoleAssignment).where(UserRoleAssignment.user_id == U["d2"]))).scalar_one()
         as_user = lambda a: SimpleNamespace(active_role=a.role, active_role_assignment=a)   # noqa: E731
-        assert await _dean_covers(db, as_user(d1), S["p"]) and not await _dean_covers(db, as_user(d2), S["p"])
-        assert [d.id for d in await _deans(db, S["p"])] == [U["d1"]]
+        assert _dean_covers(as_user(d1), d1.college_id) and not _dean_covers(as_user(d2), d1.college_id)
+        assert [d.id for d in await _deans(db, d1.college_id)] == [U["d1"]]
 
 
 async def main():

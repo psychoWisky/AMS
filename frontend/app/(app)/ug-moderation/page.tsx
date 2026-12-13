@@ -15,7 +15,7 @@ import { BatchInbox, BatchReviewPanel } from "@/components/ui/ug-batch-review";
 // changed. Every permission shown here comes from the backend's can_* flags; each endpoint authorises independently.
 
 interface Committee {
-  id: string; calendar_id: string; academic_year: string | null; program_id: string; program: string; professional_year: number; professional_year_label: string;
+  id: string; calendar_id: string; academic_year: string | null; program_id: string; program: string; college_id: string; college: string | null; professional_year: number; professional_year_label: string;
   status: "open" | "moderated"; grace_limit: string; members: number; pending: null | "pending_review" | "pending_dean"; moderated_at: string | null;
 }
 interface Member { id: string; seat: 1 | 2; faculty_id: string; name: string | null; appointed_at: string | null; removed_at: string | null; removed_reason: string | null; active: boolean }
@@ -63,10 +63,13 @@ function CreateCommittee({ onCreated }: { onCreated: (id: string) => void }) {
   const [programId, setProgramId] = useState("");
   const [calendarId, setCalendarId] = useState("");
   const [year, setYear] = useState("");
+  const [collegeId, setCollegeId] = useState("");
+  const { data: colleges = [] } = useQuery<{ id: string; name: string }[]>({ queryKey: ["ug-moderation-colleges", programId], enabled: !!programId,
+    queryFn: async () => (await api.get(`/ug/programmes/${programId}/colleges`)).data });
   const { data: programmes = [] } = useQuery<Programme[]>({ queryKey: ["ug-programmes"], queryFn: async () => (await api.get("/ug/programmes")).data });
   const { data: calendars = [] } = useQuery<Calendar[]>({ queryKey: ["ams-calendars"], queryFn: async () => (await api.get("/academic/calendars")).data });
   const create = useMutation({
-    mutationFn: async () => (await api.post("/ug/moderation/committees", { calendar_id: calendarId, program_id: programId, professional_year: Number(year) })).data as { id: string },
+    mutationFn: async () => (await api.post("/ug/moderation/committees", { calendar_id: calendarId, program_id: programId, professional_year: Number(year), college_id: collegeId })).data as { id: string },
     onSuccess: (r) => { toast.success("Moderation committee formed."); setYear(""); onCreated(r.id); },
     onError: (e) => toast.error(errText(e)),
   });
@@ -78,19 +81,23 @@ function CreateCommittee({ onCreated }: { onCreated: (id: string) => void }) {
           <option value="">Academic year…</option>
           {calendars.map((c) => <option key={c.id} value={c.id}>{c.academic_year}</option>)}
         </select>
-        <select value={programId} onChange={(e) => setProgramId(e.target.value)} className={field} aria-label="UG programme">
+        <select value={programId} onChange={(e) => { setProgramId(e.target.value); setCollegeId(""); }} className={field} aria-label="UG programme">
           <option value="">UG programme…</option>
           {programmes.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+        <select value={collegeId} onChange={(e) => setCollegeId(e.target.value)} className={field} aria-label="College">
+          <option value="">College…</option>
+          {colleges.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
         <select value={year} onChange={(e) => setYear(e.target.value)} className={field} aria-label="Professional year">
           <option value="">Professional year…</option>
           {[1, 2, 3, 4].map((y) => <option key={y} value={y}>{UG_YEAR_LABELS[y]}</option>)}
         </select>
-        <button disabled={!programId || !calendarId || !year || create.isPending} onClick={() => create.mutate()} className={`${btn} bg-[#0D6E6E] text-white hover:bg-[#0a5858]`}>
+        <button disabled={!programId || !calendarId || !collegeId || !year || create.isPending} onClick={() => create.mutate()} className={`${btn} bg-[#0D6E6E] text-white hover:bg-[#0a5858]`}>
           {create.isPending ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />} Form committee
         </button>
       </div>
-      <p className="text-xs text-gray-500 mt-2">The Dean chairs every committee. Professors 1 and 2 are appointed by the Incharge Academic Cell (UG) or the Super Admin.</p>
+      <p className="text-xs text-gray-500 mt-2">Each college has its own committee, chaired by that college's Dean. Professors 1 and 2 are appointed by the Incharge Academic Cell (UG) or the Super Admin.</p>
     </div>
   );
 }
@@ -225,7 +232,7 @@ function Decision({ p, kind, onDone }: { p: Proposal; kind: "review" | "dean"; o
   );
 }
 
-function CommitteeDetail({ id, batch, onChanged }: { id: string; batch: { calendarId: string; programId: string; professionalYear: number }; onChanged: () => void }) {
+function CommitteeDetail({ id, batch, onChanged }: { id: string; batch: { calendarId: string; programId: string; professionalYear: number; collegeId: string }; onChanged: () => void }) {
   const qc = useQueryClient();
   const { data: d, isLoading, isError, error } = useQuery<Detail>({ queryKey: ["ug-mod-committee", id], queryFn: async () => (await api.get(`/ug/moderation/committees/${id}`)).data });
   const refresh = () => { qc.invalidateQueries({ queryKey: ["ug-mod-committee", id] }); onChanged(); };
@@ -356,10 +363,10 @@ export default function UgModerationPage() {
           : committees.length === 0 ? <div className="text-center py-12 text-gray-600">{role === "faculty" || role === "hod" ? "You are not a member of any UG moderation committee." : "No moderation committees yet."}</div>
           : (
             <table className="w-full text-sm">
-              <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10"><tr>{["Academic year", "Programme", "Professional year", "Members", "Pending", "Status", ""].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
+              <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10"><tr>{["Academic year", "Programme", "College", "Professional year", "Members", "Pending", "Status", ""].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
               <tbody>{committees.map((c, i) => (
                 <tr key={c.id} className={openId === c.id ? "bg-[#E6F4F4]" : i % 2 === 0 ? "bg-white" : "bg-gray-50/50"}>
-                  <td className="px-4 py-3">{c.academic_year ?? "—"}</td><td className="px-4 py-3">{c.program}</td><td className="px-4 py-3">{c.professional_year_label}</td>
+                  <td className="px-4 py-3">{c.academic_year ?? "—"}</td><td className="px-4 py-3">{c.program}</td><td className="px-4 py-3">{c.college ?? "—"}</td><td className="px-4 py-3">{c.professional_year_label}</td>
                   <td className="px-4 py-3">{c.members} / 2</td>
                   <td className="px-4 py-3">{c.pending ? <Badge s={c.pending} /> : "—"}</td>
                   <td className="px-4 py-3">{c.status === "moderated" ? <span className="text-green-700 font-semibold">Moderated {when(c.moderated_at)}</span> : <span className="text-amber-700 font-semibold">Open</span>}</td>
@@ -370,7 +377,7 @@ export default function UgModerationPage() {
           )}
       </div>
       {openId && (() => { const c = committees.find((x) => x.id === openId);
-        return c ? <CommitteeDetail key={openId} id={openId} batch={{ calendarId: c.calendar_id, programId: c.program_id, professionalYear: c.professional_year }} onChanged={refreshList} /> : null; })()}
+        return c ? <CommitteeDetail key={openId} id={openId} batch={{ calendarId: c.calendar_id, programId: c.program_id, professionalYear: c.professional_year, collegeId: c.college_id }} onChanged={refreshList} /> : null; })()}
     </div>
   );
 }
