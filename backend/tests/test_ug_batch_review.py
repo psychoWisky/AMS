@@ -164,6 +164,8 @@ async def t_two_colleges_of_one_programme_are_separate_batches():
     assert (await api("POST", "/ug/batch-review/decide", "incv", json={**bb, "decision": "return"})).json()["state"] == "cleared"
     r = await api("POST", "/ug/results/coe/publish", "coe", json={"result_ids": [res[uid("ca")], res[uid("cb")]]})
     assert r.json()["published"] == [res[uid("cb")]] and "forwarded" in refused(r)[res[uid("ca")]], r.text                                          # B published, A still waits
+    rows = (await api("GET", "/results/tracking", "cb")).json()["rows"]                                                                              # Result Tracking counts the published UG result
+    assert rows and all(r["status"] == "compiled" for r in rows if r["course_code"] == f"ZZBR2{H.TAG}"), rows
     # each Dean sees only their own college's batch and committee
     q = lambda col: f"/ug/batch-review?calendar_id={cal}&program_id={W['pa']}&professional_year=1&college_id={col}"                                   # noqa: E731
     assert (await api("GET", q(W["college_b"]), "dean_b")).status_code == 200 and (await api("GET", q(W["ug_college"]), "dean_b")).status_code == 404

@@ -240,6 +240,11 @@ async def result_tracking(
         .join(StudentSemesterResult, StudentSemesterResult.id == StudentSemesterResultCourse.result_id)
         .where(StudentSemesterResult.student_id == user.id, StudentSemesterResult.status == "published")
     )).scalars().all())
+    from app.models.ug import UgYearResult, UgYearResultCourse   # UG: a published professional-year result containing the course
+    published |= set((await db.execute(
+        select(UgYearResultCourse.offering_id).join(UgYearResult, UgYearResult.id == UgYearResultCourse.result_id)
+        .where(UgYearResult.student_id == user.id, UgYearResult.status == "published")
+    )).scalars().all())
 
     filters_years, filters_sems, rows = {}, {}, []
     for e in enrollments:

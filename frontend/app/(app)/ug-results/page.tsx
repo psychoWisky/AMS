@@ -122,6 +122,8 @@ export default function UgResultsPage() {
 
   const toggle = (id: string) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const th = "text-left px-4 py-3 font-semibold text-gray-700";
+  const done = (s: StudentRow) => s.result?.status === "published" && s.result.outcome === "pass";   // nothing left to compile or publish
+  const todo = students.filter((s) => !done(s));
   const canPublish = students.some((s) => picked.has(s.student_id) && s.result);
 
   return (
@@ -161,13 +163,13 @@ export default function UgResultsPage() {
           : (
             <table className="w-full text-sm">
               <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10"><tr>
-                <th className={th}><input type="checkbox" aria-label="Select all" checked={picked.size === students.length} onChange={() => setPicked(picked.size === students.length ? new Set() : new Set(students.map((s) => s.student_id)))} /></th>
+                <th className={th}><input type="checkbox" aria-label="Select all" checked={todo.length > 0 && picked.size === todo.length} disabled={todo.length === 0} onChange={() => setPicked(picked.size === todo.length ? new Set() : new Set(todo.map((s) => s.student_id)))} /></th>
                 {["Student", "Roll No", "Courses finalised", "Ready", "F / P / AB", "Result", "GPA", "Status", ""].map((h) => <th key={h} className={th}>{h}</th>)}
               </tr></thead>
               <tbody>
                 {students.map((s, i) => (
                   <tr key={s.student_id} className={errors[s.student_id] ? "bg-red-50" : i % 2 === 0 ? "bg-white" : "bg-gray-50/50"}>
-                    <td className="px-4 py-3"><input type="checkbox" checked={picked.has(s.student_id)} onChange={() => toggle(s.student_id)} aria-label={`Select ${s.name}`} /></td>
+                    <td className="px-4 py-3"><input type="checkbox" checked={picked.has(s.student_id)} disabled={done(s)} title={done(s) ? "Already published" : undefined} onChange={() => toggle(s.student_id)} aria-label={`Select ${s.name}`} /></td>
                     <td className="px-4 py-3">{s.name}{errors[s.student_id] && <span className="block text-xs text-red-600">{errors[s.student_id]}</span>}</td>
                     <td className="px-4 py-3">{s.roll_no ?? "—"}</td>
                     <td className="px-4 py-3">{s.courses_finalized} / {s.courses_total}{count(s.pending_courses) > 0 && <span className="block text-xs text-amber-700">{count(s.pending_courses)} pending</span>}</td>
