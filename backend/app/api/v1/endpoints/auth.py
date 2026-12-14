@@ -116,6 +116,11 @@ class CreateUserRequest(BaseModel):
     program_id: Optional[UUID] = None
     employee_id: Optional[str] = None
     student_roll: Optional[str] = None
+
+    @field_validator("mobile")
+    @classmethod
+    def _mobile(cls, v):
+        return pf.check_mobile(v)  # optional: blank -> None
     admission_year: Optional[int] = None
     # College/Outstation + Department-mapping task (this revision) — Super
     # Admin may assign a College/Outstation at creation time, same as Edit

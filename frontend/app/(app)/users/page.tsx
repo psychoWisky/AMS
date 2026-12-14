@@ -201,6 +201,7 @@ export default function UsersPage() {
     mutationFn: () => api.post("/auth/users", {
       ...form,
       middle_name: form.middle_name || null,
+      mobile: form.mobile.trim() || null,
       department_id: form.department_id || null,
       program_id: form.program_id || null,
       college_id: form.college_id || null,
@@ -398,7 +399,7 @@ export default function UsersPage() {
             <div className="space-y-3">
               {[["Email", "email", "email"], ["Password", "password", "password"], ["First Name", "first_name", "text"], ["Middle Name", "middle_name", "text"], ["Last Name", "last_name", "text"], ["Designation", "designation", "text"], ["Mobile", "mobile", "text"]].map(([label, key, type]) => (
                 <div key={key}>
-                  <label className="block text-base font-semibold text-gray-700 mb-1">{label}{key === "middle_name" && <span className="font-normal text-gray-500"> (optional)</span>}</label>
+                  <label className="block text-base font-semibold text-gray-700 mb-1">{label}{(key === "middle_name" || key === "mobile") && <span className="font-normal text-gray-500"> (optional)</span>}</label>
                   {key === "designation" ? (
                     <select value={form.designation} onChange={(e) => setForm((f) => ({ ...f, designation: e.target.value }))}
                       className="w-full border border-gray-300 rounded-xl px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-[#0D6E6E]">
