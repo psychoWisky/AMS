@@ -202,8 +202,8 @@ function PpwEditor({ ppw }: { ppw: Ppw }) {
   // courses?classification=...&department_id=...`) narrows department for
   // major/minor/supporting per the approved rules (own department for
   // Major; excludes own for Minor, narrowed further once a Minor department
-  // is established; LPM-only for the first Supporting pick, LPM+non-Major/
-  // Minor once one Supporting selection exists), AND applies the student's
+  // is established; any department except Major/Minor for Supporting, LPM
+  // staying allowed), AND applies the student's
   // own chosen `department_id` on top as a plain filter. Both are UX only,
   // never the authorization boundary (add_ppw_course independently
   // re-validates regardless of what this list contains).

@@ -109,7 +109,7 @@ from app.core.student_scope import (
 # exact same controlled vocabulary, never a second/duplicated one.
 from app.core.classification import (
     ClassificationError, PPW_CLASSIFICATIONS, PPW_CLASSIFICATION_LABELS, get_lpm_department_id, validate_major, validate_minor,
-    validate_minor_supporting_exclusion, validate_supporting, validate_supporting_has_lpm,
+    validate_minor_supporting_exclusion, validate_supporting,
 )
 
 router = APIRouter(prefix="/enrollment", tags=["Enrollment"])
@@ -1424,25 +1424,6 @@ async def submit_registration_card(
         raise HTTPException(400, "Add at least one course before submitting the Registration Card.")
     if not all(i.status == "approved" for i in items):
         raise HTTPException(400, "All selected courses must be approved by their Course Teacher before submitting the Registration Card.")
-
-    # Expanded-selection task (this revision) — the "at least one Supporting
-    # selection must be from LPM" rule is checked HERE, once, at the
-    # completion checkpoint (never per-add — see classification.py's
-    # docstring), against the FULL semester-scoped set (matching every other
-    # Supporting/credit computation in this file, e.g. `_semester_active_
-    # credits`/`_registration_dict`) so a legacy, non-registration-linked
-    # Supporting row still counts. A student with zero Supporting selections
-    # is unaffected (Supporting remains optional).
-    all_active = await _semester_scoped_enrollments(r.student_id, r.semester_id, db)
-    supporting_dept_ids = [
-        e.offering.department_id for e in all_active
-        if e.status != "withdrawn" and e.classification == "supporting" and e.offering
-    ]
-    lpm_department_id = await get_lpm_department_id(db)
-    try:
-        validate_supporting_has_lpm(supporting_dept_ids, lpm_department_id)
-    except ClassificationError as exc:
-        raise HTTPException(400, str(exc))
 
     rc = await research_credit.status(db, r.student_id, r.semester_id)
     if rc["is_final"] and rc["remaining"]:

@@ -58,7 +58,7 @@ from app.core.student_scope import (
 # Course Registration (enrollment.py); see its docstring for the full rules.
 from app.core.classification import (
     ClassificationError, get_lpm_department_id, validate_major, validate_minor,
-    validate_minor_supporting_exclusion, validate_supporting, validate_supporting_has_lpm,
+    validate_minor_supporting_exclusion, validate_supporting,
 )
 
 router = APIRouter(prefix="/ppw", tags=["PPW"])
@@ -543,13 +543,8 @@ async def list_available_courses(
     - minor: excludes the student's own department; if a Minor selection
       already exists, narrowed further to that exact department (a student
       already committed to one Minor department cannot browse others).
-    - supporting: if the student has 0 Supporting selections so far, only
-      LPM (guides the required "one from LPM" pick, picked first by
-      construction); with 1 OR MORE already selected — any count, not just
-      the old "exactly 1" — LPM + every department except the student's
-      Major/Minor (expanded-selection task, this revision: the query logic
-      below was already count-generic for this branch; only this comment's
-      wording was stale).
+    - supporting: every department except the student's Major/Minor, plus
+      LPM (the existing exemption). There is no "must include LPM" rule.
     - research/seminar/compulsory/omitted: unchanged, no department filter.
 
     PPW Add Course dialog task (this revision) — the optional `department_id`
@@ -603,26 +598,15 @@ async def list_available_courses(
                 q = q.where(Course.id.not_in(existing_supporting_course_ids))
         elif classification == "supporting":
             lpm_department_id = await get_lpm_department_id(db)
-            existing_supporting_dept_ids = [
-                pc.course.department_id for pc in existing_courses if pc.classification == "supporting" and pc.course
-            ]
-            if len(existing_supporting_dept_ids) == 0:
+            existing_minor_dept_id = next(
+                (pc.course.department_id for pc in existing_courses if pc.classification == "minor" and pc.course), None,
+            )
+            exclude = {d for d in (student_department_id, existing_minor_dept_id) if d}
+            if exclude:                       # every department except Major/Minor; LPM stays allowed (the existing exemption); no "must include LPM" rule
+                conditions = [Course.department_id.not_in(exclude)]
                 if lpm_department_id:
-                    q = q.where(Course.department_id == lpm_department_id)
-            else:
-                existing_minor_dept_id = next(
-                    (pc.course.department_id for pc in existing_courses if pc.classification == "minor" and pc.course), None,
-                )
-                exclude = {d for d in (student_department_id, existing_minor_dept_id) if d}
-                if lpm_department_id:
-                    conditions = [Course.department_id == lpm_department_id]
-                    if exclude:
-                        conditions.append(Course.department_id.not_in(exclude))
-                    else:
-                        conditions.append(Course.department_id.is_not(None))
-                    q = q.where(or_(*conditions))
-                elif exclude:
-                    q = q.where(Course.department_id.not_in(exclude))
+                    conditions.append(Course.department_id == lpm_department_id)
+                q = q.where(or_(*conditions))
             if existing_minor_course_ids:
                 q = q.where(Course.id.not_in(existing_minor_course_ids))
 
@@ -1056,20 +1040,6 @@ async def submit_ppw(
     ]
     if missing:
         raise HTTPException(400, f"Please complete the following before submitting: {', '.join(missing)}.")
-
-    # Expanded-selection task (this revision) — "at least one Supporting
-    # selection must be from LPM" is checked HERE, once, at the completion
-    # checkpoint (PPW submission) — never per-add (`add_ppw_course`), since a
-    # student adding Supporting courses one at a time must not be blocked
-    # mid-way through. A student with zero Supporting selections is
-    # unaffected (Supporting remains optional). See classification.py's
-    # `validate_supporting_has_lpm` docstring for the full reasoning.
-    supporting_dept_ids = [pc.course.department_id for pc in p.courses if pc.classification == "supporting" and pc.course]
-    lpm_department_id = await get_lpm_department_id(db)
-    try:
-        validate_supporting_has_lpm(supporting_dept_ids, lpm_department_id)
-    except ClassificationError as exc:
-        raise HTTPException(400, str(exc))
 
     committee_result = await db.execute(
         select(AdvisoryCommittee)

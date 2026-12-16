@@ -404,10 +404,6 @@ function PgCourseRegistration() {
   // department regardless of what this client-side filter shows.
   const lpmDepartmentId = departments.find((d) => d.code === "LPM")?.id;
   const existingMinorDeptId = activeItems.find((it) => it.classification === "minor")?.department_id ?? null;
-  const existingSupportingDeptIds = activeItems
-    .filter((it) => it.classification === "supporting")
-    .map((it) => it.department_id)
-    .filter((id): id is string => !!id);
   function classificationAllowsDepartment(o: Offering): boolean {
     if (classification === "major") return o.department_id === user?.department_id;
     if (classification === "minor") {
@@ -415,7 +411,7 @@ function PgCourseRegistration() {
       return o.department_id !== user?.department_id;
     }
     if (classification === "supporting") {
-      if (existingSupportingDeptIds.length === 0) return !!lpmDepartmentId && o.department_id === lpmDepartmentId;
+      // No "must include LPM" rule (removed): any department except Major/Minor; LPM stays allowed (the existing exemption).
       const isLpm = !!lpmDepartmentId && o.department_id === lpmDepartmentId;
       if (isLpm) return true;
       return o.department_id !== user?.department_id && o.department_id !== existingMinorDeptId;

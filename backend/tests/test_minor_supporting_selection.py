@@ -4,9 +4,8 @@ two Supporting courses are now allowed (`app/core/classification.py`'s old
 2-course Supporting cap is removed; Minor was never count-limited), the
 20-credit Course Registration limit is preserved unchanged, PPW gets no
 credit ceiling, Minor and Supporting selections must never share the same
-underlying `Course.id`, and at least one Supporting selection must be from
-LPM — checked once, at the COMPLETION checkpoint (PPW/Registration-Card
-submission), not per-add.
+underlying `Course.id`. (The old "at least one Supporting selection must be
+from LPM" completion rule was REMOVED by AVFU decision; submission no longer checks it.)
 
 Covers both consumers of the shared `app/core/classification.py` module:
 PPW (`add_ppw_course`/`submit_ppw`) and Course Registration
@@ -14,7 +13,7 @@ PPW (`add_ppw_course`/`submit_ppw`) and Course Registration
 count/mutual-exclusion rules are exercised exhaustively via Course
 Registration (which also has the more interesting batch/offering-vs-course
 semantics); PPW gets a smaller, CONFIRMING set of tests for its own
-specific behaviors (single-add flow, submit-time LPM check, no credit
+specific behaviors (single-add flow, no credit
 ceiling). Major/Minor/Supporting Discipline auto-derivation — formerly
 covered here — was superseded by the manual discipline-selection task;
 see test_manual_discipline_selection.py.
@@ -341,14 +340,17 @@ async def t_ppw_no_credit_ceiling():
     assert r.json()["total_credits"] == 8, r.json()["total_credits"]
 
 
-async def t_ppw_submit_blocked_without_any_lpm_supporting():
+async def t_ppw_submit_does_not_require_an_lpm_supporting():
     """Manual discipline-selection task (this revision) superseded the old
     auto-derivation of Major/Minor/Supporting Discipline — `submit_ppw` now
     additionally requires the three discipline ids to be explicitly set
     before it will even reach this LPM-completion check, so they're supplied
     here via the new `/ppw/{id}` PATCH fields too (see
     test_manual_discipline_selection.py for dedicated coverage of the
-    discipline-selection feature itself)."""
+    discipline-selection feature itself).
+
+    The old "at least one Supporting selection must be from LPM" rule was REMOVED (AVFU decision): a PPW with only a non-LPM Supporting selection must
+    no longer be refused for that reason."""
     await _mk_ppw_student("ppw_nolpm")
     ppw_id = await _mk_ppw("ppw_nolpm")
     await _ppw_add(ppw_id, "ppw_nolpm", "minor1", "minor")  # satisfies the unrelated "Minor field required" submit check
@@ -360,7 +362,8 @@ async def t_ppw_submit_blocked_without_any_lpm_supporting():
     })
     assert r.status_code == 200, r.text
     r2 = await _call("PATCH", f"/ppw/{ppw_id}/submit", TOK["ppw_nolpm"])
-    assert r2.status_code == 400 and "LPM" in r2.json()["detail"], r2.text
+    assert "LPM" not in r2.text, r2.text
+    assert r2.status_code == 200, r2.text
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -521,7 +524,7 @@ async def t_credit_limit_adding_minor_supporting_above_20_rejected():
     assert r.status_code == 400 and "20" in r.json()["detail"], r.text
 
 
-# ── Supporting-LPM completion check at Registration Card submission ─────────
+# ── Registration Card submission no longer requires an LPM Supporting selection ─────────
 
 async def _setup_submit_student() -> None:
     d1 = S["D1"]
@@ -531,7 +534,7 @@ async def _setup_submit_student() -> None:
     await _mk_committee("s_submit2", "ma1")
 
 
-async def t_registration_submit_blocked_without_any_lpm_supporting():
+async def t_registration_submit_does_not_require_an_lpm_supporting():
     r = await _call("POST", "/enrollment/register", TOK["s_submit1"], json={
         "calendar_id": str(S["SEM"].calendar_id), "semester_id": str(S["SEM"].id),
         "offering_ids": [str(O["sup_other1"])], "classifications": {str(O["sup_other1"]): "supporting"},
@@ -545,7 +548,8 @@ async def t_registration_submit_blocked_without_any_lpm_supporting():
     ra = await _call("PATCH", f"/enrollment/{enrollment.id}", TOK["teacher1"], params={"status": "approved"})
     assert ra.status_code == 200, ra.text
     rs = await _call("POST", f"/enrollment/registrations/{reg_id}/submit", TOK["s_submit1"])
-    assert rs.status_code == 400 and "LPM" in rs.json()["detail"], rs.text
+    assert "LPM" not in rs.text, rs.text                       # the "at least one Supporting from LPM" rule was removed (AVFU decision)
+    assert rs.status_code == 200, rs.text
 
 
 async def t_registration_submit_succeeds_with_lpm_supporting():
@@ -594,7 +598,7 @@ async def main() -> None:
             "PPW: Minor from wrong department rejected": t_ppw_minor_wrong_department_rejected,
             "PPW: more than two Supporting courses (with LPM) succeeds": t_ppw_more_than_two_supporting_courses_with_lpm_succeeds,
             "PPW: Supporting from Major/Minor department rejected": t_ppw_supporting_from_major_or_minor_department_rejected,
-            "PPW: submit blocked without any LPM Supporting selection": t_ppw_submit_blocked_without_any_lpm_supporting,
+            "PPW: submit does not require an LPM Supporting selection (rule removed)": t_ppw_submit_does_not_require_an_lpm_supporting,
             "PPW: Minor/Supporting mutual exclusion (same course) rejected": t_ppw_minor_supporting_mutual_exclusion_same_course,
             "PPW: different courses in Minor and Supporting succeeds": t_ppw_different_courses_minor_and_supporting_succeeds,
             "PPW: no credit ceiling": t_ppw_no_credit_ceiling,
@@ -612,7 +616,7 @@ async def main() -> None:
             "Credit limit: above 20 credits rejected": t_credit_limit_above_20_rejected,
             "Credit limit: adding Minor/Supporting courses is still credit-checked (smoke)": t_credit_limit_adding_minor_supporting_above_20_rejected,
             "Build dedicated students for the submit-time LPM completion check": _setup_submit_student,
-            "Registration: submit blocked without any LPM Supporting selection": t_registration_submit_blocked_without_any_lpm_supporting,
+            "Registration: submit does not require an LPM Supporting selection (rule removed)": t_registration_submit_does_not_require_an_lpm_supporting,
             "Registration: submit succeeds with an LPM Supporting selection present": t_registration_submit_succeeds_with_lpm_supporting,
             # Backward compatibility
             "Backward-compat: existing registration remains readable": t_existing_registration_still_readable,

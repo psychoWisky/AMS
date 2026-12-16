@@ -20,33 +20,13 @@ Approved rules (confirmed, not assumptions):
   IS LPM (`Department.code == "LPM"`) is always allowed, regardless of the
   student's Major/Minor department (LPM is the unconditionally-permitted
   slot). Any selection whose department is NOT LPM must differ from both the
-  student's Major and Minor department. **At least one Supporting selection
-  must be from LPM, regardless of the total count** — AVFU-confirmed, this
-  revision. This can only be known once the student's FULL intended
-  Supporting set is in hand, so — unlike the department-exclusion checks
-  above, which still run on every individual add — this specific condition
-  is deliberately NOT checked by `validate_supporting` itself (a student
-  building up their selection incrementally, one non-LPM course at a time,
-  must not be blocked mid-way through). It is checked once, by
-  `validate_supporting_has_lpm` below, at the point each feature considers
-  its Supporting selection set COMPLETE: PPW submission (`submit_ppw`) and
-  Course Registration Card submission (`submit_registration_card`) — see
-  those functions' own call sites for why those are the correct checkpoints.
-  Supporting Discipline derivation (confirmed rule, unchanged by this
-  revision): a Supporting course from LPM is compulsory; if the OTHER
-  Supporting course is also LPM, Supporting Discipline is LPM; if the other
-  belongs to a different department, that department becomes the Supporting
-  Discipline. This is well-defined for exactly one LPM + one non-LPM
-  selection (the case this rule's own wording describes: "the OTHER
-  Supporting course", singular). **With three or more Supporting selections
-  spanning more than one NON-LPM department, this derivation is genuinely
-  ambiguous** — AVFU's confirmed rule does not say which of several non-LPM
-  departments should be shown, and nothing in this module enforces that all
-  non-LPM Supporting selections share one department (unlike Minor, which
-  does enforce single-department consistency) — deliberately NOT invented
-  here; see `enrollment.py`'s/`ppw.py`'s own discipline-derivation functions'
-  docstrings for this same flagged ambiguity, preserved as a documented open
-  question, not silently resolved.
+  student's Major and Minor department.
+  The earlier "at least one Supporting selection must be from LPM" rule has been
+  REMOVED (AVFU decision): choosing suitable Supporting courses is the
+  student's and the faculty's responsibility, not an AMS rule. LPM stays only
+  as the exemption above; nothing requires it. Disciplines (Major / Minor /
+  Supporting) are entered by the student, never derived from the selected
+  courses, so nothing else depended on that rule.
 - Minor/Supporting mutual exclusion (AVFU-confirmed, this revision): the SAME
   underlying `Course.id` may never be selected as both Minor and Supporting
   for the same student+PPW or student+semester — compared by `Course.id`
@@ -58,12 +38,8 @@ Approved rules (confirmed, not assumptions):
   documented anywhere in this repository's business logic, so none is
   invented here.
 
-Deliberately NOT implemented here (explicit instruction): which specific LPM
-course(s) the university designates as compulsory — that is an offline,
-non-technical decision communicated to students directly; nothing in this
-module or its callers hard-codes a course ID list or adds configuration for
-it. Only the structural "at least one Supporting selection must be from LPM"
-rule is enforced, and only at the completion checkpoints described above.
+Nothing here hard-codes which LPM (or any other) courses are designated; that is
+communicated to students offline.
 """
 from typing import Optional, Sequence
 from uuid import UUID
@@ -125,39 +101,18 @@ def validate_supporting(
     major_department_id: Optional[UUID],
     minor_department_id: Optional[UUID],
 ) -> None:
-    """Per-selection department check ONLY — no count limit, and deliberately
-    NOT the "at least one LPM" rule (that is checked once, at completion, by
-    `validate_supporting_has_lpm` below — see this module's docstring for
-    why). Called on every individual Supporting add, in both PPW and Course
-    Registration, exactly as before this revision."""
+    """Per-selection department check ONLY — no count limit and no "must include
+    LPM" rule (removed). Called on every individual Supporting add, in both PPW
+    and Course Registration."""
     if not course_department_id:
         raise ClassificationError("This course has no department and cannot be selected as Supporting.")
 
     is_lpm = bool(lpm_department_id) and course_department_id == lpm_department_id
     if not is_lpm:
         if major_department_id and course_department_id == major_department_id:
-            raise ClassificationError("A non-LPM Supporting selection cannot be from your Major department.")
+            raise ClassificationError("A Supporting course cannot be from your Major department.")
         if minor_department_id and course_department_id == minor_department_id:
-            raise ClassificationError("A non-LPM Supporting selection cannot be from your Minor department.")
-
-
-def validate_supporting_has_lpm(
-    supporting_department_ids: Sequence[Optional[UUID]],
-    lpm_department_id: Optional[UUID],
-) -> None:
-    """Completion-time check (expanded-selection task, this revision) — call
-    once, when the Supporting selection set is considered COMPLETE: PPW
-    submission (`submit_ppw`) or Course Registration Card submission
-    (`submit_registration_card`). Never called per-add — a student building
-    up Supporting selections one non-LPM course at a time must not be
-    blocked mid-way through; only the FINAL, submitted set must satisfy this.
-    A student with ZERO Supporting selections is not affected (Supporting
-    remains optional overall, unchanged from before this revision) — this
-    only fires once at least one Supporting selection exists."""
-    if not supporting_department_ids:
-        return
-    if lpm_department_id is None or lpm_department_id not in supporting_department_ids:
-        raise ClassificationError("At least one Supporting selection must be from LPM.")
+            raise ClassificationError("A Supporting course cannot be from your Minor department.")
 
 
 def validate_minor_supporting_exclusion(
