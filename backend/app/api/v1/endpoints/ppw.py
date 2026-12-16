@@ -34,6 +34,7 @@ from app.core.master_otp import is_master_otp
 from app.core.email import send_email
 from app.core.dependencies import get_current_user, require_roles, require_incharge_academic_cell, find_role_holder_in_department
 from app.models.user import User, UserRole, Program, Department
+from app.core.letterhead import faculty_line
 from app.models.course import Course
 from app.models.academic import AcademicCalendar, Semester
 from app.models.research import AdvisoryCommittee, CommitteeMember
@@ -398,10 +399,9 @@ def _student_header(student: User) -> dict:
         "program_name": program.name if program else None,
         "program_level": program.level if program else None,
         "department_name": department.name if department else None,
-        # BUSINESS_LOGIC.md Open Question 28 precedent (research.py/courses.py) —
-        # "College" has no confirmed data-model mapping; department.stream is
-        # reused here as the same existing best-analogue, not asserted equivalent.
-        "college_name": department.stream if department else None,
+        # The student's own college (same canonical source as research.py / the Registration Card); was `department.stream`, only a "fisheries"/"veterinary" tag.
+        "college_name": student.college.name if student and student.college else None,
+        "faculty_name": faculty_line(program),                       # Program.faculty
         "admission_year": student.admission_year,
     }
 
@@ -484,6 +484,7 @@ _PPW_LOAD_OPTIONS = (
     # loaded directly (User.department_id), not via student.program.department
     # (Program no longer has a single Department to eager-load through).
     selectinload(Ppw.student).selectinload(User.department),
+    selectinload(Ppw.student).selectinload(User.college),
     selectinload(Ppw.courses).selectinload(PpwCourse.course).selectinload(Course.department),
     # Manual discipline-selection task (this revision).
     selectinload(Ppw.major_department),

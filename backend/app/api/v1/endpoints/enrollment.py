@@ -80,7 +80,8 @@ from app.core.withdrawal import drop_withdrawn
 from app.db.base import get_db
 from app.core.request_tracker import log_event
 from app.core.dependencies import get_current_user, require_roles, require_incharge_academic_cell, require_advisory_committee_established, find_role_holder_in_department
-from app.models.user import User, UserRole, Program, Department
+from app.models.user import User, UserRole, Program, Department, College
+from app.core.letterhead import faculty_line
 from app.models.enrollment import StudentEnrollment, CourseRegistration, WithdrawalRequest
 from app.models.course import Course, CourseOffering, OfferingFaculty
 from app.models.academic import AcademicCalendar, Semester
@@ -621,6 +622,7 @@ async def _registration_dict(r: CourseRegistration, db: AsyncSession) -> dict:
     # touched by this addition — a couple of small extra read-only queries,
     # no different from what the PDF path already does for the same data.
     department = await db.get(Department, r.student.department_id) if r.student and r.student.department_id else None
+    college = await db.get(College, r.student.college_id) if r.student and r.student.college_id else None
     semester = await db.get(Semester, r.semester_id)
     calendar = await db.get(AcademicCalendar, r.calendar_id)
     ma_id = await _get_major_advisor_id(r.student_id, db)
@@ -657,6 +659,8 @@ async def _registration_dict(r: CourseRegistration, db: AsyncSession) -> dict:
         "program_name": r.student.program.name if r.student and r.student.program else None,
         "program_level": r.student.program.level if r.student and r.student.program else None,
         "department_name": department.name if department else None,
+        "faculty_name": faculty_line(r.student.program if r.student else None),     # from Program.faculty
+        "college_name": college.name if college else None,                           # the student's own college
         "semester_name": semester.name if semester else None,
         "academic_year": calendar.academic_year if calendar else None,
         "major_advisor_name": major_advisor.full_name if major_advisor else None,
@@ -1485,6 +1489,7 @@ async def _build_registration_card_context(r: CourseRegistration, db: AsyncSessi
     student = await db.get(User, r.student_id)
     program = await db.get(Program, student.program_id) if student and student.program_id else None
     department = await db.get(Department, student.department_id) if student and student.department_id else None
+    college = await db.get(College, student.college_id) if student and student.college_id else None
     semester = await db.get(Semester, r.semester_id)
     calendar = await db.get(AcademicCalendar, r.calendar_id)
     ma_id = await _get_major_advisor_id(r.student_id, db)
@@ -1543,7 +1548,8 @@ async def _build_registration_card_context(r: CourseRegistration, db: AsyncSessi
         "program_name": program.name if program else None,
         "program_level": program.level if program else None,
         "department_name": department.name if department else None,
-        "college_name": department.stream if department else None,  # BUSINESS_LOGIC.md Open Question 28 — same established assumption as PPW/research.py
+        "faculty_name": faculty_line(program),                       # Program.faculty
+        "college_name": college.name if college else None,           # the student's own college (was Department.stream, which is only a "fisheries"/"veterinary" tag)
         "semester_name": semester.name if semester else None,
         "academic_year": calendar.academic_year if calendar else None,
         "major_advisor_name": major_advisor.full_name if major_advisor else None,

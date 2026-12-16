@@ -81,7 +81,7 @@
       <td class="logo-cell">{% if logo_data_uri %}<img src="{{ logo_data_uri }}" alt="AVFU Logo">{% endif %}</td>
       <td>
         <p class="univ-name">ASSAM VETERINARY AND FISHERY UNIVERSITY</p>
-        <p class="univ-sub">Faculty : Faculty of Veterinary Science</p>
+        <p class="univ-sub">Faculty : {{ faculty_name or "—" }}</p>
         <p class="univ-sub">College : {{ student.college or "—" }}</p>
       </td>
       <td class="reg-form"></td>

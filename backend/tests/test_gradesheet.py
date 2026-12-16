@@ -1140,6 +1140,24 @@ async def t_non_credit_su_grades_hod_instructor_and_history():
     assert (await _call("GET", "/grading/history", TOK["s_other"])).status_code == 403
 
 
+async def t_grade_card_faculty_follows_the_programme():
+    """The letterhead faculty is Program.faculty (never hard-coded): Fishery, Veterinary, and unset -> a dash."""
+    from sqlalchemy import update as _upd
+    prog = S["PG"]
+    original = prog.faculty
+    try:
+        for value, expected in (("Fishery", "Faculty : Faculty of Fishery Science"), ("Veterinary", "Faculty : Faculty of Veterinary Science"), (None, "Faculty : —")):
+            async with AsyncSessionLocal() as db:
+                await db.execute(_upd(Program).where(Program.id == prog.id).values(faculty=value))
+                await db.commit()
+            txt = " ".join(_pdf_text(await _call("GET", f"/results/{S['R1_S2']}/grade-card", TOK["s1"])).split())
+            assert expected in txt, (value, txt[:300])
+    finally:
+        async with AsyncSessionLocal() as db:
+            await db.execute(_upd(Program).where(Program.id == prog.id).values(faculty=original))
+            await db.commit()
+
+
 async def t_grade_card_pdf_content_and_security():
     txt = " ".join(_pdf_text(await _call("GET", f"/results/{S['R1_S2']}/grade-card", TOK["s1"])).split())
     for needle in ("ASSAM VETERINARY AND FISHERY UNIVERSITY", "STATEMENT OF MARKS/GRADES", S['PG'].name, "Semester II", f"College : {_LABEL} College", "Faculty : Faculty of Veterinary Science",
@@ -1433,6 +1451,7 @@ async def main() -> None:
             "Gradesheet PDF: no approval information, deemed or otherwise (AX.8)": t_deemed_approval_shown_in_pdf_signatories,
             "NON-CREDIT S/US/I (not in GPA) + HOD-as-instructor via Faculty profile only + Past Gradesheets scope (AX.3/9/10)": t_non_credit_su_grades_hod_instructor_and_history,
             "Grade Card PDF: content, GPA/CGPA, Pass / Pass with Backlogs, authorization": t_grade_card_pdf_content_and_security,
+            "Grade Card PDF: faculty follows Program.faculty": t_grade_card_faculty_follows_the_programme,
             "NEW partial: a subset of students; offering coverage (covered / remaining, per-student status); reviewer sees counts only": t_partial_new_gradesheet_for_a_subset_of_students,
             "NEW partial: a covered student -> 409 naming them; empty selection 400; unregistered 400; outsiders 404/403; nothing created": t_a_student_already_on_a_new_gradesheet_is_rejected_with_clear_errors,
             "NEW partial: the remaining students get further New sheets; once everyone is covered every request is 409": t_remaining_students_get_further_new_gradesheets_until_everyone_is_covered,

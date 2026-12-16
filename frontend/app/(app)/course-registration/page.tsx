@@ -71,7 +71,7 @@ interface Registration {
   // fields, mirroring exactly what the PDF already shows (see
   // `_registration_dict`'s docstring), so an on-page preview never needs
   // the fragile Chromium/PDF pipeline to show the same information.
-  program_name: string | null; program_level: string | null; department_name: string | null;
+  program_name: string | null; program_level: string | null; department_name: string | null; faculty_name: string | null; college_name: string | null;
   semester_name: string | null; academic_year: string | null;
   major_advisor_name: string | null; hod_name: string | null; student_mobile: string | null;
   signatures: { level: string; title: string; signed: boolean; action: string; name: string | null; signed_at: string | null }[];
@@ -836,8 +836,8 @@ function PgCourseRegistration() {
               <div className="border border-gray-300 rounded-xl p-8 max-w-3xl mx-auto text-sm leading-relaxed">
                 <div className="text-center mb-4">
                   <p className="font-bold text-base underline">ASSAM VETERINARY AND FISHERY UNIVERSITY</p>
-                  <p>Faculty : Faculty of Veterinary Science</p>
-                  <p>College : {currentRegistration.department_name ?? "—"}</p>
+                  <p>Faculty : {currentRegistration.faculty_name ?? "—"}</p>
+                  <p>College : {currentRegistration.college_name ?? "—"}</p>
                 </div>
                 <p className="text-center font-bold text-base underline my-4">SEMESTER COURSE REGISTRATION CARD</p>
 

@@ -566,6 +566,28 @@ async def t_cls_unexpected_classification_fails_clearly():
     assert r.status_code == 422, (r.status_code, r.text[:200])
 
 
+async def t_card_faculty_and_college_come_from_the_programme_and_the_student():
+    """The letterhead's faculty is Program.faculty (not hard-coded) and its college is the STUDENT's college, not the department."""
+    from sqlalchemy import update as _upd
+    original = S["PG"].faculty
+    try:
+        for value, expected in (("Fishery", "Faculty of Fishery Science"), ("Veterinary", "Faculty of Veterinary Science"), (None, None)):
+            async with AsyncSessionLocal() as db:
+                await db.execute(_upd(Program).where(Program.id == S["PG"].id).values(faculty=value))
+                await db.commit()
+            text = _pdf_text((await _card(S["REG_A"])).content)
+            assert f"{_LABEL} College" in text, text[:400]
+            if expected:
+                assert expected in text, (value, text[:400])
+                assert all(o not in text for o in ("Faculty of Veterinary Science", "Faculty of Fishery Science") if o != expected), text[:400]
+            else:
+                assert "Faculty of" not in text.split("SEMESTER COURSE REGISTRATION CARD")[0], "an unset faculty is a dash, never a guess"
+    finally:
+        async with AsyncSessionLocal() as db:
+            await db.execute(_upd(Program).where(Program.id == S["PG"].id).values(faculty=original))
+            await db.commit()
+
+
 async def t_cls_api_items_match_pdf_grouping():
     """Preview groups the API's items by `classification`; the PDF must place
     every course under the same heading."""
@@ -600,6 +622,7 @@ async def main() -> None:
             "CLS: NULL classification -> clear 422 naming the course": t_cls_null_classification_fails_clearly,
             "CLS: unexpected classification -> clear 422": t_cls_unexpected_classification_fails_clearly,
             "CLS-G: API item classification == PDF heading (preview/PDF parity)": t_cls_api_items_match_pdf_grouping,
+            "Card letterhead: faculty from Program.faculty, college from the student": t_card_faculty_and_college_come_from_the_programme_and_the_student,
         }
         for name, fn in cases.items():
             await _run(name, fn)

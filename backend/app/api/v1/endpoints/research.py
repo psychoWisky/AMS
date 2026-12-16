@@ -51,6 +51,7 @@ from app.core.faculty_scope import (
     faculty_department_names, list_faculty_with_departments,
 )
 from app.models.user import User, UserRole, Department, Program
+from app.core.letterhead import faculty_line
 from app.models.research import AdvisoryCommittee, CommitteeMember
 from app.models.synopsis import Synopsis, SynopsisApprovalCycle
 from app.models.external_examiner import ExternalExaminerSelection, ExternalExaminerApprovalCycle
@@ -506,6 +507,7 @@ async def _committee_dict(c: AdvisoryCommittee, db: AsyncSession) -> dict:
         # external_examiner.py, orientation.py, auth.py — confirmed by
         # repository-wide search, not a newly invented mapping).
         "college_name": student.college.name if student and student.college else None,
+        "faculty_name": faculty_line(program),                       # Program.faculty
         "research_title": c.research_title, "research_area": c.research_area,
         "stage": c.status,
         "status_label": _STAGE_LABELS.get(c.status, c.status),

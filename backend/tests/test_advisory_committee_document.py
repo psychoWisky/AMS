@@ -248,6 +248,24 @@ async def t_dpgs_approved_committee_downloads_valid_pdf():
     assert len(r.content) > 500, "PDF response unexpectedly tiny"
 
 
+async def t_pdf_faculty_follows_the_programme():
+    """The letterhead faculty is Program.faculty (never hard-coded): Fishery, Veterinary, and unset -> a dash."""
+    from sqlalchemy import update as _upd
+    prog = S["MVSC_PROGRAM"]
+    original = prog.faculty
+    try:
+        for value, expected in (("Fishery", "Faculty : Faculty of Fishery Science"), ("Veterinary", "Faculty : Faculty of Veterinary Science"), (None, "Faculty : —")):
+            async with AsyncSessionLocal() as db:
+                await db.execute(_upd(Program).where(Program.id == prog.id).values(faculty=value))
+                await db.commit()
+            txt = " ".join(_extract_pdf_text((await _call("GET", f"/research/committees/{C['doc1']}/document", TOK["doc1"])).content).split())
+            assert expected in txt, (value, txt[:300])
+    finally:
+        async with AsyncSessionLocal() as db:
+            await db.execute(_upd(Program).where(Program.id == prog.id).values(faculty=original))
+            await db.commit()
+
+
 async def t_pdf_contains_correct_institutional_identity_and_address():
     text_ = S["doc1_pdf_text"]
     assert "assam veterinary and fishery university" in text_.lower(), "missing correct institutional identity"
@@ -382,6 +400,7 @@ async def main() -> None:
             "Build doc2 (members_pending) / doc3 (reverted) fixture committees": t_build_fixture_committees,
             "1: dpgs_approved committee produces a valid downloadable PDF": t_dpgs_approved_committee_downloads_valid_pdf,
             "2: PDF contains correct institutional identity and address": t_pdf_contains_correct_institutional_identity_and_address,
+            "2b: PDF faculty follows Program.faculty": t_pdf_faculty_follows_the_programme,
             "3: PDF contains correct student and committee information": t_pdf_contains_correct_student_and_committee_information,
             "4: PDF does not contain Jorhat": t_pdf_does_not_contain_jorhat,
             "5: PDF does not contain excluded form number / clause text": t_pdf_does_not_contain_excluded_form_number_or_clause_text,

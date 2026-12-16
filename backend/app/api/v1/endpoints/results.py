@@ -44,7 +44,8 @@ from app.models.grading import (
 )
 from app.models.audit import AuditLog
 from app.models.research import AdvisoryCommittee, CommitteeMember
-from app.models.user import User, UserRole
+from app.models.user import User, UserRole, Program
+from app.core.letterhead import faculty_line
 
 router = APIRouter(prefix="/results", tags=["Results"])
 
@@ -536,6 +537,9 @@ async def grade_card(result_id: UUID, db: AsyncSession = Depends(get_db), user: 
     detail = await _result_detail(db, r)
     detail["logo_data_uri"] = get_logo_data_uri()
     detail["dated"] = r.published_at or datetime.now(timezone.utc)
+    # The faculty is not part of the compiled snapshot (no column; adding one needs a migration): it is read from the student's CURRENT programme at print time.
+    stu = await db.get(User, r.student_id)
+    detail["faculty_name"] = faculty_line(await db.get(Program, stu.program_id) if stu and stu.program_id else None)
     html = render_template("grade_card.html", detail)
     safe = re.sub(r"[^A-Za-z0-9_-]", "-", r.student_roll or str(r.student_id))
     return await pdf_response(html, f"GradeCard-{safe}-{re.sub(r'[^A-Za-z0-9_-]', '-', r.semester_name or 'semester')}.pdf", "Grade Card")

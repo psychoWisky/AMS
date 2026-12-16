@@ -92,7 +92,7 @@
       <td>
         <p class="univ-name">ASSAM VETERINARY AND FISHERY UNIVERSITY</p>
         <p class="univ-sub">AVFU, Khanapara - 781022</p>
-        <p class="univ-sub">Faculty : Faculty of Veterinary Science</p>
+        <p class="univ-sub">Faculty : {{ committee.faculty_name or "—" }}</p>
         <p class="univ-sub">College : {{ committee.college_name or "—" }}</p>
       </td>
     </tr>

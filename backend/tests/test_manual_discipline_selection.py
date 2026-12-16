@@ -305,6 +305,24 @@ async def t_ppw_submit_and_document_shows_explicit_disciplines():
     assert S["D_C"].name in text, text
 
 
+async def t_ppw_document_faculty_follows_the_programme():
+    """The letterhead faculty is Program.faculty (never hard-coded): Fishery, Veterinary, and unset -> a dash."""
+    from sqlalchemy import update as _upd
+    prog = S["PG"]
+    original = prog.faculty
+    try:
+        for value, expected in (("Fishery", "Faculty : Faculty of Fishery Science"), ("Veterinary", "Faculty : Faculty of Veterinary Science"), (None, "Faculty : —")):
+            async with AsyncSessionLocal() as db:
+                await db.execute(_upd(Program).where(Program.id == prog.id).values(faculty=value))
+                await db.commit()
+            txt = " ".join(_extract_pdf_text((await _call("GET", f"/ppw/{S['PPW']}/document", TOK["student_ppw"])).content).split())
+            assert expected in txt, (value, txt[:300])
+    finally:
+        async with AsyncSessionLocal() as db:
+            await db.execute(_upd(Program).where(Program.id == prog.id).values(faculty=original))
+            await db.commit()
+
+
 async def t_ppw_backward_compat_no_discipline_selected_still_readable():
     """A PPW that never had any discipline explicitly selected (the
     pre-this-task state every existing PPW is in) must remain fully readable,
@@ -506,6 +524,7 @@ async def main() -> None:
             "PPW: inactive department id rejected, nothing written": t_ppw_reject_inactive_department_id,
             "PPW: editing a previously-selected discipline": t_ppw_edit_previously_selected_discipline,
             "PPW: submit + document shows the explicitly-selected disciplines": t_ppw_submit_and_document_shows_explicit_disciplines,
+            "PPW document: faculty follows Program.faculty": t_ppw_document_faculty_follows_the_programme,
             "PPW: backward-compat — no discipline ever selected, still readable": t_ppw_backward_compat_no_discipline_selected_still_readable,
             "Synopsis: _student_block uses the PPW's explicit disciplines": t_synopsis_student_block_uses_explicit_ppw_disciplines,
             "Synopsis: _student_block falls back to own department when no PPW Major selected": t_synopsis_student_block_falls_back_when_no_ppw_major_selected,
