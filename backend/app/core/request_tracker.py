@@ -127,6 +127,15 @@ def _cycle_family(t: Tracked, cycles, user_of, acted_at_of) -> None:
 
 
 def _finish(t: Tracked) -> Tracked:
+    if t.holder_users and not t.holder_user_roles:
+        # A person named as the holder acts under ONE role (the student, or faculty as Major Advisor / committee member / teacher), so the item
+        # must not appear under their other roles (an HOD who is also faculty). Callers with another kind of holder set this themselves.
+        from app.models.user import UserRole
+        t.holder_user_roles = {UserRole.STUDENT} if t.holder_users == {t.student_id} else {UserRole.FACULTY}
+    return _finish_rest(t)
+
+
+def _finish_rest(t: Tracked) -> Tracked:
     t.participants.update(x for x in (t.student_id, t.initiator_id) if x)
     t.participants.update(t.holder_users)
     t.events.sort(key=lambda e: e.at)
@@ -149,6 +158,7 @@ async def _synopsis(db):
 
 
 async def _thesis(db):
+    from app.models.user import UserRole
     rows = (await db.execute(select(Thesis).options(
         selectinload(Thesis.cycles).selectinload(ThesisApprovalCycle.stages),
         selectinload(Thesis.evaluations).selectinload(ThesisExternalEvaluation.assignment).selectinload(ExternalExaminerAssignment.examiner),
@@ -171,6 +181,7 @@ async def _thesis(db):
             t.stage_label, t.holder_roles = "External Examiner evaluation", set()
             t.holder_users = {ev.assignment.examiner.user_id for ev in th.evaluations
                               if ev.status == "pending" and ev.assignment and ev.assignment.examiner and ev.assignment.examiner.user_id}
+            t.holder_user_roles = {UserRole.EXTERNAL_EXAMINER}
         elif th.status == "incharge_final_pending":
             t.stage_label, t.holder_roles = "Final Gradesheet (Incharge Academic Cell)", {INCHARGE}
         out.append(_finish(t))
@@ -642,6 +653,12 @@ async def _logged(db):
 _REVISION_LABEL = {"synopsis": "Synopsis", "ppw": "PPW", "advisory_committee": "Advisory Committee"}
 
 
+def _revision_initiator_roles(initiator_role) -> set:
+    """The item belongs to the role the initiator acted under, so a person who is also (say) Faculty and HOD sees an HOD-initiated revision only as HOD."""
+    from app.models.user import UserRole
+    return {"student": {UserRole.STUDENT}, "hod": {UserRole.HOD}}.get(initiator_role, {UserRole.FACULTY})  # major advisor
+
+
 async def _revisions(db):
     """Post-approval revisions (BUSINESS_LOGIC.md AS): proceeding approval MA -> HOD -> Incharge, then changes, then
     the original chain (tracked by the original workflow's own row)."""
@@ -673,10 +690,12 @@ async def _revisions(db):
         elif r.status == "editing":
             t.stage_label = "Changes in progress"
             t.holder_users.add(r.student_id if r.initiator_role == "student" else r.initiated_by)
+            t.holder_user_roles = _revision_initiator_roles(r.initiator_role)
         elif r.status == "resubmitted":
             t.stage_label = f"Revised {_REVISION_LABEL[r.module]} under re-approval"
         elif r.status == "reverted" and r.initiated_by:
             t.holder_users.add(r.initiated_by)
+            t.holder_user_roles = _revision_initiator_roles(r.initiator_role)
         out.append(_finish(t))
     return out
 
