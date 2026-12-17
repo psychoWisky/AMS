@@ -402,7 +402,7 @@ function PgCourseRegistration() {
   // used). All of this is UX only, never the authorization boundary —
   // `register_courses` independently re-validates every selection's
   // department regardless of what this client-side filter shows.
-  const lpmDepartmentId = departments.find((d) => d.code === "LPM")?.id;
+  const exemptDepartmentIds = departments.filter((d) => d.code === "LPM" || d.code === "FEES").map((d) => d.id);
   const existingMinorDeptId = activeItems.find((it) => it.classification === "minor")?.department_id ?? null;
   function classificationAllowsDepartment(o: Offering): boolean {
     if (classification === "major") return o.department_id === user?.department_id;
@@ -411,9 +411,8 @@ function PgCourseRegistration() {
       return o.department_id !== user?.department_id;
     }
     if (classification === "supporting") {
-      // No "must include LPM" rule (removed): any department except Major/Minor; LPM stays allowed (the existing exemption).
-      const isLpm = !!lpmDepartmentId && o.department_id === lpmDepartmentId;
-      if (isLpm) return true;
+      // No "must include LPM" rule (removed): any department except Major/Minor; LPM/FEES stay allowed (the existing exemption).
+      if ((!!o.department_id && exemptDepartmentIds.includes(o.department_id))) return true;
       return o.department_id !== user?.department_id && o.department_id !== existingMinorDeptId;
     }
     return true; // compulsory — no department restriction invented; never Course.category-based.

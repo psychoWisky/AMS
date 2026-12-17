@@ -109,7 +109,7 @@ from app.core.student_scope import (
 # app.models.ppw) so Course Registration's classification field uses the
 # exact same controlled vocabulary, never a second/duplicated one.
 from app.core.classification import (
-    ClassificationError, PPW_CLASSIFICATIONS, PPW_CLASSIFICATION_LABELS, get_lpm_department_id, validate_major, validate_minor,
+    ClassificationError, PPW_CLASSIFICATIONS, PPW_CLASSIFICATION_LABELS, get_supporting_exempt_department_ids, validate_major, validate_minor,
     validate_minor_supporting_exclusion, validate_supporting,
 )
 
@@ -980,7 +980,7 @@ async def register_courses(
         existing_supporting_course_ids = {
             e.offering.course_id for e in existing_active if e.classification == "supporting" and e.offering
         }
-        lpm_department_id: Optional[UUID] = None
+        exempt_department_ids: Optional[set[UUID]] = None
         try:
             for oid in body.offering_ids:
                 classification = body.classifications.get(oid)
@@ -997,9 +997,9 @@ async def register_courses(
                     existing_minor_dept_id = offering.department_id
                     existing_minor_course_ids = existing_minor_course_ids | {offering.course_id}
                 elif classification == "supporting":
-                    if lpm_department_id is None:
-                        lpm_department_id = await get_lpm_department_id(db)
-                    validate_supporting(offering.department_id, lpm_department_id, student_department_id, existing_minor_dept_id)
+                    if exempt_department_ids is None:
+                        exempt_department_ids = await get_supporting_exempt_department_ids(db)
+                    validate_supporting(offering.department_id, exempt_department_ids, student_department_id, existing_minor_dept_id)
                     validate_minor_supporting_exclusion(
                         offering.course_id, "supporting", existing_minor_course_ids, existing_supporting_course_ids,
                     )

@@ -58,7 +58,7 @@ from app.core.student_scope import (
 # Major/Minor/Supporting discipline validation (this task) — shared with
 # Course Registration (enrollment.py); see its docstring for the full rules.
 from app.core.classification import (
-    ClassificationError, get_lpm_department_id, validate_major, validate_minor,
+    ClassificationError, get_supporting_exempt_department_ids, validate_major, validate_minor,
     validate_minor_supporting_exclusion, validate_supporting,
 )
 
@@ -598,15 +598,15 @@ async def list_available_courses(
             if existing_supporting_course_ids:
                 q = q.where(Course.id.not_in(existing_supporting_course_ids))
         elif classification == "supporting":
-            lpm_department_id = await get_lpm_department_id(db)
+            exempt_department_ids = await get_supporting_exempt_department_ids(db)
             existing_minor_dept_id = next(
                 (pc.course.department_id for pc in existing_courses if pc.classification == "minor" and pc.course), None,
             )
             exclude = {d for d in (student_department_id, existing_minor_dept_id) if d}
-            if exclude:                       # every department except Major/Minor; LPM stays allowed (the existing exemption); no "must include LPM" rule
+            if exclude:                       # every department except Major/Minor; LPM/FEES stay allowed (the existing exemption); no "must include LPM" rule
                 conditions = [Course.department_id.not_in(exclude)]
-                if lpm_department_id:
-                    conditions.append(Course.department_id == lpm_department_id)
+                if exempt_department_ids:
+                    conditions.append(Course.department_id.in_(exempt_department_ids))
                 q = q.where(or_(*conditions))
             if existing_minor_course_ids:
                 q = q.where(Course.id.not_in(existing_minor_course_ids))
@@ -951,9 +951,9 @@ async def add_ppw_course(
                 body.course_id, "minor", existing_minor_course_ids, existing_supporting_course_ids,
             )
         elif body.classification == "supporting":
-            lpm_department_id = await get_lpm_department_id(db)
+            exempt_department_ids = await get_supporting_exempt_department_ids(db)
             major_department_id = student_department_id  # Major Discipline is always the student's own department
-            validate_supporting(course.department_id, lpm_department_id, major_department_id, existing_minor_dept_id)
+            validate_supporting(course.department_id, exempt_department_ids, major_department_id, existing_minor_dept_id)
             validate_minor_supporting_exclusion(
                 body.course_id, "supporting", existing_minor_course_ids, existing_supporting_course_ids,
             )

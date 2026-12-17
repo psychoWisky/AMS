@@ -54,7 +54,8 @@ from app.models.user import Department
 # uses this same tuple rather than inventing a second, parallel one.
 from app.models.ppw import PPW_CLASSIFICATIONS, PPW_CLASSIFICATION_LABELS  # noqa: F401
 
-LPM_DEPARTMENT_CODE = "LPM"
+# Departments whose courses may be taken as Supporting even by their own Major/Minor students (LPM = Veterinary, FEES = Fishery).
+SUPPORTING_EXEMPT_DEPARTMENT_CODES = ("LPM", "FEES")
 
 
 class ClassificationError(Exception):
@@ -64,13 +65,13 @@ class ClassificationError(Exception):
     `_EnrollmentDecisionError` pattern already used in enrollment.py."""
 
 
-async def get_lpm_department_id(db: AsyncSession) -> Optional[UUID]:
-    """Resolve the LPM department by its `code`, never by name (names can be
+async def get_supporting_exempt_department_ids(db: AsyncSession) -> set[UUID]:
+    """Resolve the Supporting-exempt departments (LPM, FEES) by `code`, never by name (names can be
     edited by an admin; `code` is the stable identifier) and never by a
     hard-coded UUID (per explicit instruction — this must keep working
     correctly even if the department were recreated with a new id)."""
-    result = await db.execute(select(Department.id).where(Department.code == LPM_DEPARTMENT_CODE))
-    return result.scalar_one_or_none()
+    result = await db.execute(select(Department.id).where(Department.code.in_(SUPPORTING_EXEMPT_DEPARTMENT_CODES)))
+    return set(result.scalars().all())
 
 
 def validate_major(course_department_id: Optional[UUID], student_department_id: Optional[UUID]) -> None:
@@ -97,7 +98,7 @@ def validate_minor(
 
 def validate_supporting(
     course_department_id: Optional[UUID],
-    lpm_department_id: Optional[UUID],
+    exempt_department_ids: set[UUID],
     major_department_id: Optional[UUID],
     minor_department_id: Optional[UUID],
 ) -> None:
@@ -107,8 +108,7 @@ def validate_supporting(
     if not course_department_id:
         raise ClassificationError("This course has no department and cannot be selected as Supporting.")
 
-    is_lpm = bool(lpm_department_id) and course_department_id == lpm_department_id
-    if not is_lpm:
+    if course_department_id not in exempt_department_ids:
         if major_department_id and course_department_id == major_department_id:
             raise ClassificationError("A Supporting course cannot be from your Major department.")
         if minor_department_id and course_department_id == minor_department_id:
